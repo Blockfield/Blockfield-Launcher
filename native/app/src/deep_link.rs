@@ -111,19 +111,45 @@ fn handler_file_name() -> &'static str {
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn desktop_entry_lines(contents: &str) -> impl Iterator<Item = &str> {
+    let mut in_desktop_entry = false;
+    contents.lines().filter(move |line| {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_desktop_entry = trimmed == "[Desktop Entry]";
+            return false;
+        }
+        in_desktop_entry
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn desktop_kv(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.trim()))
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn packaged_desktop_matches(path: &std::path::Path, exec: &str) -> bool {
     let Ok(contents) = std::fs::read_to_string(path) else {
         return false;
     };
-    let quoted_exec = format!("Exec={} %U", quote_exec_arg(exec));
-    let plain_exec = format!("Exec={exec} %U");
-    let has_exec = contents
-        .lines()
-        .any(|line| line == quoted_exec || line == plain_exec);
+    let quoted_exec = format!("{} %U", quote_exec_arg(exec));
+    let plain_exec = format!("{exec} %U");
+    let mut has_exec = false;
+    let mut mimes = Vec::new();
+    for (key, value) in desktop_entry_lines(&contents).filter_map(desktop_kv) {
+        if key == "Exec" && (value == quoted_exec || value == plain_exec) {
+            has_exec = true;
+        } else if key == "MimeType" {
+            mimes.extend(value.split(';').map(str::trim));
+        }
+    }
     has_exec
-        && schemes()
-            .iter()
-            .all(|scheme| contents.contains(&format!("x-scheme-handler/{scheme}")))
+        && schemes().iter().all(|scheme| {
+            let expected = format!("x-scheme-handler/{scheme}");
+            mimes.iter().any(|mime| *mime == expected)
+        })
 }
 
 /// `reg add` argv per scheme (HKCU, no elevation). Kept as data so tests pin
@@ -223,10 +249,10 @@ fn stale_duplicate_points_to_appimage(contents: &str, appimage_path: &str) -> bo
         return false;
     }
     let quoted_appimage = quote_exec_arg(appimage_path);
-    contents
-        .lines()
-        .filter_map(|line| line.strip_prefix("Exec="))
-        .any(|value| {
+    desktop_entry_lines(contents)
+        .filter_map(desktop_kv)
+        .filter(|(key, _)| *key == "Exec")
+        .any(|(_, value)| {
             value.to_lowercase().contains("appimage")
                 || value.contains("/.mount_")
                 || (!appimage_path.is_empty()
@@ -260,23 +286,15 @@ fn remove_stale_appimage_duplicate(
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn desktop_kv(line: &str) -> Option<(&str, &str)> {
-    let (key, value) = line.split_once('=')?;
-    Some((key.trim(), value.trim()))
-}
-
-#[cfg(any(target_os = "linux", test))]
 fn entry_claims_wmclass(contents: &str) -> bool {
-    contents
-        .lines()
+    desktop_entry_lines(contents)
         .filter_map(desktop_kv)
         .any(|(key, value)| key == "StartupWMClass" && value == "blockfield-launcher")
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn entry_is_hidden(contents: &str) -> bool {
-    contents
-        .lines()
+    desktop_entry_lines(contents)
         .filter_map(desktop_kv)
         .any(|(key, value)| (key == "NoDisplay" || key == "Hidden") && value == "true")
 }
@@ -917,6 +935,30 @@ mod tests {
             let handler = std::fs::read_to_string(user.join(registration.mime_file)).unwrap();
             assert!(!handler.contains("StartupWMClass"));
             assert!(!handler.contains("Icon="));
+        }
+
+        #[test]
+        fn desktop_action_exec_does_not_satisfy_packaged_match() {
+            let (_root, user, system, data) = test_dirs();
+            let exe = "/usr/bin/blockfield-launcher";
+            let user_desktop = user.join("blockfield-launcher.desktop");
+            let user_contents = format!(
+                "[Desktop Entry]\nType=Application\nExec=/removed/old.AppImage %U\nMimeType={};\n\n[Desktop Action open]\nName=Open\nExec={exe} %U\n",
+                mime_value()
+            );
+            std::fs::write(&user_desktop, &user_contents).unwrap();
+
+            let registration =
+                apply_linux_registration(&user, &system, &data, exe, None, None).unwrap();
+            assert_eq!(
+                registration.mime_file,
+                "blockfield-launcher-handler.desktop"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&user_desktop).unwrap(),
+                user_contents,
+                "user file with mismatched primary Exec must be preserved"
+            );
         }
     }
 
