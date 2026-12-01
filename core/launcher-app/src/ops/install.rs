@@ -14,8 +14,85 @@ use launcher_net::download::Downloader;
 use launcher_net::pack::{JavaInfo, PackMeta};
 use launcher_net::pack_sync::{MirrorSink, PackStatusSink, PackSyncOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
+
+const BRANCH_JAVA: u8 = 1 << 0;
+const BRANCH_MODPACK: u8 = 1 << 1;
+const BRANCH_RUNTIME: u8 = 1 << 2;
+
+/// Tracks per-branch cancellability during concurrent install phases so a
+/// non-cancellable notice from one branch (e.g. frozen pack or Java unpacking)
+/// never clears cancellation availability while another branch is still
+/// running cancellable work.
+#[derive(Clone)]
+struct ParallelCancelTracker {
+    mask: Arc<AtomicU8>,
+    events: EventSink,
+}
+
+impl ParallelCancelTracker {
+    fn new(events: EventSink) -> Self {
+        Self {
+            mask: Arc::new(AtomicU8::new(0)),
+            events,
+        }
+    }
+
+    fn update_branch(&self, branch: u8, cancelable: bool) -> bool {
+        let mut cur = self.mask.load(Ordering::Acquire);
+        loop {
+            let next = if cancelable {
+                cur | branch
+            } else {
+                cur & !branch
+            };
+            match self
+                .mask
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return next != 0,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn clear_branch(&self, branch: u8) {
+        self.mask.fetch_and(!branch, Ordering::AcqRel);
+    }
+
+    fn emit(&self, branch: u8, phase: &'static str, message: impl Into<String>, cancelable: bool) {
+        let any_cancelable = self.update_branch(branch, cancelable);
+        emit_status(&self.events, phase, message, any_cancelable);
+    }
+
+    fn status_sink(&self, branch: u8) -> PackStatusSink {
+        let tracker = self.clone();
+        Arc::new(
+            move |phase: &'static str, message: &str, cancelable: bool| {
+                tracker.emit(branch, phase, message, cancelable);
+            },
+        )
+    }
+
+    fn guard(&self, branch: u8) -> BranchCancelGuard {
+        BranchCancelGuard {
+            tracker: self.clone(),
+            branch,
+        }
+    }
+}
+
+struct BranchCancelGuard {
+    tracker: ParallelCancelTracker,
+    branch: u8,
+}
+
+impl Drop for BranchCancelGuard {
+    fn drop(&mut self) {
+        self.tracker.clear_branch(self.branch);
+    }
+}
 
 fn emit_status(
     events: &EventSink,
@@ -171,15 +248,18 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         .map_or(0, |j| j.size);
     state.downloader.add_grand_total(java_wire_bytes);
     emit_status(&state.events, "setup", "Подготовка установки", true);
+    let cancel_tracker = ParallelCancelTracker::new(state.events.clone());
 
     // Branch 1: Java runtime (CAS-backed archive download + extraction).
+    let java_tracker = cancel_tracker.clone();
     let java_branch = async {
+        let _guard = java_tracker.guard(BRANCH_JAVA);
         if let Some(java_info) = java {
             if java_runtime_ready(&game_dir, &java_info.version) {
-                emit_status(&state.events, "java", "Java установлена", true);
+                java_tracker.emit(BRANCH_JAVA, "java", "Java установлена", false);
                 Ok::<_, String>(None)
             } else {
-                let java_exe = install_java(state, &game_dir, &java_info).await?;
+                let java_exe = install_java(state, &game_dir, &java_info, &java_tracker).await?;
                 Ok(Some(java_exe))
             }
         } else {
@@ -188,21 +268,23 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
     };
 
     // Branch 2: Native Rust modpack sync (no JVM dependency — starts at t=0!).
+    let modpack_tracker = cancel_tracker.clone();
     let modpack_branch = async {
+        let _guard = modpack_tracker.guard(BRANCH_MODPACK);
         if launcher_core::dev::freeze_pack() {
             log::warn!(
                 "dev: BLOCKFIELD_DEV_FREEZE_PACK is set, leaving {} untouched",
                 game_dir.display()
             );
-            emit_status(
-                &state.events,
+            modpack_tracker.emit(
+                BRANCH_MODPACK,
                 "modpack",
                 "Dev: пак заморожен, файлы не трогаем",
                 false,
             );
             return Ok::<_, String>(());
         }
-        emit_status(&state.events, "modpack", "Проверка файлов модпака", true);
+        modpack_tracker.emit(BRANCH_MODPACK, "modpack", "Проверка файлов модпака", true);
         let (marker_matches, has_manifest, bad_files) = {
             let (check_data, check_dir, expected_hash) = (
                 state.app_data_dir.clone(),
@@ -220,19 +302,19 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         };
 
         if marker_matches && has_manifest && bad_files.is_empty() {
-            emit_status(
-                &state.events,
+            modpack_tracker.emit(
+                BRANCH_MODPACK,
                 "modpack",
                 "Файлы модпака уже установлены",
-                true,
+                false,
             );
             return Ok(());
         }
 
         if !bad_files.is_empty() {
             let _ = std::fs::remove_file(game_dir.join(INSTALLED_VERSION_FILE));
-            emit_status(
-                &state.events,
+            modpack_tracker.emit(
+                BRANCH_MODPACK,
                 "modpack",
                 format!("Восстановление {} файлов", bad_files.len()),
                 true,
@@ -253,7 +335,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
             expected_loader: installed_meta.loader.as_deref(),
             downloader: &state.downloader,
             on_mirror: pack_mirror_sink(&state.events),
-            on_status: pack_status_sink(&state.events),
+            on_status: modpack_tracker.status_sink(BRANCH_MODPACK),
             force_verify: false,
         })
         .await?;
@@ -286,16 +368,18 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
                     .to_string(),
             );
         }
-        emit_status(&state.events, "modpack", "Файлы модпака готовы", true);
+        modpack_tracker.emit(BRANCH_MODPACK, "modpack", "Файлы модпака готовы", false);
         Ok(())
     };
 
     // Branch 3: Fabric loader profile + Minecraft runtime (client/libs/natives/~4,000 assets) at t=0!
+    let runtime_tracker = cancel_tracker.clone();
     let runtime_branch = async {
+        let _guard = runtime_tracker.guard(BRANCH_RUNTIME);
         let loader_version_id = match &pack.meta.loader {
             Some(loader) => {
-                emit_status(
-                    &state.events,
+                runtime_tracker.emit(
+                    BRANCH_RUNTIME,
                     "loader",
                     format!("Fetching Fabric {loader} profile"),
                     true,
@@ -306,7 +390,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
                     loader,
                 )
                 .await?;
-                emit_status(&state.events, "loader", "Fabric установлен", true);
+                runtime_tracker.emit(BRANCH_RUNTIME, "loader", "Fabric установлен", true);
                 Some(launcher_net::minecraft::loader_version_id(
                     &pack.meta.minecraft,
                     loader,
@@ -322,7 +406,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         .await?;
         state.downloader.add_grand_total(plan.total_bytes());
         if plan.needs_downloads() {
-            let runtime_status = minecraft_status_sink(&state.events);
+            let runtime_status = runtime_tracker.status_sink(BRANCH_RUNTIME);
             launcher_net::minecraft::execute_download_plan(
                 &state.downloader,
                 &runtime_status,
@@ -364,6 +448,7 @@ async fn install_java(
     state: &LauncherAppState,
     game_dir: &Path,
     java: &JavaInfo,
+    tracker: &ParallelCancelTracker,
 ) -> Result<PathBuf, String> {
     if java.sha256.len() != 64 || !java.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Java runtime has no valid SHA-256 checksum".to_string());
@@ -382,7 +467,7 @@ async fn install_java(
     if cached_hit {
         if let Some(obj) = launcher_net::cas::object_path(&cas_root, &java.sha256) {
             log::info!("Using cached Java {} archive from CAS", java.version);
-            emit_status(&state.events, "java", "Распаковка Java из кеша", false);
+            tracker.emit(BRANCH_JAVA, "java", "Распаковка Java из кеша", false);
             let archive_for_extract = archive_path.clone();
             let game_dir_for_extract = game_dir.to_path_buf();
             let version = java.version.clone();
@@ -408,8 +493,8 @@ async fn install_java(
     }
 
     log::info!("Downloading Java {} for {}", java.version, java.platform);
-    emit_status(
-        &state.events,
+    tracker.emit(
+        BRANCH_JAVA,
         "java",
         format!("Загрузка Java {}", java.version),
         true,
@@ -461,7 +546,7 @@ async fn install_java(
         )
         .map_err(|e| format!("Failed to activate Java archive: {e}"))?;
     }
-    emit_status(&state.events, "java", "Распаковка Java", false);
+    tracker.emit(BRANCH_JAVA, "java", "Распаковка Java", false);
     let archive_for_extract = archive_path.clone();
     let game_dir_for_extract = game_dir.to_path_buf();
     let version = java.version.clone();
@@ -827,5 +912,48 @@ mod tests {
         });
         assert_eq!(res.unwrap_err(), "Download cancelled");
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn parallel_cancel_tracker_keeps_cancelable_while_any_branch_is_cancellable() {
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+        let recorded_sink = recorded.clone();
+        let events: EventSink = Arc::new(move |event| {
+            if let LauncherEvent::Status(payload) = event {
+                recorded_sink
+                    .lock()
+                    .unwrap()
+                    .push((payload.phase.to_string(), payload.cancelable));
+            }
+        });
+        let tracker = ParallelCancelTracker::new(events);
+
+        // Runtime starts downloading -> cancellable.
+        tracker.emit(BRANCH_RUNTIME, "runtime", "Загрузка Minecraft", true);
+        // Modpack hits frozen-pack (cancelable=false) while runtime is still downloading -> MUST stay true.
+        tracker.emit(
+            BRANCH_MODPACK,
+            "modpack",
+            "Dev: пак заморожен, файлы не трогаем",
+            false,
+        );
+        // Java enters non-cancellable extraction while runtime is still downloading -> MUST stay true.
+        tracker.emit(BRANCH_JAVA, "java", "Распаковка Java", false);
+        // Once runtime finishes (guard dropped), a non-cancellable emit sees false.
+        {
+            let _runtime_guard = tracker.guard(BRANCH_RUNTIME);
+        }
+        tracker.emit(BRANCH_JAVA, "java", "Java установлена", false);
+
+        let log = recorded.lock().unwrap().clone();
+        assert_eq!(
+            log,
+            vec![
+                ("runtime".to_string(), true),
+                ("modpack".to_string(), true),
+                ("java".to_string(), true),
+                ("java".to_string(), false),
+            ]
+        );
     }
 }

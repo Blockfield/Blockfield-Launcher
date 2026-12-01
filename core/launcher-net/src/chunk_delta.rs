@@ -120,30 +120,43 @@ fn zip_entry_spans(data: &[u8]) -> Option<Vec<(usize, usize)>> {
     }
     let search_start = total.saturating_sub(65557);
     let tail = &data[search_start..total];
-    let rel_eocd = tail.windows(4).rposition(|w| w == b"PK\x05\x06")?;
-    let eocd = search_start + rel_eocd;
-    if eocd + 22 > total {
-        return None;
-    }
-    let disk = read_u16_le(data, eocd + 4);
-    let cd_disk = read_u16_le(data, eocd + 6);
-    let entries_disk = read_u16_le(data, eocd + 8);
-    let total_entries = read_u16_le(data, eocd + 10);
-    let cd_size = read_u32_le(data, eocd + 12) as usize;
-    let cd_offset = read_u32_le(data, eocd + 16) as usize;
-    let comment_len = read_u16_le(data, eocd + 20) as usize;
+    let mut search_end = tail.len();
+    let mut found = None;
+    while search_end >= 4 {
+        let Some(rel_eocd) = tail[..search_end]
+            .windows(4)
+            .rposition(|w| w == b"PK\x05\x06")
+        else {
+            break;
+        };
+        let cand = search_start + rel_eocd;
+        if cand + 22 <= total {
+            let disk = read_u16_le(data, cand + 4);
+            let cd_disk = read_u16_le(data, cand + 6);
+            let entries_disk = read_u16_le(data, cand + 8);
+            let total_entries = read_u16_le(data, cand + 10);
+            let cd_size = read_u32_le(data, cand + 12) as usize;
+            let cd_offset = read_u32_le(data, cand + 16) as usize;
+            let comment_len = read_u16_le(data, cand + 20) as usize;
 
-    if eocd + 22 + comment_len != total
-        || disk != 0
-        || cd_disk != 0
-        || entries_disk != total_entries
-        || total_entries == 0xFFFF
-        || cd_size == 0xFFFF_FFFF
-        || cd_offset == 0xFFFF_FFFF
-        || cd_offset.checked_add(cd_size)? > eocd
-    {
-        return None;
+            if cand + 22 + comment_len == total
+                && disk == 0
+                && cd_disk == 0
+                && entries_disk == total_entries
+                && total_entries != 0xFFFF
+                && cd_size != 0xFFFF_FFFF
+                && cd_offset != 0xFFFF_FFFF
+                && cd_offset
+                    .checked_add(cd_size)
+                    .is_some_and(|end| end <= cand)
+            {
+                found = Some((total_entries, cd_size, cd_offset));
+                break;
+            }
+        }
+        search_end = rel_eocd;
     }
+    let (total_entries, cd_size, cd_offset) = found?;
 
     let cd_end = cd_offset + cd_size;
     let mut pos = cd_offset;
@@ -689,5 +702,32 @@ mod tests {
             mod_stem_prefix("superbwarfare-0.8.9.1-mc1.21.1-bf31.jar").as_deref(),
             Some("superbwarfare-")
         );
+    }
+
+    #[test]
+    fn zip_entry_spans_handles_incomplete_eocd_and_comment_signature() {
+        let mut truncated = Vec::with_capacity(256 * 1024 + 18);
+        truncated.extend_from_slice(b"PK\x03\x04");
+        truncated.resize(4 + 256 * 1024, 0u8);
+        truncated.extend_from_slice(b"PK\x05\x06");
+        truncated.extend_from_slice(&[0u8; 10]);
+        assert!(zip_entry_spans(&truncated).is_none());
+
+        // Valid ZIP with PK\x05\x06 inside its trailing comment must scan back to the real EOCD.
+        let mut state = 0xCAFE_BABE_1234_5678u64;
+        let payload: Vec<u8> = (0..40 * 1024)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (state >> 33) as u8
+            })
+            .collect();
+        let mut zip = make_jar(&[("assets/tex.png", &payload)]);
+        let comment = b"tail-PK\x05\x06-end";
+        let len_pos = zip.len() - 2;
+        zip[len_pos..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        zip.extend_from_slice(comment);
+        let spans = zip_entry_spans(&zip).expect("must find real EOCD before comment signature");
+        assert_eq!(spans.iter().map(|(_, ln)| *ln).sum::<usize>(), zip.len());
+        assert!(spans.iter().any(|&(_, ln)| ln >= SMALL_SPAN_MAX));
     }
 }
