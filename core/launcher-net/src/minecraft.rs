@@ -5,7 +5,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+
+fn parallel_workers(items: usize) -> usize {
+    if items <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(items)
+        .min(16)
+}
 
 /// Status notices `(phase, message, cancelable)`; the shell emits each as
 /// today's exact `launcher://status` payload.
@@ -147,13 +159,8 @@ fn has_launch_dependencies_inner(
         return false;
     }
 
-    if !artifacts_exist(game_dir, &[&vanilla_json]) {
-        return false;
-    }
-
-    if !asset_objects_exist(game_dir, &vanilla_json) {
-        return false;
-    }
+    let (mut all_libs, native_libraries) = collect_library_artifacts(&vanilla_json);
+    let mut all_natives = native_libraries;
 
     if let Some(loader_version_id) = loader_version_id {
         let loader_json_path = version_json_path(game_dir, loader_version_id);
@@ -161,139 +168,85 @@ fn has_launch_dependencies_inner(
             Ok(json) => json,
             Err(_) => return false,
         };
-
-        if !artifacts_exist(game_dir, &[&loader_json]) {
+        if !loader_json
+            .get("mainClass")
+            .and_then(Value::as_str)
+            .is_some_and(|main| !main.is_empty())
+        {
             return false;
         }
+        let (mut l_libs, mut l_natives) = collect_library_artifacts(&loader_json);
+        all_libs.append(&mut l_libs);
+        all_natives.append(&mut l_natives);
     }
 
-    let (_, native_libraries) = collect_library_artifacts(&vanilla_json);
-    if !native_libraries.is_empty() && !natives_dir(game_dir, minecraft_version).exists() {
+    let libs_root = game_dir.join("libraries");
+    let combined_libs: Vec<Artifact> = dedupe_artifacts(
+        all_libs
+            .into_iter()
+            .chain(all_natives.iter().cloned())
+            .collect(),
+    );
+    if !all_artifacts_ready_batch(&libs_root, &combined_libs) {
+        return false;
+    }
+
+    if !asset_objects_exist(game_dir, &vanilla_json) {
+        return false;
+    }
+
+    if !all_natives.is_empty() && !natives_dir(game_dir, minecraft_version).exists() {
         return false;
     }
 
     true
 }
 
-pub async fn ensure_launch_dependencies(
-    downloader: &Downloader,
-    status: &StatusSink,
-    game_dir: &Path,
-    minecraft_version: &str,
-    loader_version_id: Option<&str>,
-) -> Result<(), String> {
-    std::fs::create_dir_all(game_dir).map_err(|e| format!("Failed to create game dir: {e}"))?;
-
-    emit(status, "runtime", "Fetching version manifest", false);
-    ensure_version_json(game_dir, minecraft_version).await?;
-    let vanilla_json = read_json_file(&version_json_path(game_dir, minecraft_version))?;
-
-    emit(status, "runtime", "Downloading Minecraft client", true);
-    ensure_client_jar(downloader, game_dir, minecraft_version, &vanilla_json).await?;
-
-    let mut jsons = vec![vanilla_json.clone()];
-    if let Some(loader_version_id) = loader_version_id {
-        let loader_json_path = version_json_path(game_dir, loader_version_id);
-        if !loader_json_path.exists() {
-            return Err(format!(
-                "Loader version JSON missing: {}",
-                loader_json_path.display()
-            ));
-        }
-        jsons.push(read_json_file(&loader_json_path)?);
-    }
-
-    let mut libraries = Vec::new();
-    let mut native_libraries = Vec::new();
-    for json in &jsons {
-        let (mut libs, mut natives) = collect_library_artifacts(json);
-        libraries.append(&mut libs);
-        native_libraries.append(&mut natives);
-    }
-
-    libraries = dedupe_artifacts(libraries);
-    native_libraries = dedupe_artifacts(native_libraries);
-
-    // Libraries + assets are independent — run them concurrently.
-    emit(
-        status,
-        "runtime",
-        &format!("Downloading {} libraries + game assets", libraries.len()),
-        true,
-    );
-
-    let libs_dir = game_dir.join("libraries");
-    let dest_natives_dir = natives_dir(game_dir, minecraft_version);
-    let _ = std::fs::create_dir_all(&dest_natives_dir);
-    let vanilla = &vanilla_json;
-
-    let (lib_result, asset_result) = tokio::join!(
-        async {
-            download_artifacts(downloader, &libs_dir, "libraries", &libraries).await?;
-
-            if !native_libraries.is_empty() {
-                download_artifacts(downloader, &libs_dir, "native libraries", &native_libraries)
-                    .await?;
-                extract_native_libraries(game_dir, minecraft_version, &native_libraries)?;
-            }
-            Ok::<_, String>(())
-        },
-        async { ensure_assets(downloader, game_dir, vanilla).await },
-    );
-
-    lib_result?;
-    asset_result?;
-
-    Ok(())
+/// Pre-computed runtime download plan so `download_modpack` and `launch` scan
+/// manifests and local files once instead of parsing JSONs and statting all
+/// ~4,000 assets twice back-to-back.
+pub struct RuntimeDownloadPlan {
+    game_dir: PathBuf,
+    minecraft_version: String,
+    loader_version_id: Option<String>,
+    vanilla_json: Value,
+    loader_json: Option<Value>,
+    missing_client: Vec<Artifact>,
+    missing_libraries: Vec<Artifact>,
+    missing_natives: Vec<Artifact>,
+    missing_assets: Vec<Artifact>,
+    all_natives: Vec<Artifact>,
+    total_libraries_count: usize,
+    total_bytes: u64,
 }
 
-pub async fn prepare_download_plan(
+impl RuntimeDownloadPlan {
+    pub fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    pub fn needs_downloads(&self) -> bool {
+        !self.missing_client.is_empty()
+            || !self.missing_libraries.is_empty()
+            || !self.missing_natives.is_empty()
+            || !self.missing_assets.is_empty()
+    }
+}
+
+pub async fn plan_launch_dependencies(
     game_dir: &Path,
     minecraft_version: &str,
     loader_version_id: Option<&str>,
-) -> Result<u64, String> {
+) -> Result<RuntimeDownloadPlan, String> {
+    std::fs::create_dir_all(game_dir).map_err(|e| format!("Failed to create game dir: {e}"))?;
     ensure_version_json(game_dir, minecraft_version).await?;
     let vanilla_json = read_json_file(&version_json_path(game_dir, minecraft_version))?;
-
-    let mut artifacts = Vec::new();
-    let client = &vanilla_json["downloads"]["client"];
-    if let (Some(url), Some(size)) = (client["url"].as_str(), client["size"].as_u64()) {
-        let artifact = Artifact {
-            path: format!("{minecraft_version}.jar"),
-            url: url.to_string(),
-            size,
-            sha1: client["sha1"].as_str().map(String::from),
-        };
-        let root = game_dir.join("versions").join(minecraft_version);
-        if artifact_needs_download(&root, &artifact) {
-            artifacts.push((root, artifact));
-        }
-    }
-
-    let mut jsons = vec![vanilla_json.clone()];
-    if let Some(loader_version_id) = loader_version_id {
-        jsons.push(read_json_file(&version_json_path(
-            game_dir,
-            loader_version_id,
-        ))?);
-    }
-    let mut libraries = Vec::new();
-    for json in &jsons {
-        let (libs, natives) = collect_library_artifacts(json);
-        libraries.extend(libs);
-        libraries.extend(natives);
-    }
-    for artifact in dedupe_artifacts(libraries) {
-        let root = game_dir.join("libraries");
-        if artifact_needs_download(&root, &artifact) {
-            artifacts.push((root, artifact));
-        }
-    }
 
     let asset_index = &vanilla_json["assetIndex"];
     let asset_id = asset_index["id"]
         .as_str()
-        .ok_or_else(|| "Missing Minecraft asset index id".to_string())?;
+        .ok_or_else(|| "Missing Minecraft asset index id".to_string())?
+        .to_string();
     let asset_url = asset_index["url"]
         .as_str()
         .ok_or_else(|| "Missing Minecraft asset index URL".to_string())?;
@@ -304,22 +257,249 @@ pub async fn prepare_download_plan(
     if !index_path.exists() {
         download_text_to(asset_url, &index_path).await?;
     }
-    let index_json = read_json_file(&index_path)?;
-    let asset_root = game_dir.join("assets").join("objects");
-    for artifact in collect_asset_artifacts(&index_json) {
-        if artifact_needs_download(&asset_root, &artifact) {
-            artifacts.push((asset_root.clone(), artifact));
+
+    let game_dir_owned = game_dir.to_path_buf();
+    let mc_owned = minecraft_version.to_string();
+    let loader_owned = loader_version_id.map(String::from);
+
+    tokio::task::spawn_blocking(move || {
+        let loader_json = match loader_owned.as_deref() {
+            Some(id) => {
+                let loader_json_path = version_json_path(&game_dir_owned, id);
+                if !loader_json_path.exists() {
+                    return Err(format!(
+                        "Loader version JSON missing: {}",
+                        loader_json_path.display()
+                    ));
+                }
+                Some(read_json_file(&loader_json_path)?)
+            }
+            None => None,
+        };
+
+        let client = &vanilla_json["downloads"]["client"];
+        let client_url = client["url"]
+            .as_str()
+            .ok_or_else(|| "Missing Minecraft client download URL".to_string())?;
+        let client_artifact = Artifact {
+            path: format!("{mc_owned}.jar"),
+            url: client_url.to_string(),
+            size: client["size"].as_u64().unwrap_or(0),
+            sha1: client["sha1"].as_str().map(String::from),
+        };
+        let version_root = game_dir_owned.join("versions").join(&mc_owned);
+        let missing_client: Vec<Artifact> =
+            filter_missing_artifacts_batch(&version_root, &[client_artifact])
+                .into_iter()
+                .map(|(_, a)| a)
+                .collect();
+
+        let (mut libraries, mut native_libraries) = collect_library_artifacts(&vanilla_json);
+        if let Some(ref loader_json) = loader_json {
+            let (mut l_libs, mut l_natives) = collect_library_artifacts(loader_json);
+            libraries.append(&mut l_libs);
+            native_libraries.append(&mut l_natives);
         }
+        libraries = dedupe_artifacts(libraries);
+        native_libraries = dedupe_artifacts(native_libraries);
+        let total_libraries_count = libraries.len();
+
+        let libs_root = game_dir_owned.join("libraries");
+        let missing_libraries: Vec<Artifact> =
+            filter_missing_artifacts_batch(&libs_root, &libraries)
+                .into_iter()
+                .map(|(_, a)| a)
+                .collect();
+        let missing_natives: Vec<Artifact> =
+            filter_missing_artifacts_batch(&libs_root, &native_libraries)
+                .into_iter()
+                .map(|(_, a)| a)
+                .collect();
+
+        let index_json = read_json_file(&index_path)?;
+        let asset_root = game_dir_owned.join("assets").join("objects");
+        let asset_entries = collect_asset_entries(&index_json);
+        let missing_entries = filter_missing_asset_entries_batch(&asset_root, &asset_entries);
+        let missing_assets: Vec<Artifact> = if missing_entries.is_empty() {
+            Vec::new()
+        } else {
+            let base_url = asset_base_url();
+            missing_entries
+                .into_iter()
+                .map(|(path, size, hash)| Artifact {
+                    url: format!("{base_url}/{path}"),
+                    path,
+                    size,
+                    sha1: Some(hash),
+                })
+                .collect()
+        };
+
+        flush_runtime_caches();
+
+        let total_bytes: u64 = missing_client
+            .iter()
+            .chain(missing_libraries.iter())
+            .chain(missing_natives.iter())
+            .chain(missing_assets.iter())
+            .map(|a| a.size)
+            .sum();
+
+        Ok(RuntimeDownloadPlan {
+            game_dir: game_dir_owned,
+            minecraft_version: mc_owned,
+            loader_version_id: loader_owned,
+            vanilla_json,
+            loader_json,
+            missing_client,
+            missing_libraries,
+            missing_natives,
+            missing_assets,
+            all_natives: native_libraries,
+            total_libraries_count,
+            total_bytes,
+        })
+    })
+    .await
+    .map_err(|e| format!("Runtime plan task failed: {e}"))?
+}
+
+pub async fn execute_download_plan(
+    downloader: &Downloader,
+    status: &StatusSink,
+    plan: &RuntimeDownloadPlan,
+) -> Result<(), String> {
+    if !plan.missing_client.is_empty() {
+        emit(status, "runtime", "Downloading Minecraft client", true);
+    }
+    if !plan.missing_libraries.is_empty()
+        || !plan.missing_natives.is_empty()
+        || !plan.missing_assets.is_empty()
+    {
+        emit(
+            status,
+            "runtime",
+            &format!(
+                "Downloading {} libraries + game assets",
+                plan.total_libraries_count
+            ),
+            true,
+        );
     }
 
-    Ok(artifacts
-        .into_iter()
-        .map(|(_, artifact)| artifact.size)
-        .sum())
+    let version_root = plan.game_dir.join("versions").join(&plan.minecraft_version);
+    let libs_dir = plan.game_dir.join("libraries");
+    let asset_root = plan.game_dir.join("assets").join("objects");
+    let dest_natives_dir = natives_dir(&plan.game_dir, &plan.minecraft_version);
+    let _ = std::fs::create_dir_all(&dest_natives_dir);
+
+    // Client jar, libraries (+ natives), and assets are completely independent — run concurrently.
+    let (client_result, lib_result, asset_result) = tokio::join!(
+        async {
+            if !plan.missing_client.is_empty() {
+                download_missing_artifacts(
+                    downloader,
+                    &version_root,
+                    "minecraft client",
+                    &plan.missing_client,
+                )
+                .await?;
+            }
+            Ok::<_, String>(())
+        },
+        async {
+            if !plan.missing_libraries.is_empty() {
+                download_missing_artifacts(
+                    downloader,
+                    &libs_dir,
+                    "libraries",
+                    &plan.missing_libraries,
+                )
+                .await?;
+            }
+            if !plan.missing_natives.is_empty() {
+                download_missing_artifacts(
+                    downloader,
+                    &libs_dir,
+                    "native libraries",
+                    &plan.missing_natives,
+                )
+                .await?;
+            }
+            if !plan.all_natives.is_empty() {
+                let game_dir = plan.game_dir.clone();
+                let mc = plan.minecraft_version.clone();
+                let natives = plan.all_natives.clone();
+                tokio::task::spawn_blocking(move || {
+                    extract_native_libraries(&game_dir, &mc, &natives)
+                })
+                .await
+                .map_err(|e| format!("Native extraction task failed: {e}"))??;
+            }
+            Ok::<_, String>(())
+        },
+        async {
+            if !plan.missing_assets.is_empty() {
+                download_missing_artifacts(downloader, &asset_root, "assets", &plan.missing_assets)
+                    .await?;
+            }
+            Ok::<_, String>(())
+        },
+    );
+
+    client_result?;
+    lib_result?;
+    asset_result?;
+
+    Ok(())
+}
+
+pub async fn ensure_launch_dependencies(
+    downloader: &Downloader,
+    status: &StatusSink,
+    game_dir: &Path,
+    minecraft_version: &str,
+    loader_version_id: Option<&str>,
+) -> Result<(), String> {
+    emit(status, "runtime", "Fetching version manifest", false);
+    let plan = plan_launch_dependencies(game_dir, minecraft_version, loader_version_id).await?;
+    execute_download_plan(downloader, status, &plan).await
+}
+
+pub async fn prepare_download_plan(
+    game_dir: &Path,
+    minecraft_version: &str,
+    loader_version_id: Option<&str>,
+) -> Result<u64, String> {
+    Ok(
+        plan_launch_dependencies(game_dir, minecraft_version, loader_version_id)
+            .await?
+            .total_bytes(),
+    )
 }
 
 fn emit(status: &StatusSink, phase: &'static str, message: &str, cancelable: bool) {
     status(phase, message, cancelable);
+}
+
+pub fn build_launch_args_from_plan(
+    plan: &RuntimeDownloadPlan,
+    ram_mb: u32,
+    identity: &GameIdentity,
+    quick_play_server: Option<&str>,
+    launcher_version: &str,
+) -> Result<Vec<String>, String> {
+    build_launch_args_inner(
+        &plan.game_dir,
+        ram_mb,
+        &plan.minecraft_version,
+        plan.loader_version_id.as_deref(),
+        &plan.vanilla_json,
+        plan.loader_json.as_ref(),
+        identity,
+        quick_play_server,
+        launcher_version,
+    )
 }
 
 pub fn build_launch_args(
@@ -335,20 +515,38 @@ pub fn build_launch_args(
     let loader_json = loader_version_id
         .map(|id| read_json_file(&version_json_path(game_dir, id)))
         .transpose()?;
+    build_launch_args_inner(
+        game_dir,
+        ram_mb,
+        minecraft_version,
+        loader_version_id,
+        &vanilla_json,
+        loader_json.as_ref(),
+        identity,
+        quick_play_server,
+        launcher_version,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn build_launch_args_inner(
+    game_dir: &Path,
+    ram_mb: u32,
+    minecraft_version: &str,
+    loader_version_id: Option<&str>,
+    vanilla_json: &Value,
+    loader_json: Option<&Value>,
+    identity: &GameIdentity,
+    quick_play_server: Option<&str>,
+    launcher_version: &str,
+) -> Result<Vec<String>, String> {
     let version_name = loader_version_id.unwrap_or(minecraft_version);
     let main_class = loader_json
-        .as_ref()
         .and_then(|json| json["mainClass"].as_str())
         .or_else(|| vanilla_json["mainClass"].as_str())
         .ok_or_else(|| "Missing Minecraft mainClass".to_string())?;
 
-    let classpath = build_classpath(
-        game_dir,
-        minecraft_version,
-        &vanilla_json,
-        loader_json.as_ref(),
-    );
+    let classpath = build_classpath(game_dir, minecraft_version, vanilla_json, loader_json);
     let asset_index = vanilla_json["assetIndex"]["id"]
         .as_str()
         .or_else(|| vanilla_json["assets"].as_str())
@@ -372,8 +570,8 @@ pub fn build_launch_args(
 
     args.extend(launcher_core::dev::jvm_args()); // empty in a production build
 
-    let mut jvm_args = collect_arguments(&vanilla_json, "jvm");
-    if let Some(ref loader_json) = loader_json {
+    let mut jvm_args = collect_arguments(vanilla_json, "jvm");
+    if let Some(loader_json) = loader_json {
         jvm_args.extend(collect_arguments(loader_json, "jvm"));
     }
 
@@ -383,8 +581,8 @@ pub fn build_launch_args(
 
     args.push(main_class.to_string());
 
-    let mut game_args = collect_arguments(&vanilla_json, "game");
-    if let Some(ref loader_json) = loader_json {
+    let mut game_args = collect_arguments(vanilla_json, "game");
+    if let Some(loader_json) = loader_json {
         game_args.extend(collect_arguments(loader_json, "game"));
     }
 
@@ -419,65 +617,6 @@ async fn ensure_version_json(game_dir: &Path, minecraft_version: &str) -> Result
         .ok_or_else(|| format!("Minecraft version not found: {minecraft_version}"))?;
 
     download_text_to(url, &path).await
-}
-
-async fn ensure_client_jar(
-    downloader: &Downloader,
-    game_dir: &Path,
-    minecraft_version: &str,
-    version_json: &Value,
-) -> Result<(), String> {
-    let client = &version_json["downloads"]["client"];
-    let url = client["url"]
-        .as_str()
-        .ok_or_else(|| "Missing Minecraft client download URL".to_string())?;
-    let size = client["size"].as_u64().unwrap_or(0);
-    let artifact = Artifact {
-        path: format!("{minecraft_version}.jar"),
-        url: url.to_string(),
-        size,
-        sha1: client["sha1"].as_str().map(String::from),
-    };
-
-    download_artifacts(
-        downloader,
-        &game_dir.join("versions").join(minecraft_version),
-        "minecraft client",
-        &[artifact],
-    )
-    .await
-}
-
-async fn ensure_assets(
-    downloader: &Downloader,
-    game_dir: &Path,
-    version_json: &Value,
-) -> Result<(), String> {
-    let asset_index = &version_json["assetIndex"];
-    let asset_id = asset_index["id"]
-        .as_str()
-        .ok_or_else(|| "Missing Minecraft asset index id".to_string())?;
-    let asset_url = asset_index["url"]
-        .as_str()
-        .ok_or_else(|| "Missing Minecraft asset index URL".to_string())?;
-
-    let index_path = game_dir
-        .join("assets")
-        .join("indexes")
-        .join(format!("{asset_id}.json"));
-    if !index_path.exists() {
-        download_text_to(asset_url, &index_path).await?;
-    }
-
-    let index_json = read_json_file(&index_path)?;
-    let artifacts = collect_asset_artifacts(&index_json);
-    download_artifacts(
-        downloader,
-        &game_dir.join("assets").join("objects"),
-        "assets",
-        &artifacts,
-    )
-    .await
 }
 
 async fn fetch_json(url: &str) -> Result<Value, String> {
@@ -658,114 +797,597 @@ async fn fetch_bytes_once(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-fn metadata_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {e}"))
+fn metadata_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    Ok(CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .tcp_nodelay(true)
+            .build()
+            .expect("valid metadata HTTP client")
+    }))
 }
 
-async fn download_artifacts(
+async fn download_missing_artifacts(
     downloader: &Downloader,
     root: &Path,
     label: &str,
-    artifacts: &[Artifact],
+    missing: &[Artifact],
 ) -> Result<(), String> {
-    let missing: Vec<(usize, Artifact)> = artifacts
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| artifact_needs_download(root, a))
-        .map(|(i, a)| (i, a.clone()))
-        .collect();
-
     if missing.is_empty() {
         return Ok(());
     }
 
-    let total_bytes: u64 = missing.iter().map(|(_, a)| a.size).sum();
+    let total_bytes: u64 = missing.iter().map(|a| a.size).sum();
     let file_count = missing.len();
     let root = root.to_path_buf();
     let label = label.to_string();
+    let track_sha256 = crate::installed_files::is_active();
+
+    // Validate confinement and pre-create each unique parent directory once.
+    let mut prepared: Vec<(usize, Artifact, PathBuf)> = Vec::with_capacity(missing.len());
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut safe_dirs: HashMap<String, bool> = HashMap::new();
+    for (index, artifact) in missing.iter().enumerate() {
+        let Some(dest) = confined_path_cached(&root, &artifact.path, &mut safe_dirs) else {
+            return Err(format!(
+                "Refused unsafe download path: {}/{}",
+                label, artifact.path
+            ));
+        };
+        if let Some(parent) = dest.parent() {
+            if created_dirs.insert(parent.to_path_buf()) {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+            }
+        }
+        prepared.push((index, artifact.clone(), dest));
+    }
 
     // Mostly tiny asset objects from Mojang's CDN: throughput is latency-bound, so fan out wide.
-    const PARALLEL: usize = 24;
+    const PARALLEL: usize = 32;
 
-    let results: Vec<Result<(), String>> = futures_util::stream::iter(missing)
-        .map(|(index, artifact)| {
-            let root = root.clone();
-            let label = label.clone();
-            async move {
-                let mut downloaded: u64 = 0;
-                let Some(dest) = confined_path(&root, &artifact.path) else {
-                    return Err(format!(
-                        "Refused unsafe download path: {}/{}",
-                        label, artifact.path
-                    ));
-                };
-                let partial = crate::download::partial_path(&dest);
-                let file_label = format!("{}/{}", label, artifact.path);
-                downloader
-                    .download_one(
-                        &artifact.url,
-                        &partial,
-                        &file_label,
-                        artifact.size,
-                        index + 1,
-                        file_count,
-                        &mut downloaded,
-                        total_bytes,
-                    )
-                    .await
-                    .map_err(|e| format!("Failed to download {}: {}", file_label, e))?;
+    let results: Vec<Result<Option<(String, RuntimeVerifiedEntry)>, String>> =
+        futures_util::stream::iter(prepared)
+            .map(|(index, artifact, dest)| {
+                let label = label.clone();
+                async move {
+                    let mut downloaded: u64 = 0;
+                    let partial = crate::download::partial_path(&dest);
+                    let file_label = format!("{}/{}", label, artifact.path);
+                    let digests = downloader
+                        .download_partial_with_hashes(
+                            &artifact.url,
+                            &partial,
+                            &file_label,
+                            artifact.size,
+                            index + 1,
+                            file_count,
+                            &mut downloaded,
+                            total_bytes,
+                            artifact.sha1.is_some(),
+                            track_sha256,
+                        )
+                        .await
+                        .map_err(|e| format!("Failed to download {}: {}", file_label, e))?;
 
-                if artifact.size > 0 {
-                    let actual_size = partial
-                        .metadata()
-                        .map_err(|e| format!("Failed to stat {}: {}", partial.display(), e))?
-                        .len();
-                    if actual_size != artifact.size {
-                        let _ = std::fs::remove_file(&partial);
-                        return Err(format!(
-                            "Size mismatch for {}: expected {}, got {}",
-                            file_label, artifact.size, actual_size
-                        ));
+                    if artifact.size > 0 {
+                        let actual_size = partial
+                            .metadata()
+                            .map_err(|e| format!("Failed to stat {}: {}", partial.display(), e))?
+                            .len();
+                        if actual_size != artifact.size {
+                            let _ = std::fs::remove_file(&partial);
+                            return Err(format!(
+                                "Size mismatch for {}: expected {}, got {}",
+                                file_label, artifact.size, actual_size
+                            ));
+                        }
                     }
-                }
-                verify_downloaded_hash(&partial, &artifact, &file_label)?;
-                crate::download::activate_partial(&partial, &dest)
+                    verify_downloaded_digest(
+                        &partial,
+                        &artifact,
+                        digests.sha1.as_deref(),
+                        &file_label,
+                    )?;
+                    crate::download::activate_partial_with_sha256(
+                        &partial,
+                        &dest,
+                        digests.sha256.as_deref(),
+                    )
                     .map_err(|e| format!("Failed to activate {}: {}", dest.display(), e))?;
-                if let Some(expected) = artifact.sha1.as_deref() {
-                    mark_runtime_verified(&root, &artifact.path, expected);
+                    let marker = artifact.sha1.as_deref().and_then(|expected| {
+                        file_identity(&dest).map(|(mtime_ns, size)| {
+                            (
+                                artifact.path.clone(),
+                                RuntimeVerifiedEntry {
+                                    mtime_ns,
+                                    size,
+                                    sha1: expected.to_string(),
+                                    ok: true,
+                                },
+                            )
+                        })
+                    });
+                    Ok(marker)
                 }
-                Ok(())
-            }
-        })
-        .buffer_unordered(PARALLEL)
-        .collect()
-        .await;
+            })
+            .buffer_unordered(PARALLEL)
+            .collect()
+            .await;
 
+    let mut staged = Vec::new();
+    let mut first_err: Option<String> = None;
+    for res in results {
+        match res {
+            Ok(Some(entry)) => staged.push(entry),
+            Ok(None) => {}
+            Err(e) if first_err.is_none() => first_err = Some(e),
+            Err(_) => {}
+        }
+    }
+    if !staged.is_empty() {
+        store_runtime_entries(&root, staged);
+    }
     // One write per root for every marker staged above, even when some files failed.
     flush_runtime_caches();
 
-    results.into_iter().collect()
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn metadata_identity(metadata: &std::fs::Metadata) -> Option<(u128, u64)> {
+    if !metadata.is_file() {
+        return None;
+    }
+    let mtime_ns = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((mtime_ns, metadata.len()))
 }
 
 fn artifact_needs_download(root: &Path, artifact: &Artifact) -> bool {
     let path = root.join(&artifact.path);
-    match path.metadata() {
-        Ok(metadata) if artifact.size == 0 => return !metadata.is_file(),
-        Ok(metadata) => {
-            if !metadata.is_file() || metadata.len() != artifact.size {
-                return true;
+    let Ok(metadata) = path.metadata() else {
+        return true;
+    };
+    if !metadata.is_file() {
+        return true;
+    }
+    if artifact.size > 0 && metadata.len() != artifact.size {
+        return true;
+    }
+    let Some(expected) = artifact.sha1.as_deref() else {
+        return false;
+    };
+    let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
+        return true;
+    };
+    !runtime_file_verified_with_stat(root, &artifact.path, &path, mtime_ns, size, expected)
+}
+
+/// Snapshot the verified cache for `root` once (O(1) Arc clone, refreshing from
+/// disk at most once per batch instead of once per file).
+fn snapshot_runtime_dir(root: &Path) -> Arc<HashMap<String, RuntimeVerifiedEntry>> {
+    let mut guard = RUNTIME_VERIFIED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let dir = guard
+        .entry(root.to_path_buf())
+        .or_insert_with(|| load_cached_dir(root));
+    if !dir.dirty {
+        let cache_path = runtime_cache_path(root);
+        match file_identity(&cache_path) {
+            Some(stamp) if stamp != dir.file_stamp => {
+                dir.files = Arc::new(read_runtime_cache(&cache_path).files);
+                dir.file_stamp = stamp;
+            }
+            None if dir.file_stamp != (0, 0) => {
+                dir.files = Arc::new(HashMap::new());
+                dir.file_stamp = (0, 0);
+            }
+            _ => {}
+        }
+    }
+    Arc::clone(&dir.files)
+}
+
+fn store_runtime_entries(root: &Path, entries: Vec<(String, RuntimeVerifiedEntry)>) {
+    if entries.is_empty() {
+        return;
+    }
+    let mut guard = RUNTIME_VERIFIED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let dir = guard
+        .entry(root.to_path_buf())
+        .or_insert_with(|| load_cached_dir(root));
+    let map = Arc::make_mut(&mut dir.files);
+    for (rel, entry) in entries {
+        map.insert(rel, entry);
+    }
+    dir.dirty = true;
+}
+
+fn filter_missing_asset_entries_batch(
+    root: &Path,
+    entries: &[(String, u64, String)],
+) -> Vec<(String, u64, String)> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let cached = snapshot_runtime_dir(root);
+    let mut missing_indices: Vec<usize> = Vec::new();
+    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
+
+    for (idx, (rel, expected_size, expected_sha1)) in entries.iter().enumerate() {
+        let path = root.join(rel);
+        let Ok(metadata) = path.metadata() else {
+            missing_indices.push(idx);
+            continue;
+        };
+        if !metadata.is_file() || (*expected_size > 0 && metadata.len() != *expected_size) {
+            missing_indices.push(idx);
+            continue;
+        }
+        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
+            missing_indices.push(idx);
+            continue;
+        };
+        if let Some(entry) = cached.get(rel.as_str()) {
+            if entry.mtime_ns == mtime_ns
+                && entry.size == size
+                && entry.sha1.eq_ignore_ascii_case(expected_sha1)
+            {
+                if !entry.ok {
+                    missing_indices.push(idx);
+                }
+                continue;
             }
         }
-        Err(_) => return true,
+        to_hash.push((idx, path, mtime_ns, size));
     }
-    // Size matches: reject same-size corruption against the metadata hash.
-    // The verified-marker cache keeps repeat probes to a stat call; files the
-    // metadata does not hash (Fabric maven coordinates) keep the size check.
-    !runtime_file_verified(root, artifact)
+
+    if !to_hash.is_empty() {
+        let workers = parallel_workers(to_hash.len());
+        let cursor = AtomicUsize::new(0);
+        let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let entries_ref = entries;
+                let to_hash_ref = &to_hash;
+                let cursor_ref = &cursor;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
+                            break;
+                        };
+                        let ok = file_matches_sha1(path, &entries_ref[*idx].2);
+                        local.push((*idx, ok, *mtime_ns, *size));
+                    }
+                    local
+                }));
+            }
+            let mut all = Vec::with_capacity(to_hash.len());
+            for h in handles {
+                if let Ok(mut chunk) = h.join() {
+                    all.append(&mut chunk);
+                }
+            }
+            all
+        });
+
+        let mut new_entries = Vec::with_capacity(hashed.len());
+        for (idx, ok, mtime_ns, size) in hashed {
+            let (rel, _, expected_sha1) = &entries[idx];
+            new_entries.push((
+                rel.clone(),
+                RuntimeVerifiedEntry {
+                    mtime_ns,
+                    size,
+                    sha1: expected_sha1.clone(),
+                    ok,
+                },
+            ));
+            if !ok {
+                missing_indices.push(idx);
+            }
+        }
+        store_runtime_entries(root, new_entries);
+    }
+
+    missing_indices.sort_unstable();
+    missing_indices
+        .into_iter()
+        .map(|i| entries[i].clone())
+        .collect()
+}
+
+fn all_asset_entries_ready_batch(root: &Path, entries: &[(String, u64, String)]) -> bool {
+    if entries.is_empty() {
+        return true;
+    }
+    let cached = snapshot_runtime_dir(root);
+    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
+
+    for (idx, (rel, expected_size, expected_sha1)) in entries.iter().enumerate() {
+        let path = root.join(rel);
+        let Ok(metadata) = path.metadata() else {
+            return false;
+        };
+        if !metadata.is_file() || (*expected_size > 0 && metadata.len() != *expected_size) {
+            return false;
+        }
+        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
+            return false;
+        };
+        if let Some(entry) = cached.get(rel.as_str()) {
+            if entry.mtime_ns == mtime_ns
+                && entry.size == size
+                && entry.sha1.eq_ignore_ascii_case(expected_sha1)
+            {
+                if !entry.ok {
+                    return false;
+                }
+                continue;
+            }
+        }
+        to_hash.push((idx, path, mtime_ns, size));
+    }
+
+    if to_hash.is_empty() {
+        return true;
+    }
+
+    let workers = parallel_workers(to_hash.len());
+    let cursor = AtomicUsize::new(0);
+    let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let entries_ref = entries;
+            let to_hash_ref = &to_hash;
+            let cursor_ref = &cursor;
+            handles.push(s.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
+                        break;
+                    };
+                    let ok = file_matches_sha1(path, &entries_ref[*idx].2);
+                    local.push((*idx, ok, *mtime_ns, *size));
+                }
+                local
+            }));
+        }
+        let mut all = Vec::with_capacity(to_hash.len());
+        for h in handles {
+            if let Ok(mut chunk) = h.join() {
+                all.append(&mut chunk);
+            }
+        }
+        all
+    });
+
+    let mut all_ok = true;
+    let mut new_entries = Vec::with_capacity(hashed.len());
+    for (idx, ok, mtime_ns, size) in hashed {
+        let (rel, _, expected_sha1) = &entries[idx];
+        new_entries.push((
+            rel.clone(),
+            RuntimeVerifiedEntry {
+                mtime_ns,
+                size,
+                sha1: expected_sha1.clone(),
+                ok,
+            },
+        ));
+        if !ok {
+            all_ok = false;
+        }
+    }
+    store_runtime_entries(root, new_entries);
+    all_ok
+}
+
+fn filter_missing_artifacts_batch(root: &Path, artifacts: &[Artifact]) -> Vec<(usize, Artifact)> {
+    if artifacts.is_empty() {
+        return Vec::new();
+    }
+    let cached = snapshot_runtime_dir(root);
+    let mut missing_indices: Vec<usize> = Vec::new();
+    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
+
+    for (idx, artifact) in artifacts.iter().enumerate() {
+        let path = root.join(&artifact.path);
+        let Ok(metadata) = path.metadata() else {
+            missing_indices.push(idx);
+            continue;
+        };
+        if !metadata.is_file() || (artifact.size > 0 && metadata.len() != artifact.size) {
+            missing_indices.push(idx);
+            continue;
+        }
+        let Some(expected) = artifact.sha1.as_deref() else {
+            continue;
+        };
+        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
+            missing_indices.push(idx);
+            continue;
+        };
+        if let Some(entry) = cached.get(&artifact.path) {
+            if entry.mtime_ns == mtime_ns
+                && entry.size == size
+                && entry.sha1.eq_ignore_ascii_case(expected)
+            {
+                if !entry.ok {
+                    missing_indices.push(idx);
+                }
+                continue;
+            }
+        }
+        to_hash.push((idx, path, mtime_ns, size));
+    }
+
+    if !to_hash.is_empty() {
+        let workers = parallel_workers(to_hash.len());
+        let cursor = AtomicUsize::new(0);
+        let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let artifacts_ref = artifacts;
+                let to_hash_ref = &to_hash;
+                let cursor_ref = &cursor;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
+                            break;
+                        };
+                        let expected = artifacts_ref[*idx].sha1.as_deref().unwrap_or_default();
+                        let ok = file_matches_sha1(path, expected);
+                        local.push((*idx, ok, *mtime_ns, *size));
+                    }
+                    local
+                }));
+            }
+            let mut all = Vec::with_capacity(to_hash.len());
+            for h in handles {
+                if let Ok(mut chunk) = h.join() {
+                    all.append(&mut chunk);
+                }
+            }
+            all
+        });
+
+        let mut new_entries = Vec::with_capacity(hashed.len());
+        for (idx, ok, mtime_ns, size) in hashed {
+            let artifact = &artifacts[idx];
+            if let Some(expected) = artifact.sha1.as_deref() {
+                new_entries.push((
+                    artifact.path.clone(),
+                    RuntimeVerifiedEntry {
+                        mtime_ns,
+                        size,
+                        sha1: expected.to_string(),
+                        ok,
+                    },
+                ));
+            }
+            if !ok {
+                missing_indices.push(idx);
+            }
+        }
+        store_runtime_entries(root, new_entries);
+    }
+
+    missing_indices.sort_unstable();
+    missing_indices
+        .into_iter()
+        .map(|i| (i, artifacts[i].clone()))
+        .collect()
+}
+
+fn all_artifacts_ready_batch(root: &Path, artifacts: &[Artifact]) -> bool {
+    if artifacts.is_empty() {
+        return true;
+    }
+    let cached = snapshot_runtime_dir(root);
+    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
+
+    for (idx, artifact) in artifacts.iter().enumerate() {
+        let path = root.join(&artifact.path);
+        let Ok(metadata) = path.metadata() else {
+            return false;
+        };
+        if !metadata.is_file() || (artifact.size > 0 && metadata.len() != artifact.size) {
+            return false;
+        }
+        let Some(expected) = artifact.sha1.as_deref() else {
+            continue;
+        };
+        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
+            return false;
+        };
+        if let Some(entry) = cached.get(&artifact.path) {
+            if entry.mtime_ns == mtime_ns
+                && entry.size == size
+                && entry.sha1.eq_ignore_ascii_case(expected)
+            {
+                if !entry.ok {
+                    return false;
+                }
+                continue;
+            }
+        }
+        to_hash.push((idx, path, mtime_ns, size));
+    }
+
+    if to_hash.is_empty() {
+        return true;
+    }
+
+    let workers = parallel_workers(to_hash.len());
+    let cursor = AtomicUsize::new(0);
+    let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let artifacts_ref = artifacts;
+            let to_hash_ref = &to_hash;
+            let cursor_ref = &cursor;
+            handles.push(s.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
+                        break;
+                    };
+                    let expected = artifacts_ref[*idx].sha1.as_deref().unwrap_or_default();
+                    let ok = file_matches_sha1(path, expected);
+                    local.push((*idx, ok, *mtime_ns, *size));
+                }
+                local
+            }));
+        }
+        let mut all = Vec::with_capacity(to_hash.len());
+        for h in handles {
+            if let Ok(mut chunk) = h.join() {
+                all.append(&mut chunk);
+            }
+        }
+        all
+    });
+
+    let mut all_ok = true;
+    let mut new_entries = Vec::with_capacity(hashed.len());
+    for (idx, ok, mtime_ns, size) in hashed {
+        let artifact = &artifacts[idx];
+        if let Some(expected) = artifact.sha1.as_deref() {
+            new_entries.push((
+                artifact.path.clone(),
+                RuntimeVerifiedEntry {
+                    mtime_ns,
+                    size,
+                    sha1: expected.to_string(),
+                    ok,
+                },
+            ));
+        }
+        if !ok {
+            all_ok = false;
+        }
+    }
+    store_runtime_entries(root, new_entries);
+    all_ok
 }
 
 /// Verified-marker cache for runtime artifacts (#67).
@@ -802,8 +1424,8 @@ static RUNTIME_VERIFIED: LazyLock<Mutex<HashMap<PathBuf, CachedDir>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct CachedDir {
-    file_mtime: u128,
-    cache: RuntimeVerifiedCache,
+    file_stamp: (u128, u64),
+    files: Arc<HashMap<String, RuntimeVerifiedEntry>>,
     dirty: bool,
 }
 
@@ -811,13 +1433,13 @@ fn load_cached_dir(root: &Path) -> CachedDir {
     let cache_path = runtime_cache_path(root);
     // A torn or foreign file reads as empty, never as an error: the pass
     // simply re-hashes and overwrites it on flush.
-    let (file_mtime, cache) = match file_identity(&cache_path) {
-        Some((mtime, _)) => (mtime, read_runtime_cache(&cache_path)),
-        None => (0, RuntimeVerifiedCache::default()),
+    let (file_stamp, cache) = match file_identity(&cache_path) {
+        Some(stamp) => (stamp, read_runtime_cache(&cache_path)),
+        None => ((0, 0), RuntimeVerifiedCache::default()),
     };
     CachedDir {
-        file_mtime,
-        cache,
+        file_stamp,
+        files: Arc::new(cache.files),
         dirty: false,
     }
 }
@@ -858,14 +1480,19 @@ fn cached_runtime_entry(root: &Path, rel: &str) -> Option<RuntimeVerifiedEntry> 
     // dirty copy is newer than the file by definition, so it wins.
     if !dir.dirty {
         let cache_path = runtime_cache_path(root);
-        if let Some((mtime, _)) = file_identity(&cache_path) {
-            if mtime != dir.file_mtime {
-                dir.cache = read_runtime_cache(&cache_path);
-                dir.file_mtime = mtime;
+        match file_identity(&cache_path) {
+            Some(stamp) if stamp != dir.file_stamp => {
+                dir.files = Arc::new(read_runtime_cache(&cache_path).files);
+                dir.file_stamp = stamp;
             }
+            None if dir.file_stamp != (0, 0) => {
+                dir.files = Arc::new(HashMap::new());
+                dir.file_stamp = (0, 0);
+            }
+            _ => {}
         }
     }
-    dir.cache.files.get(rel).cloned()
+    dir.files.get(rel).cloned()
 }
 
 fn store_runtime_entry(root: &Path, rel: &str, entry: RuntimeVerifiedEntry) {
@@ -875,7 +1502,7 @@ fn store_runtime_entry(root: &Path, rel: &str, entry: RuntimeVerifiedEntry) {
     let dir = guard
         .entry(root.to_path_buf())
         .or_insert_with(|| load_cached_dir(root));
-    dir.cache.files.insert(rel.to_string(), entry);
+    Arc::make_mut(&mut dir.files).insert(rel.to_string(), entry);
     dir.dirty = true;
 }
 
@@ -890,17 +1517,19 @@ fn flush_runtime_caches() {
         if !dir.dirty {
             continue;
         }
-        if write_runtime_cache(root, &dir.cache) {
-            dir.file_mtime = file_identity(&runtime_cache_path(root))
-                .map(|(mtime, _)| mtime)
-                .unwrap_or(0);
+        if write_runtime_cache(root, &dir.files) {
+            dir.file_stamp = file_identity(&runtime_cache_path(root)).unwrap_or((0, 0));
             dir.dirty = false;
         }
     }
 }
 
-fn write_runtime_cache(root: &Path, cache: &RuntimeVerifiedCache) -> bool {
-    let Ok(bytes) = serde_json::to_vec(cache) else {
+fn write_runtime_cache(root: &Path, files: &HashMap<String, RuntimeVerifiedEntry>) -> bool {
+    #[derive(Serialize)]
+    struct RuntimeVerifiedCacheRef<'a> {
+        files: &'a HashMap<String, RuntimeVerifiedEntry>,
+    }
+    let Ok(bytes) = serde_json::to_vec(&RuntimeVerifiedCacheRef { files }) else {
         return false;
     };
     if std::fs::create_dir_all(root).is_err() {
@@ -917,6 +1546,7 @@ fn write_runtime_cache(root: &Path, cache: &RuntimeVerifiedCache) -> bool {
 /// Size already matched: a cached verified marker keeps the probe to a stat
 /// call, otherwise the bytes are hashed against the metadata sha1 now and the
 /// marker is stored, so the next probe is cheap again.
+#[cfg(test)]
 fn runtime_file_verified(root: &Path, artifact: &Artifact) -> bool {
     let Some(expected) = artifact.sha1.as_deref() else {
         return true;
@@ -925,7 +1555,18 @@ fn runtime_file_verified(root: &Path, artifact: &Artifact) -> bool {
     let Some((mtime_ns, size)) = file_identity(&path) else {
         return false;
     };
-    if let Some(entry) = cached_runtime_entry(root, &artifact.path) {
+    runtime_file_verified_with_stat(root, &artifact.path, &path, mtime_ns, size, expected)
+}
+
+fn runtime_file_verified_with_stat(
+    root: &Path,
+    rel: &str,
+    path: &Path,
+    mtime_ns: u128,
+    size: u64,
+    expected: &str,
+) -> bool {
+    if let Some(entry) = cached_runtime_entry(root, rel) {
         if entry.mtime_ns == mtime_ns
             && entry.size == size
             && entry.sha1.eq_ignore_ascii_case(expected)
@@ -933,10 +1574,10 @@ fn runtime_file_verified(root: &Path, artifact: &Artifact) -> bool {
             return entry.ok;
         }
     }
-    let ok = file_matches_sha1(&path, expected);
+    let ok = file_matches_sha1(path, expected);
     store_runtime_entry(
         root,
-        &artifact.path,
+        rel,
         RuntimeVerifiedEntry {
             mtime_ns,
             size,
@@ -947,37 +1588,34 @@ fn runtime_file_verified(root: &Path, artifact: &Artifact) -> bool {
     ok
 }
 
-/// A download already proved these bytes against the metadata hash: record the
-/// marker without re-hashing so the next probe is stat-only.
-fn mark_runtime_verified(root: &Path, rel: &str, sha1: &str) {
-    let path = root.join(rel);
-    if let Some((mtime_ns, size)) = file_identity(&path) {
-        store_runtime_entry(
-            root,
-            rel,
-            RuntimeVerifiedEntry {
-                mtime_ns,
-                size,
-                sha1: sha1.to_string(),
-                ok: true,
-            },
-        );
-    }
-}
-
 /// Size already matched: reject same-size corruption against the metadata hash.
-/// Artifacts without a hash (Fabric maven coordinates) keep the size check.
-fn verify_downloaded_hash(partial: &Path, artifact: &Artifact, label: &str) -> Result<(), String> {
+/// Uses the inline streaming SHA-1 when available; falls back to hashing the
+/// file on disk when resumed. Artifacts without a hash keep the size check.
+fn verify_downloaded_digest(
+    partial: &Path,
+    artifact: &Artifact,
+    precomputed_sha1: Option<&str>,
+    label: &str,
+) -> Result<(), String> {
     let Some(expected) = artifact.sha1.as_deref() else {
         return Ok(());
     };
-    match crate::download::Downloader::sha1_file(partial) {
-        Ok(actual) if actual.eq_ignore_ascii_case(expected) => Ok(()),
-        _ => {
-            let _ = std::fs::remove_file(partial);
-            Err(format!("SHA-1 mismatch for {label}: content changed"))
-        }
+    let matches = match precomputed_sha1 {
+        Some(actual) => actual.eq_ignore_ascii_case(expected),
+        None => crate::download::Downloader::sha1_file(partial)
+            .is_ok_and(|actual| actual.eq_ignore_ascii_case(expected)),
+    };
+    if matches {
+        Ok(())
+    } else {
+        let _ = std::fs::remove_file(partial);
+        Err(format!("SHA-1 mismatch for {label}: content changed"))
     }
+}
+
+#[cfg(test)]
+fn verify_downloaded_hash(partial: &Path, artifact: &Artifact, label: &str) -> Result<(), String> {
+    verify_downloaded_digest(partial, artifact, None, label)
 }
 
 fn file_matches_sha1(path: &Path, sha1: &str) -> bool {
@@ -992,7 +1630,17 @@ fn file_matches_sha1(path: &Path, sha1: &str) -> bool {
 /// a symlink there is never verified content (delete the link, never follow
 /// it). Mirrors `installed_files::safe_file` without requiring the target to
 /// exist, so fresh downloads (no file yet) can use it too.
+#[cfg(test)]
 fn confined_path(root: &Path, relative: &str) -> Option<PathBuf> {
+    let mut cache = HashMap::new();
+    confined_path_cached(root, relative, &mut cache)
+}
+
+fn confined_path_cached(
+    root: &Path,
+    relative: &str,
+    safe_dirs: &mut HashMap<String, bool>,
+) -> Option<PathBuf> {
     if !crate::installed_files::valid_relative(relative) {
         return None;
     }
@@ -1000,15 +1648,33 @@ fn confined_path(root: &Path, relative: &str) -> Option<PathBuf> {
     if !joined.starts_with(root) {
         return None;
     }
-    let mut current = root.to_path_buf();
-    let mut parts = relative.split('/').peekable();
-    while let Some(part) = parts.next() {
-        current.push(part);
-        if parts.peek().is_none() {
-            break;
+    if let Some((parent, _)) = relative.rsplit_once('/') {
+        if let Some(&ok) = safe_dirs.get(parent) {
+            if !ok {
+                return None;
+            }
+            return Some(joined);
         }
-        if std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return None;
+        let mut current = root.to_path_buf();
+        let mut prefix = String::new();
+        for part in parent.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            current.push(part);
+            if let Some(&ok) = safe_dirs.get(&prefix) {
+                if !ok {
+                    return None;
+                }
+                continue;
+            }
+            let ok = !std::fs::symlink_metadata(&current)
+                .is_ok_and(|meta| meta.file_type().is_symlink());
+            safe_dirs.insert(prefix.clone(), ok);
+            if !ok {
+                return None;
+            }
         }
     }
     Some(joined)
@@ -1025,15 +1691,43 @@ pub fn find_corrupt_runtime_files(
     let mut corrupt = Vec::new();
     let vanilla_json = read_json_file(&version_json_path(game_dir, minecraft_version))?;
 
+    struct VerifyTask {
+        root_kind: u8, // 0 = version, 1 = libs, 2 = assets
+        rel: String,
+        path: PathBuf,
+        expected_sha1: String,
+        mtime_ns: u128,
+        size: u64,
+    }
+    let mut tasks: Vec<VerifyTask> = Vec::new();
+    let version_root = game_dir.join("versions").join(minecraft_version);
+    let libs_root = game_dir.join("libraries");
+    let objects_root = game_dir.join("assets").join("objects");
+
     let client = &vanilla_json["downloads"]["client"];
     if let Some(expected) = client["sha1"].as_str() {
+        let expected_size = client["size"].as_u64().unwrap_or(0);
         // Fixed-format but still manifest-adjacent: route through the same
         // confinement, so a symlinked versions/ dir cannot pull the client
         // jar outside game_dir into the delete set.
         let relative = format!("versions/{minecraft_version}/{minecraft_version}.jar");
-        if let Some(jar) = confined_path(game_dir, &relative) {
-            if jar.is_file() && !file_matches_sha1(&jar, expected) {
-                corrupt.push(jar);
+        let mut root_dirs = HashMap::new();
+        if let Some(jar) = confined_path_cached(game_dir, &relative, &mut root_dirs) {
+            if let Ok(meta) = std::fs::metadata(&jar) {
+                if meta.is_file() {
+                    if expected_size > 0 && meta.len() != expected_size {
+                        corrupt.push(jar);
+                    } else if let Some((mtime_ns, size)) = metadata_identity(&meta) {
+                        tasks.push(VerifyTask {
+                            root_kind: 0,
+                            rel: format!("{minecraft_version}.jar"),
+                            path: jar,
+                            expected_sha1: expected.to_string(),
+                            mtime_ns,
+                            size,
+                        });
+                    }
+                }
             }
         }
     }
@@ -1045,24 +1739,46 @@ pub fn find_corrupt_runtime_files(
             loader_version_id,
         ))?);
     }
-    let libs_root = game_dir.join("libraries");
+    let mut lib_safe_dirs = HashMap::new();
+    let mut seen_libs = HashSet::new();
     for json in &jsons {
         let (libraries, natives) = collect_library_artifacts(json);
-        for artifact in libraries.iter().chain(natives.iter()) {
-            let Some(expected) = artifact.sha1.as_deref() else {
+        for artifact in libraries.into_iter().chain(natives) {
+            let Some(expected) = artifact.sha1 else {
                 continue;
             };
-            let Some(path) = confined_path(&libs_root, &artifact.path) else {
+            if !seen_libs.insert(artifact.path.clone()) {
+                continue;
+            }
+            let Some(path) = confined_path_cached(&libs_root, &artifact.path, &mut lib_safe_dirs)
+            else {
+                continue;
+            };
+            let Ok(lmeta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
             // A symlink is never verified content: remove the link itself,
             // never follow it.
-            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            if lmeta.file_type().is_symlink() {
                 corrupt.push(path);
                 continue;
             }
-            if path.is_file() && !file_matches_sha1(&path, expected) {
+            if !lmeta.is_file() {
+                continue;
+            }
+            if artifact.size > 0 && lmeta.len() != artifact.size {
                 corrupt.push(path);
+                continue;
+            }
+            if let Some((mtime_ns, size)) = metadata_identity(&lmeta) {
+                tasks.push(VerifyTask {
+                    root_kind: 1,
+                    rel: artifact.path,
+                    path,
+                    expected_sha1: expected,
+                    mtime_ns,
+                    size,
+                });
             }
         }
     }
@@ -1074,26 +1790,100 @@ pub fn find_corrupt_runtime_files(
             .join(format!("{asset_id}.json"));
         if index_path.is_file() {
             let index_json = read_json_file(&index_path)?;
-            let objects_root = game_dir.join("assets").join("objects");
-            for artifact in collect_asset_artifacts(&index_json) {
-                let Some(expected) = artifact.sha1.as_deref() else {
+            let mut obj_safe_dirs = HashMap::new();
+            for (rel, expected_size, expected_sha1) in collect_asset_entries(&index_json) {
+                let Some(path) = confined_path_cached(&objects_root, &rel, &mut obj_safe_dirs)
+                else {
                     continue;
                 };
-                let Some(path) = confined_path(&objects_root, &artifact.path) else {
+                let Ok(lmeta) = std::fs::symlink_metadata(&path) else {
                     continue;
                 };
                 // A symlink is never verified content: remove the link itself,
                 // never follow it.
-                if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
-                {
+                if lmeta.file_type().is_symlink() {
                     corrupt.push(path);
                     continue;
                 }
-                if path.is_file() && !file_matches_sha1(&path, expected) {
+                if !lmeta.is_file() {
+                    continue;
+                }
+                if expected_size > 0 && lmeta.len() != expected_size {
                     corrupt.push(path);
+                    continue;
+                }
+                if let Some((mtime_ns, size)) = metadata_identity(&lmeta) {
+                    tasks.push(VerifyTask {
+                        root_kind: 2,
+                        rel,
+                        path,
+                        expected_sha1,
+                        mtime_ns,
+                        size,
+                    });
                 }
             }
         }
+    }
+
+    if !tasks.is_empty() {
+        let workers = parallel_workers(tasks.len());
+        let cursor = AtomicUsize::new(0);
+        let outcomes: Vec<(usize, bool)> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let tasks_ref = &tasks;
+                let cursor_ref = &cursor;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(task) = tasks_ref.get(idx) else {
+                            break;
+                        };
+                        let ok = file_matches_sha1(&task.path, &task.expected_sha1);
+                        local.push((idx, ok));
+                    }
+                    local
+                }));
+            }
+            let mut all = Vec::with_capacity(tasks.len());
+            for h in handles {
+                if let Ok(mut chunk) = h.join() {
+                    all.append(&mut chunk);
+                }
+            }
+            all
+        });
+
+        let mut verified_version = Vec::new();
+        let mut verified_libs = Vec::new();
+        let mut verified_assets = Vec::new();
+        for (idx, ok) in outcomes {
+            let task = &tasks[idx];
+            if ok {
+                let entry = (
+                    task.rel.clone(),
+                    RuntimeVerifiedEntry {
+                        mtime_ns: task.mtime_ns,
+                        size: task.size,
+                        sha1: task.expected_sha1.clone(),
+                        ok: true,
+                    },
+                );
+                match task.root_kind {
+                    0 => verified_version.push(entry),
+                    1 => verified_libs.push(entry),
+                    _ => verified_assets.push(entry),
+                }
+            } else {
+                corrupt.push(task.path.clone());
+            }
+        }
+        store_runtime_entries(&version_root, verified_version);
+        store_runtime_entries(&libs_root, verified_libs);
+        store_runtime_entries(&objects_root, verified_assets);
+        flush_runtime_caches();
     }
 
     Ok(corrupt)
@@ -1128,32 +1918,41 @@ fn collect_library_artifacts(version_json: &Value) -> (Vec<Artifact>, Vec<Artifa
     (libraries, natives)
 }
 
-fn collect_asset_artifacts(index_json: &Value) -> Vec<Artifact> {
+fn collect_asset_entries(index_json: &Value) -> Vec<(String, u64, String)> {
     let Some(objects) = index_json["objects"].as_object() else {
         return Vec::new();
     };
-
-    // Assets with identical content share one object; parallel downloads would race on its `.part`.
-    // The object key IS the SHA-1, so every asset carries its trusted checksum.
-    let artifacts = objects
+    let mut seen: HashSet<&str> = HashSet::with_capacity(objects.len());
+    objects
         .iter()
         .filter(|(name, _)| asset_wanted(name))
         .filter_map(|(_, object)| {
             let hash = object["hash"].as_str()?;
+            if !seen.insert(hash) {
+                return None;
+            }
             let prefix = hash.get(0..2)?;
             let path = format!("{prefix}/{hash}");
             if !crate::installed_files::valid_relative(&path) {
                 return None;
             }
-            Some(Artifact {
-                path,
-                url: format!("{}/{prefix}/{hash}", asset_base_url()),
-                size: object["size"].as_u64().unwrap_or(0),
-                sha1: Some(hash.to_string()),
-            })
+            Some((path, object["size"].as_u64().unwrap_or(0), hash.to_string()))
         })
-        .collect();
-    dedupe_artifacts(artifacts)
+        .collect()
+}
+
+#[cfg(test)]
+fn collect_asset_artifacts(index_json: &Value) -> Vec<Artifact> {
+    let base_url = asset_base_url();
+    collect_asset_entries(index_json)
+        .into_iter()
+        .map(|(path, size, hash)| Artifact {
+            url: format!("{base_url}/{path}"),
+            path,
+            size,
+            sha1: Some(hash),
+        })
+        .collect()
 }
 
 /// The index lists ~120 translations (~90 MB); the game only ever loads the selected one.
@@ -1251,18 +2050,6 @@ fn version_jar_ready(game_dir: &Path, minecraft_version: &str, version_json: &Va
     }
 }
 
-fn artifacts_exist(game_dir: &Path, jsons: &[&Value]) -> bool {
-    for json in jsons {
-        let (libraries, native_libraries) = collect_library_artifacts(json);
-        for artifact in libraries.iter().chain(native_libraries.iter()) {
-            if artifact_needs_download(&game_dir.join("libraries"), artifact) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 fn asset_objects_exist(game_dir: &Path, version_json: &Value) -> bool {
     let Some(asset_id) = version_json["assetIndex"]["id"].as_str() else {
         return false;
@@ -1275,8 +2062,61 @@ fn asset_objects_exist(game_dir: &Path, version_json: &Value) -> bool {
         return false;
     };
 
-    collect_asset_artifacts(&index_json).iter().all(|artifact| {
-        !artifact_needs_download(&game_dir.join("assets").join("objects"), artifact)
+    let entries = collect_asset_entries(&index_json);
+    let objects_root = game_dir.join("assets").join("objects");
+    all_asset_entries_ready_batch(&objects_root, &entries)
+}
+
+const NATIVES_FINGERPRINT_FILE: &str = ".blockfield-natives.json";
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct NativesFingerprint {
+    sources: Vec<(String, String)>,
+    files: Vec<(String, u64)>,
+}
+
+fn native_sources_signature(
+    game_dir: &Path,
+    native_libraries: &[Artifact],
+) -> Vec<(String, String)> {
+    let libs_dir = game_dir.join("libraries");
+    let mut sources: Vec<(String, String)> = native_libraries
+        .iter()
+        .map(|artifact| {
+            let sig = match artifact.sha1.as_deref() {
+                Some(sha1) => sha1.to_ascii_lowercase(),
+                None => file_identity(&libs_dir.join(&artifact.path))
+                    .map(|(m, s)| format!("{m}:{s}"))
+                    .unwrap_or_default(),
+            };
+            (artifact.path.clone(), sig)
+        })
+        .collect();
+    sources.sort();
+    sources
+}
+
+fn natives_up_to_date(dest_dir: &Path, expected_sources: &[(String, String)]) -> bool {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dest_dir) else {
+        return false;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return false;
+    }
+    let Ok(data) = std::fs::read(dest_dir.join(NATIVES_FINGERPRINT_FILE)) else {
+        return false;
+    };
+    let Ok(fp) = serde_json::from_slice::<NativesFingerprint>(&data) else {
+        return false;
+    };
+    if fp.sources != expected_sources {
+        return false;
+    }
+    fp.files.iter().all(|(rel, expected_size)| {
+        crate::installed_files::valid_relative(rel)
+            && std::fs::symlink_metadata(dest_dir.join(rel)).is_ok_and(|m| {
+                !m.file_type().is_symlink() && m.is_file() && m.len() == *expected_size
+            })
     })
 }
 
@@ -1286,6 +2126,11 @@ fn extract_native_libraries(
     native_libraries: &[Artifact],
 ) -> Result<(), String> {
     let dest_dir = natives_dir(game_dir, minecraft_version);
+    let expected_sources = native_sources_signature(game_dir, native_libraries);
+    if natives_up_to_date(&dest_dir, &expected_sources) {
+        return Ok(());
+    }
+
     let tracked = crate::installed_files::ExternalInstall::new(
         game_dir,
         &format!("natives/{minecraft_version}"),
@@ -1296,11 +2141,15 @@ fn extract_native_libraries(
     }
     std::fs::create_dir_all(&dest_dir).map_err(|e| format!("Failed to create natives dir: {e}"))?;
 
+    let mut created_dirs = HashSet::new();
+    created_dirs.insert(dest_dir.clone());
+    let mut extracted_files = Vec::new();
+
     for artifact in native_libraries {
         let path = game_dir.join("libraries").join(&artifact.path);
         let file = std::fs::File::open(&path)
             .map_err(|e| format!("Failed to open native library {}: {e}", path.display()))?;
-        let mut archive = zip::ZipArchive::new(file)
+        let mut archive = zip::ZipArchive::new(std::io::BufReader::with_capacity(256 * 1024, file))
             .map_err(|e| format!("Failed to read native library {}: {e}", path.display()))?;
 
         for i in 0..archive.len() {
@@ -1325,16 +2174,30 @@ fn extract_native_libraries(
                 continue;
             }
 
-            let dest = dest_dir.join(name);
+            let dest = dest_dir.join(&name);
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+                if created_dirs.insert(parent.to_path_buf()) {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+                }
             }
-            let mut out = std::fs::File::create(&dest)
+            let out = std::fs::File::create(&dest)
                 .map_err(|e| format!("Failed to create native {}: {e}", dest.display()))?;
-            std::io::copy(&mut entry, &mut out)
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, out);
+            let copied = std::io::copy(&mut entry, &mut writer)
                 .map_err(|e| format!("Failed to extract native {}: {e}", dest.display()))?;
+            std::io::Write::flush(&mut writer)
+                .map_err(|e| format!("Failed to flush native {}: {e}", dest.display()))?;
+            extracted_files.push((name, copied));
         }
+    }
+
+    let fp = NativesFingerprint {
+        sources: expected_sources,
+        files: extracted_files,
+    };
+    if let Ok(bytes) = serde_json::to_vec(&fp) {
+        let _ = std::fs::write(dest_dir.join(NATIVES_FINGERPRINT_FILE), bytes);
     }
 
     tracked.finish_tree(&dest_dir)
@@ -1458,9 +2321,16 @@ fn launch_vars(
 }
 
 fn expand_placeholders(input: &str, vars: &HashMap<String, String>) -> Result<String, String> {
+    if !input.contains("${") {
+        return Ok(input.to_string());
+    }
     let mut expanded = input.to_string();
     for (key, value) in vars {
-        expanded = expanded.replace(&format!("${{{key}}}"), value);
+        if expanded.contains("${") {
+            expanded = expanded.replace(&format!("${{{key}}}"), value);
+        } else {
+            break;
+        }
     }
 
     if expanded.contains("${") {
@@ -1513,9 +2383,9 @@ fn native_classifier(library: &Value) -> Option<String> {
 }
 
 fn read_json_file(path: &Path) -> Result<Value, String> {
-    let json = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    serde_json::from_str(&json).map_err(|e| format!("Failed to parse {}: {e}", path.display()))
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("Failed to parse {}: {e}", path.display()))
 }
 
 fn version_json_path(game_dir: &Path, version: &str) -> PathBuf {
@@ -2633,5 +3503,44 @@ mod tests {
         let cache: RuntimeVerifiedCache =
             serde_json::from_slice(&std::fs::read(runtime_cache_path(&root)).unwrap()).unwrap();
         assert_eq!(cache.files.len(), 1);
+    }
+
+    #[test]
+    fn extract_native_libraries_skips_unchanged_and_recovers_missing_file() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path();
+        let jar_rel = "org/lwjgl/lwjgl-natives/1.0/lwjgl-natives-1.0.jar";
+        let jar_path = game_dir.join("libraries").join(jar_rel);
+        std::fs::create_dir_all(jar_path.parent().unwrap()).unwrap();
+        {
+            let file = std::fs::File::create(&jar_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("liblwjgl.so", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"native-binary-payload").unwrap();
+            zip.finish().unwrap();
+        }
+        let native = Artifact {
+            path: jar_rel.to_string(),
+            url: "https://example.invalid/lwjgl.jar".into(),
+            size: std::fs::metadata(&jar_path).unwrap().len(),
+            sha1: Some("0123456789abcdef0123456789abcdef01234567".into()),
+        };
+
+        extract_native_libraries(game_dir, "1.21.1", std::slice::from_ref(&native)).unwrap();
+        let extracted = natives_dir(game_dir, "1.21.1").join("liblwjgl.so");
+        assert_eq!(std::fs::read(&extracted).unwrap(), b"native-binary-payload");
+
+        // Pin a distinct past mtime; a repeat call with matching fingerprint must skip extraction.
+        touch_mtime(&extracted);
+        let pinned = file_identity(&extracted).unwrap();
+        extract_native_libraries(game_dir, "1.21.1", std::slice::from_ref(&native)).unwrap();
+        assert_eq!(file_identity(&extracted).unwrap(), pinned);
+
+        // Removing the extracted native forces re-extraction.
+        std::fs::remove_file(&extracted).unwrap();
+        extract_native_libraries(game_dir, "1.21.1", std::slice::from_ref(&native)).unwrap();
+        assert_eq!(std::fs::read(&extracted).unwrap(), b"native-binary-payload");
     }
 }

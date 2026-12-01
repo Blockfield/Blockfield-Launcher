@@ -93,6 +93,15 @@ pub struct Downloader {
     epoch: Instant,
 }
 
+/// Digests computed inline while streaming a download to disk.
+#[derive(Debug, Default, Clone)]
+pub struct DownloadDigests {
+    pub sha1: Option<String>,
+    pub sha256: Option<String>,
+}
+
+const STREAM_BUF_LEN: usize = 64 * 1024;
+
 impl Downloader {
     /// Fast-failover client for a source that has a fallback behind it: 3s
     /// connect / 5s idle-read so a blackholed pack host fails over instead of
@@ -104,6 +113,8 @@ impl Downloader {
             Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(3))
                 .read_timeout(std::time::Duration::from_secs(5))
+                .pool_max_idle_per_host(32)
+                .tcp_nodelay(true)
                 .build()
                 .expect("valid HTTP client")
         })
@@ -115,6 +126,8 @@ impl Downloader {
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .read_timeout(std::time::Duration::from_secs(30))
                 .timeout(std::time::Duration::from_secs(30 * 60))
+                .pool_max_idle_per_host(32)
+                .tcp_nodelay(true)
         };
         Self {
             client: client_builder().build().expect("valid HTTP client"),
@@ -195,6 +208,79 @@ impl Downloader {
             file_count,
             _total_downloaded,
             _total_bytes_all,
+            false,
+            false,
+            false,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Streaming download into a `.part` file that computes requested digests
+    /// inline while writing, avoiding post-download disk re-reads for hash
+    /// verification and ownership tracking. Caller must activate or remove
+    /// `dest` on `Ok`; on `Err` the partial file is still recorded for cleanup.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_partial_with_hashes(
+        &self,
+        url: &str,
+        dest: &Path,
+        file_path: &str,
+        file_size: u64,
+        file_index: usize,
+        file_count: usize,
+        _total_downloaded: &mut u64,
+        _total_bytes_all: u64,
+        want_sha1: bool,
+        want_sha256: bool,
+    ) -> Result<DownloadDigests, DownloadError> {
+        self.download_one_inner(
+            &self.client,
+            3,
+            url,
+            dest,
+            file_path,
+            file_size,
+            file_index,
+            file_count,
+            _total_downloaded,
+            _total_bytes_all,
+            want_sha1,
+            want_sha256,
+            true,
+        )
+        .await
+    }
+
+    /// Fast-failover variant of [`Self::download_partial_with_hashes`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_partial_fast_with_hashes(
+        &self,
+        url: &str,
+        dest: &Path,
+        file_path: &str,
+        file_size: u64,
+        file_index: usize,
+        file_count: usize,
+        _total_downloaded: &mut u64,
+        _total_bytes_all: u64,
+        want_sha1: bool,
+        want_sha256: bool,
+    ) -> Result<DownloadDigests, DownloadError> {
+        self.download_one_inner(
+            Self::fast_client(),
+            1,
+            url,
+            dest,
+            file_path,
+            file_size,
+            file_index,
+            file_count,
+            _total_downloaded,
+            _total_bytes_all,
+            want_sha1,
+            want_sha256,
+            true,
         )
         .await
     }
@@ -225,8 +311,12 @@ impl Downloader {
             file_count,
             _total_downloaded,
             _total_bytes_all,
+            false,
+            false,
+            false,
         )
         .await
+        .map(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -242,7 +332,10 @@ impl Downloader {
         file_count: usize,
         _total_downloaded: &mut u64,
         _total_bytes_all: u64,
-    ) -> Result<(), DownloadError> {
+        want_sha1: bool,
+        want_sha256: bool,
+        skip_guard_on_ok: bool,
+    ) -> Result<DownloadDigests, DownloadError> {
         let finish_write = (self.guard_sink)(dest);
         let result = self
             .download_one_uncounted(
@@ -256,9 +349,13 @@ impl Downloader {
                 file_count,
                 _total_downloaded,
                 _total_bytes_all,
+                want_sha1,
+                want_sha256,
             )
             .await;
-        finish_write();
+        if !(skip_guard_on_ok && result.is_ok()) {
+            finish_write();
+        }
         result
     }
 
@@ -275,11 +372,15 @@ impl Downloader {
         file_count: usize,
         _total_downloaded: &mut u64,
         _total_bytes_all: u64,
-    ) -> Result<(), DownloadError> {
+        want_sha1: bool,
+        want_sha256: bool,
+    ) -> Result<DownloadDigests, DownloadError> {
         log::info!("Downloading: {file_path} ({file_size} bytes)");
         // Ensure parent directory exists
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
+            if !parent.is_dir() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
 
         let mut file_bytes = std::fs::metadata(dest)
@@ -303,7 +404,10 @@ impl Downloader {
                 return Err(DownloadError::Other("Download cancelled".to_string()));
             }
             if file_size > 0 && file_bytes == file_size {
-                return Ok(());
+                return Ok(DownloadDigests {
+                    sha1: want_sha1.then(|| Self::sha1_file(dest)).transpose()?,
+                    sha256: want_sha256.then(|| Self::sha256_file(dest)).transpose()?,
+                });
             }
 
             let resume_from = file_bytes;
@@ -364,13 +468,17 @@ impl Downloader {
             } else {
                 options.truncate(true);
             }
-            let mut file = options.open(dest)?;
+            let file = options.open(dest)?;
+            let mut writer = std::io::BufWriter::with_capacity(STREAM_BUF_LEN, file);
+            let mut sha1_hasher = (!resumed && want_sha1).then(<sha1::Sha1 as sha1::Digest>::new);
+            let mut sha256_hasher =
+                (!resumed && want_sha256).then(<sha2::Sha256 as sha2::Digest>::new);
             let mut stream = response.bytes_stream();
             let mut stream_failed = false;
 
             while let Some(chunk) = stream.next().await {
                 if self.is_cancelled().await {
-                    drop(file);
+                    drop(writer);
                     let _ = std::fs::remove_file(dest);
                     return Err(DownloadError::Other("Download cancelled".to_string()));
                 }
@@ -382,7 +490,15 @@ impl Downloader {
                         break;
                     }
                 };
-                std::io::Write::write_all(&mut file, &chunk)?;
+                if let Some(ref mut hasher) = sha1_hasher {
+                    use sha1::Digest;
+                    hasher.update(&chunk);
+                }
+                if let Some(ref mut hasher) = sha256_hasher {
+                    use sha2::Digest;
+                    hasher.update(&chunk);
+                }
+                std::io::Write::write_all(&mut writer, &chunk)?;
                 file_bytes += chunk.len() as u64;
                 *_total_downloaded += chunk.len() as u64;
                 self.cumulative_downloaded
@@ -403,11 +519,33 @@ impl Downloader {
                     );
                 }
             }
-            std::io::Write::flush(&mut file)?;
-            drop(file);
+            std::io::Write::flush(&mut writer)?;
+            drop(writer);
 
             if !stream_failed && (file_size == 0 || file_bytes == file_size) {
-                return Ok(());
+                let sha1 = if want_sha1 {
+                    match sha1_hasher {
+                        Some(hasher) => {
+                            use sha1::Digest;
+                            Some(hex_digest(&hasher.finalize()))
+                        }
+                        None => Some(Self::sha1_file(dest)?),
+                    }
+                } else {
+                    None
+                };
+                let sha256 = if want_sha256 {
+                    match sha256_hasher {
+                        Some(hasher) => {
+                            use sha2::Digest;
+                            Some(hex_digest(&hasher.finalize()))
+                        }
+                        None => Some(Self::sha256_file(dest)?),
+                    }
+                } else {
+                    None
+                };
+                return Ok(DownloadDigests { sha1, sha256 });
             }
             if !stream_failed {
                 last_error = format!(
@@ -460,21 +598,37 @@ impl Downloader {
         (self.progress_sink)(payload);
     }
 
-    /// Compute the SHA-256 hex digest of a file.
+    /// Compute the SHA-256 hex digest of a file using a 64 KiB streaming buffer.
     pub fn sha256_file(path: &Path) -> Result<String, DownloadError> {
         use sha2::Digest;
+        use std::io::Read;
         let mut file = std::fs::File::open(path)?;
         let mut hasher = sha2::Sha256::new();
-        std::io::copy(&mut file, &mut HashWriter(&mut hasher))?;
+        let mut buf = [0u8; STREAM_BUF_LEN];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
         Ok(hex_digest(&hasher.finalize()))
     }
 
     /// Compute the SHA-1 hex digest of a file (Mojang version metadata pins SHA-1).
     pub fn sha1_file(path: &Path) -> Result<String, DownloadError> {
         use sha1::Digest;
+        use std::io::Read;
         let mut file = std::fs::File::open(path)?;
         let mut hasher = sha1::Sha1::new();
-        std::io::copy(&mut file, &mut Sha1Writer(&mut hasher))?;
+        let mut buf = [0u8; STREAM_BUF_LEN];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
         Ok(hex_digest(&hasher.finalize()))
     }
 }
@@ -501,10 +655,18 @@ pub fn cleanup_partials(game_dir: &Path) {
 }
 
 pub fn activate_partial(partial: &Path, destination: &Path) -> Result<(), std::io::Error> {
+    activate_partial_with_sha256(partial, destination, None)
+}
+
+pub fn activate_partial_with_sha256(
+    partial: &Path,
+    destination: &Path,
+    sha256: Option<&str>,
+) -> Result<(), std::io::Error> {
     let owned = crate::installed_files::Write::new(destination);
     if !destination.exists() {
         std::fs::rename(partial, destination)?;
-        owned.finish();
+        owned.finish_with_sha256(sha256);
         return Ok(());
     }
     let backup = partial_path(destination).with_extension("backup");
@@ -515,35 +677,8 @@ pub fn activate_partial(partial: &Path, destination: &Path) -> Result<(), std::i
         return Err(error);
     }
     let _ = std::fs::remove_file(backup);
-    owned.finish();
+    owned.finish_with_sha256(sha256);
     Ok(())
-}
-
-struct HashWriter<'a>(&'a mut sha2::Sha256);
-
-impl std::io::Write for HashWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        use sha2::Digest;
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-struct Sha1Writer<'a>(&'a mut sha1::Sha1);
-
-impl std::io::Write for Sha1Writer<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        use sha1::Digest;
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

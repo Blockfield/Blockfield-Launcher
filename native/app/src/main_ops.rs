@@ -268,7 +268,11 @@ async fn run(
     // here, matching Tauri `MainScreen.tsx:160,174` (`onPlay()` -> `goUpdate(true)`).
     let auto_launch = matches!(action, Action::Deploy);
     if matches!(action, Action::Deploy) && state.config.read().await.auto_update {
-        let version = check(state, true).await?;
+        // Pre-launch check already verifies remote index_hash, pack files
+        // (stat-cached hashes), Java runtime, Fabric profile, and Minecraft
+        // runtime files (stat-cached SHA-1); any mismatch routes to Updates.
+        // Full packwiz JVM + uncached SHA-1 rescan stays on explicit Action::Verify.
+        let version = check(state, false).await?;
         if version.needs_update || !version.java_ok || !version.loader_ok {
             return Ok(RunOutcome::RouteToUpdates {
                 version: Some(version),

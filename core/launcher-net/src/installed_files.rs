@@ -1,11 +1,29 @@
 use crate::download::Downloader;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 const RECORD: &str = "installed-files.json";
+const HASH_BUF_LEN: usize = 64 * 1024;
+
+fn parallel_workers(items: usize) -> usize {
+    if items <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(items)
+        .min(16)
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
@@ -81,10 +99,14 @@ impl Write {
     }
 
     pub fn finish(self) {
+        self.finish_with_sha256(None);
+    }
+
+    pub fn finish_with_sha256(self, sha256: Option<&str>) {
         let Some((root, relative)) = self.0 else {
             return;
         };
-        record_file(&root, &relative);
+        record_file_with_hash(&root, &relative, sha256);
     }
 }
 
@@ -95,86 +117,404 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Directories owned by the Minecraft/Java runtime or game output, never by packwiz.
+fn is_non_pack_top_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "assets"
+            | "libraries"
+            | "versions"
+            | "java"
+            | "natives"
+            | "logs"
+            | "crash-reports"
+            | "saves"
+            | "screenshots"
+            | ".packwiz-downloads"
+    )
+}
+
 pub struct ExternalInstall {
+    active: bool,
     root: PathBuf,
     existing: BTreeSet<String>,
     updates: BTreeMap<String, Write>,
+    /// Verified `(mtime_ns, size, sha256)` of tracked files before the external tool ran,
+    /// so untouched mods skip redundant SHA-256 re-hashing in `finish_pack`.
+    pre_verified: HashMap<String, (PackStat, String)>,
 }
 
 impl ExternalInstall {
     pub fn new(root: &Path, scope: &str) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
+        if !is_active() {
+            return Ok(Self {
+                active: false,
+                root,
+                existing: BTreeSet::new(),
+                updates: BTreeMap::new(),
+                pre_verified: HashMap::new(),
+            });
+        }
+        let pack_files_set: BTreeSet<String> = if scope.is_empty() {
+            pack_files(&root).into_iter().map(|(f, _, _)| f).collect()
+        } else {
+            BTreeSet::new()
+        };
+        let tracked_snapshot: Option<Vec<(String, String)>> = {
+            let active = ACTIVE.lock().unwrap();
+            match active.as_ref() {
+                Some(tracking) if tracking.root == root => {
+                    let entries = tracking
+                        .record
+                        .directories
+                        .get(&root)
+                        .map(|files| {
+                            files
+                                .iter()
+                                .filter(|(path, _)| {
+                                    if scope.is_empty() {
+                                        path.as_str() == "packwiz.json"
+                                            || pack_files_set.contains(path.as_str())
+                                    } else {
+                                        Path::new(path).starts_with(scope)
+                                    }
+                                })
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(entries)
+                }
+                _ => None,
+            }
+        };
+        let Some(tracked) = tracked_snapshot else {
+            return Ok(Self {
+                active: false,
+                root,
+                existing: BTreeSet::new(),
+                updates: BTreeMap::new(),
+                pre_verified: HashMap::new(),
+            });
+        };
+
         let mut existing = BTreeSet::new();
-        inventory(&root, &root.join(scope), &mut existing)?;
-        let pack_files = pack_files(&root);
-        let tracked: Vec<String> = ACTIVE
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|tracking| tracking.record.directories.get(&root))
-            .map(|files| {
-                files
-                    .keys()
-                    .filter(|path| {
-                        if scope.is_empty() {
-                            path.as_str() == "packwiz.json"
-                                || pack_files.iter().any(|(file, _)| file == *path)
-                        } else {
-                            Path::new(path).starts_with(scope)
-                        }
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let updates = tracked
-            .iter()
-            .map(|relative| (relative.clone(), Write::new(&root.join(relative))))
-            .collect();
+        let skip_runtime_dirs = scope.is_empty();
+        inventory_fast(&root.join(scope), scope, skip_runtime_dirs, &mut existing)?;
+
+        // Check eligibility of every tracked file in parallel without holding `ACTIVE`.
+        struct PreVerifyOutcome {
+            relative: String,
+            eligible: bool,
+            stat_hash: Option<(PackStat, String)>,
+        }
+        let workers = parallel_workers(tracked.len());
+        let cursor = AtomicUsize::new(0);
+        let results: Vec<PreVerifyOutcome> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let root_ref = &root;
+                let tracked_ref = &tracked;
+                let cursor_ref = &cursor;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some((relative, expected_hash)) = tracked_ref.get(idx) else {
+                            break;
+                        };
+                        let path = root_ref.join(relative);
+                        let (eligible, stat_hash) = match fs::symlink_metadata(&path) {
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                (true, None)
+                            }
+                            Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
+                                match Downloader::sha256_file(&path) {
+                                    Ok(actual) if actual == *expected_hash => {
+                                        let stat = stat_from_metadata(&metadata);
+                                        (true, stat.map(|st| (st, actual)))
+                                    }
+                                    _ => (false, None),
+                                }
+                            }
+                            _ => (false, None),
+                        };
+                        local.push(PreVerifyOutcome {
+                            relative: relative.clone(),
+                            eligible,
+                            stat_hash,
+                        });
+                    }
+                    local
+                }));
+            }
+            let mut all = Vec::with_capacity(tracked.len());
+            for h in handles {
+                if let Ok(mut chunk) = h.join() {
+                    all.append(&mut chunk);
+                }
+            }
+            all
+        });
+
+        let mut updates = BTreeMap::new();
+        let mut pre_verified = HashMap::new();
+        {
+            let mut active = ACTIVE.lock().unwrap();
+            let mut files = active
+                .as_mut()
+                .filter(|t| t.root == root)
+                .and_then(|t| t.record.directories.get_mut(&root));
+            for outcome in results {
+                if outcome.eligible {
+                    if let Some(sh) = outcome.stat_hash {
+                        pre_verified.insert(outcome.relative.clone(), sh);
+                    }
+                    updates.insert(
+                        outcome.relative.clone(),
+                        Write(Some((root.clone(), outcome.relative))),
+                    );
+                } else {
+                    if let Some(files) = files.as_deref_mut() {
+                        files.remove(&outcome.relative);
+                    }
+                    updates.insert(outcome.relative, Write(None));
+                }
+            }
+        }
+
         Ok(Self {
+            active: true,
             root,
             existing,
             updates,
+            pre_verified,
         })
     }
 
     pub fn finish(mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        if !self.active {
+            return;
+        }
+        let mut to_record = Vec::new();
         for path in paths {
             if let Some(relative) = relative_file(&self.root, &path) {
                 if let Some(owned) = self.updates.remove(&relative) {
-                    owned.finish();
+                    if let Some((_, rel)) = owned.0 {
+                        to_record.push(rel);
+                    }
                 } else if !self.existing.contains(&relative) {
-                    record_file(&self.root, &relative);
+                    to_record.push(relative);
+                }
+            }
+        }
+        record_files_parallel(&self.root, to_record);
+    }
+
+    pub fn finish_pack(mut self) {
+        if !self.active {
+            return;
+        }
+        let entries = pack_files(&self.root);
+        let mut safe_dirs = HashMap::new();
+        struct PackCandidate {
+            relative: String,
+            path: PathBuf,
+            stat: PackStat,
+            hash_type: String,
+            hash_value: String,
+            pre: Option<(PackStat, String)>,
+            can_track: bool,
+        }
+        let mut candidates = Vec::with_capacity(entries.len());
+        for (relative, hash_type, hash_value) in entries {
+            let Some((path, stat)) = safe_file_stat_cached(&self.root, &relative, &mut safe_dirs)
+            else {
+                continue;
+            };
+            let can_track = if let Some(owned) = self.updates.remove(&relative) {
+                owned.0.is_some()
+            } else {
+                !self.existing.contains(&relative)
+            };
+            let pre = self.pre_verified.get(&relative).cloned();
+            candidates.push(PackCandidate {
+                relative,
+                path,
+                stat,
+                hash_type,
+                hash_value,
+                pre,
+                can_track,
+            });
+        }
+
+        let workers = parallel_workers(candidates.len());
+        let cursor = AtomicUsize::new(0);
+        let recorded: Vec<(String, String)> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let candidates_ref = &candidates;
+                let cursor_ref = &cursor;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(cand) = candidates_ref.get(idx) else {
+                            break;
+                        };
+                        if !cand.can_track {
+                            continue;
+                        }
+                        // Fast path: untouched tracked file with matching sha256.
+                        if let Some((pre_stat, pre_sha)) = &cand.pre {
+                            if *pre_stat == cand.stat
+                                && cand.hash_type == "sha256"
+                                && pre_sha.eq_ignore_ascii_case(&cand.hash_value)
+                            {
+                                local.push((cand.relative.clone(), pre_sha.clone()));
+                                continue;
+                            }
+                        }
+                        if cand.hash_type == "sha256" {
+                            if let Ok(actual) = Downloader::sha256_file(&cand.path) {
+                                if actual.eq_ignore_ascii_case(&cand.hash_value) {
+                                    local.push((cand.relative.clone(), actual));
+                                }
+                            }
+                        } else if pack_hash_matches_typed(
+                            &cand.path,
+                            &cand.hash_type,
+                            &cand.hash_value,
+                        ) {
+                            if let Some((pre_stat, pre_sha)) = &cand.pre {
+                                if *pre_stat == cand.stat {
+                                    local.push((cand.relative.clone(), pre_sha.clone()));
+                                    continue;
+                                }
+                            }
+                            if let Ok(actual) = Downloader::sha256_file(&cand.path) {
+                                local.push((cand.relative.clone(), actual));
+                            }
+                        }
+                    }
+                    local
+                }));
+            }
+            let mut all = Vec::new();
+            for h in handles {
+                if let Ok(mut chunk) = h.join() {
+                    all.append(&mut chunk);
+                }
+            }
+            all
+        });
+
+        // Track packwiz.json itself if eligible.
+        let mut all_recorded = recorded;
+        let manifest_can_track = if let Some(owned) = self.updates.remove("packwiz.json") {
+            owned.0.is_some()
+        } else {
+            !self.existing.contains("packwiz.json")
+        };
+        if manifest_can_track {
+            if let Some(path) = safe_file(&self.root, "packwiz.json") {
+                if let Ok(hash) = Downloader::sha256_file(&path) {
+                    all_recorded.push(("packwiz.json".to_string(), hash));
+                }
+            }
+        }
+
+        if !all_recorded.is_empty() {
+            if let Some(tracking) = ACTIVE.lock().unwrap().as_mut() {
+                if tracking.root == self.root {
+                    let map = tracking.record.directories.get_mut(&self.root).unwrap();
+                    for (rel, hash) in all_recorded {
+                        map.insert(rel, hash);
+                    }
                 }
             }
         }
     }
 
-    pub fn finish_pack(self) {
-        let manifest = self.root.join("packwiz.json");
-        let paths = pack_files(&self.root)
-            .into_iter()
-            .filter_map(|(relative, expected)| {
-                let path = self.root.join(relative);
-                pack_hash_matches(&path, &expected).then_some(path)
-            })
-            .collect::<Vec<_>>();
-        self.finish(paths.into_iter().chain([manifest]));
-    }
-
-    pub fn finish_tree(self, tree: &Path) -> Result<(), String> {
+    pub fn finish_tree(mut self, tree: &Path) -> Result<(), String> {
+        if !self.active {
+            return Ok(());
+        }
+        let tree_rel = relative_file(&self.root, tree).unwrap_or_default();
         let mut files = BTreeSet::new();
-        inventory(&self.root, tree, &mut files)?;
-        let paths = files
-            .iter()
-            .map(|file| self.root.join(file))
-            .collect::<Vec<_>>();
-        self.finish(paths);
+        inventory_fast(tree, &tree_rel, false, &mut files)?;
+        let mut to_record = Vec::new();
+        for relative in files {
+            if let Some(owned) = self.updates.remove(&relative) {
+                if let Some((_, rel)) = owned.0 {
+                    to_record.push(rel);
+                }
+            } else if !self.existing.contains(&relative) {
+                to_record.push(relative);
+            }
+        }
+        record_files_parallel(&self.root, to_record);
         Ok(())
     }
 }
 
-fn pack_files(root: &Path) -> Vec<(String, serde_json::Value)> {
+fn record_files_parallel(root: &Path, relatives: Vec<String>) {
+    if relatives.is_empty() {
+        return;
+    }
+    let mut safe_dirs = HashMap::new();
+    let targets: Vec<(String, PathBuf)> = relatives
+        .into_iter()
+        .filter_map(|rel| {
+            let (path, _) = safe_file_stat_cached(root, &rel, &mut safe_dirs)?;
+            Some((rel, path))
+        })
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let workers = parallel_workers(targets.len());
+    let cursor = AtomicUsize::new(0);
+    let hashed: Vec<(String, String)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let targets_ref = &targets;
+            let cursor_ref = &cursor;
+            handles.push(s.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some((rel, path)) = targets_ref.get(idx) else {
+                        break;
+                    };
+                    if let Ok(hash) = Downloader::sha256_file(path) {
+                        local.push((rel.clone(), hash));
+                    }
+                }
+                local
+            }));
+        }
+        let mut all = Vec::with_capacity(targets.len());
+        for h in handles {
+            if let Ok(mut chunk) = h.join() {
+                all.append(&mut chunk);
+            }
+        }
+        all
+    });
+    if let Some(tracking) = ACTIVE.lock().unwrap().as_mut() {
+        if tracking.root == root {
+            let map = tracking.record.directories.get_mut(root).unwrap();
+            for (rel, hash) in hashed {
+                map.insert(rel, hash);
+            }
+        }
+    }
+}
+
+fn pack_files(root: &Path) -> Vec<(String, String, String)> {
     fs::read(root.join("packwiz.json"))
         .ok()
         .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
@@ -191,7 +531,9 @@ fn pack_files(root: &Path) -> Vec<(String, serde_json::Value)> {
                     } else {
                         &file["hash"]
                     };
-                    Some((path.into(), expected.clone()))
+                    let hash_type = expected["type"].as_str().unwrap_or_default().to_string();
+                    let hash_value = expected["value"].as_str().unwrap_or_default().to_string();
+                    Some((path.into(), hash_type, hash_value))
                 })
                 .collect::<Vec<_>>()
         })
@@ -201,26 +543,52 @@ fn pack_files(root: &Path) -> Vec<(String, serde_json::Value)> {
 const PACK_HASH_CACHE: &str = ".blockfield-pack-hash-cache.json";
 
 /// Verified-good pack files, so repeat checks are stats only: relative path
-/// inside the game dir -> (mtime nanos, size) at verification time.
-#[derive(Default, Serialize, Deserialize)]
+/// inside the game dir -> (mtime nanos, size, expected hash) at verification time.
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct PackHashCache {
     dirs: BTreeMap<PathBuf, PackDirCache>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct PackDirCache {
     packwiz_mtime_ns: u128,
     files: BTreeMap<String, PackStat>,
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct PackStat {
     mtime_ns: u128,
     size: u64,
+    #[serde(default)]
+    hash_type: String,
+    #[serde(default)]
+    hash_value: String,
 }
 
-fn file_stat(path: &Path) -> Option<PackStat> {
-    let metadata = fs::metadata(path).ok()?;
+impl PackStat {
+    fn matches_disk_and_expected(
+        &self,
+        disk: &PackStat,
+        hash_type: &str,
+        hash_value: &str,
+    ) -> bool {
+        self.mtime_ns == disk.mtime_ns
+            && self.size == disk.size
+            && !self.hash_type.is_empty()
+            && self.hash_type == hash_type
+            && self.hash_value.eq_ignore_ascii_case(hash_value)
+    }
+}
+
+struct CachedPackFile {
+    cache_file_stamp: (u128, u64),
+    cache: PackHashCache,
+}
+
+static PACK_HASH_CACHE_MEM: LazyLock<Mutex<HashMap<PathBuf, CachedPackFile>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn stat_from_metadata(metadata: &fs::Metadata) -> Option<PackStat> {
     if !metadata.is_file() {
         return None;
     }
@@ -233,14 +601,21 @@ fn file_stat(path: &Path) -> Option<PackStat> {
     Some(PackStat {
         mtime_ns,
         size: metadata.len(),
+        hash_type: String::new(),
+        hash_value: String::new(),
     })
+}
+
+fn file_stat(path: &Path) -> Option<PackStat> {
+    let metadata = fs::metadata(path).ok()?;
+    stat_from_metadata(&metadata)
 }
 
 /// Real hash check of the installed pack files against the installer's index
 /// (packwiz.json): a same-size corruption is detected, while unchanged files
-/// (mtime+size match the cache) are not re-hashed. Game-mutable files are
-/// skipped (see `game_mutable`). False when there is nothing to verify (fresh
-/// dir) or a checked file is missing or mismatched.
+/// (mtime+size+expected-hash match the cache) are not re-hashed. Game-mutable
+/// files are skipped (see `game_mutable`). False when there is nothing to verify
+/// (fresh dir) or a checked file is missing or mismatched.
 pub fn pack_files_valid(root: &Path, app_data: &Path) -> bool {
     let (checked, bad) = pack_check(root, app_data);
     checked && bad.is_empty()
@@ -253,6 +628,65 @@ pub fn pack_files_bad(root: &Path, app_data: &Path) -> Vec<String> {
     pack_check(root, app_data).1
 }
 
+/// Single-pass check returning `(has_manifest, bad_files)`.
+pub fn pack_check_status(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
+    pack_check(root, app_data)
+}
+
+fn load_pack_cache(cache_path: &Path) -> PackHashCache {
+    let disk_stamp = file_stat(cache_path).map(|s| (s.mtime_ns, s.size));
+    let mut mem = PACK_HASH_CACHE_MEM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match disk_stamp {
+        None => {
+            mem.remove(cache_path);
+            PackHashCache::default()
+        }
+        Some(stamp) => {
+            if let Some(entry) = mem.get(cache_path) {
+                if entry.cache_file_stamp == stamp {
+                    return entry.cache.clone();
+                }
+            }
+            let parsed: PackHashCache = fs::read(cache_path)
+                .ok()
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or_default();
+            mem.insert(
+                cache_path.to_path_buf(),
+                CachedPackFile {
+                    cache_file_stamp: stamp,
+                    cache: parsed.clone(),
+                },
+            );
+            parsed
+        }
+    }
+}
+
+fn save_pack_cache(app_data: &Path, cache_path: &Path, cache: PackHashCache) {
+    if fs::create_dir_all(app_data).is_ok() {
+        if let Ok(bytes) = serde_json::to_vec(&cache) {
+            if fs::write(cache_path, bytes).is_ok() {
+                let stamp = file_stat(cache_path)
+                    .map(|s| (s.mtime_ns, s.size))
+                    .unwrap_or((0, 0));
+                PACK_HASH_CACHE_MEM
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(
+                        cache_path.to_path_buf(),
+                        CachedPackFile {
+                            cache_file_stamp: stamp,
+                            cache,
+                        },
+                    );
+            }
+        }
+    }
+}
+
 fn pack_check(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let files = pack_files(&root);
@@ -263,43 +697,97 @@ fn pack_check(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
         .map(|stat| stat.mtime_ns)
         .unwrap_or(0);
     let cache_path = app_data.join(PACK_HASH_CACHE);
-    let mut cache: PackHashCache = fs::read(&cache_path)
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default();
+    let mut cache = load_pack_cache(&cache_path);
+    let mut dirty = false;
     let dir = cache.dirs.entry(root.clone()).or_default();
     if dir.packwiz_mtime_ns != packwiz_mtime {
-        dir.files.clear();
+        // Keep verified entries for unchanged files instead of wiping the whole cache
+        // on every 1-mod update; only prune entries removed from packwiz.json.
+        let active_paths: BTreeSet<&str> = files.iter().map(|(r, _, _)| r.as_str()).collect();
+        let before = dir.files.len();
+        dir.files.retain(|k, _| active_paths.contains(k.as_str()));
+        if dir.files.len() != before || dir.packwiz_mtime_ns != packwiz_mtime {
+            dirty = true;
+        }
         dir.packwiz_mtime_ns = packwiz_mtime;
     }
+
+    let mut safe_dirs = HashMap::new();
     let mut bad = Vec::new();
-    for (relative, expected) in &files {
+    let mut to_hash: Vec<(usize, PathBuf, PackStat)> = Vec::new();
+
+    for (idx, (relative, hash_type, hash_value)) in files.iter().enumerate() {
         if game_mutable(relative) {
             continue;
         }
-        let entry_ok = match safe_file(&root, relative) {
-            Some(path) => match file_stat(&path) {
-                Some(stat) if dir.files.get(relative) == Some(&stat) => true,
-                Some(stat) if pack_hash_matches(&path, expected) => {
-                    dir.files.insert(relative.clone(), stat);
-                    true
+        match safe_file_stat_cached(&root, relative, &mut safe_dirs) {
+            Some((path, stat)) => {
+                if dir.files.get(relative).is_some_and(|cached| {
+                    cached.matches_disk_and_expected(&stat, hash_type, hash_value)
+                }) {
+                    continue;
                 }
-                _ => {
-                    dir.files.remove(relative);
-                    false
-                }
-            },
-            None => {
-                dir.files.remove(relative);
-                false
+                to_hash.push((idx, path, stat));
             }
-        };
-        if !entry_ok {
-            bad.push(relative.clone());
+            None => {
+                if dir.files.remove(relative).is_some() {
+                    dirty = true;
+                }
+                bad.push(relative.clone());
+            }
         }
     }
-    if fs::create_dir_all(app_data).is_ok() {
-        let _ = fs::write(&cache_path, serde_json::to_vec(&cache).unwrap());
+
+    if !to_hash.is_empty() {
+        let workers = parallel_workers(to_hash.len());
+        let cursor = AtomicUsize::new(0);
+        let hashed: Vec<(usize, bool, PackStat)> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let files_ref = &files;
+                let to_hash_ref = &to_hash;
+                let cursor_ref = &cursor;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some((idx, path, stat)) = to_hash_ref.get(pos) else {
+                            break;
+                        };
+                        let (_, hash_type, hash_value) = &files_ref[*idx];
+                        let ok = pack_hash_matches_typed(path, hash_type, hash_value);
+                        local.push((*idx, ok, stat.clone()));
+                    }
+                    local
+                }));
+            }
+            let mut all = Vec::with_capacity(to_hash.len());
+            for h in handles {
+                if let Ok(mut chunk) = h.join() {
+                    all.append(&mut chunk);
+                }
+            }
+            all
+        });
+
+        for (idx, ok, mut stat) in hashed {
+            let (relative, hash_type, hash_value) = &files[idx];
+            if ok {
+                stat.hash_type.clone_from(hash_type);
+                stat.hash_value.clone_from(hash_value);
+                dir.files.insert(relative.clone(), stat);
+                dirty = true;
+            } else {
+                if dir.files.remove(relative).is_some() {
+                    dirty = true;
+                }
+                bad.push(relative.clone());
+            }
+        }
+    }
+
+    if dirty {
+        save_pack_cache(app_data, &cache_path, cache);
     }
     (true, bad)
 }
@@ -312,13 +800,17 @@ fn pack_check(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
 /// reporting success with a damaged file. Game-mutable files are never touched.
 pub fn drop_bad_pack_files(root: &Path, app_data: &Path) -> (Vec<String>, Vec<String>) {
     let bad = pack_files_bad(root, app_data);
+    drop_given_bad_pack_files(root, &bad)
+}
+
+pub fn drop_given_bad_pack_files(root: &Path, bad: &[String]) -> (Vec<String>, Vec<String>) {
     if bad.is_empty() {
         return (Vec::new(), Vec::new());
     }
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut removed = Vec::new();
     let mut failed = Vec::new();
-    for relative in &bad {
+    for relative in bad {
         // Deleted through the same guard as the check: symlinks and escapes
         // are never followed or removed.
         if let Some(path) = safe_file(&root, relative) {
@@ -392,12 +884,18 @@ fn truly_absent(root: &Path, relative: &str) -> bool {
     true
 }
 
-fn record_file(root: &Path, relative: &str) {
+fn record_file_with_hash(root: &Path, relative: &str, precomputed_sha256: Option<&str>) {
     let Some(path) = safe_file(root, relative) else {
         return;
     };
-    let Ok(hash) = Downloader::sha256_file(&path) else {
-        return;
+    let hash = match precomputed_sha256 {
+        Some(hash) => hash.to_string(),
+        None => {
+            let Ok(hash) = Downloader::sha256_file(&path) else {
+                return;
+            };
+            hash
+        }
     };
     if let Some(tracking) = ACTIVE.lock().unwrap().as_mut() {
         if tracking.root == root {
@@ -439,36 +937,132 @@ fn game_mutable(relative: &str) -> bool {
     relative.starts_with("config/") || matches!(relative, "options.txt" | "servers.dat")
 }
 
-fn pack_hash_matches(path: &Path, expected: &serde_json::Value) -> bool {
+fn stream_digest_sha256(file: &mut fs::File) -> std::io::Result<String> {
     use sha2::Digest;
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let hash = match expected["type"].as_str() {
-        Some("sha256") => crate::download::hex_digest(&sha2::Sha256::digest(&bytes)),
-        Some("sha512") => crate::download::hex_digest(&sha2::Sha512::digest(&bytes)),
-        Some("sha1") => crate::download::hex_digest(&sha1::Sha1::digest(&bytes)),
-        Some("md5") => crate::download::hex_digest(&md5::Md5::digest(&bytes)),
-        _ => return false,
-    };
-    expected["value"]
-        .as_str()
-        .is_some_and(|value| hash.eq_ignore_ascii_case(value))
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; HASH_BUF_LEN];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crate::download::hex_digest(&hasher.finalize()))
 }
 
-fn inventory(root: &Path, directory: &Path, files: &mut BTreeSet<String>) -> Result<(), String> {
-    if !directory.exists() || fs::symlink_metadata(directory).is_ok_and(|meta| is_link(&meta)) {
+fn stream_digest_sha512(file: &mut fs::File) -> std::io::Result<String> {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha512::new();
+    let mut buf = [0u8; HASH_BUF_LEN];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crate::download::hex_digest(&hasher.finalize()))
+}
+
+fn stream_digest_sha1(file: &mut fs::File) -> std::io::Result<String> {
+    use sha1::Digest;
+    let mut hasher = sha1::Sha1::new();
+    let mut buf = [0u8; HASH_BUF_LEN];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crate::download::hex_digest(&hasher.finalize()))
+}
+
+fn stream_digest_md5(file: &mut fs::File) -> std::io::Result<String> {
+    use md5::Digest;
+    let mut hasher = md5::Md5::new();
+    let mut buf = [0u8; HASH_BUF_LEN];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crate::download::hex_digest(&hasher.finalize()))
+}
+
+fn pack_hash_matches_typed(path: &Path, hash_type: &str, expected_value: &str) -> bool {
+    if expected_value.is_empty() {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let hash = match hash_type {
+        "sha256" => stream_digest_sha256(&mut file),
+        "sha512" => stream_digest_sha512(&mut file),
+        "sha1" => stream_digest_sha1(&mut file),
+        "md5" => stream_digest_md5(&mut file),
+        _ => return false,
+    };
+    hash.is_ok_and(|actual| actual.eq_ignore_ascii_case(expected_value))
+}
+
+#[cfg(test)]
+fn pack_hash_matches(path: &Path, expected: &serde_json::Value) -> bool {
+    let (Some(hash_type), Some(value)) = (expected["type"].as_str(), expected["value"].as_str())
+    else {
+        return false;
+    };
+    pack_hash_matches_typed(path, hash_type, value)
+}
+
+/// Fast recursive inventory without per-file `canonicalize()` syscalls:
+/// `root` is already canonicalized and every symlink is skipped, so incremental
+/// relative paths stay confined inside `root`.
+fn inventory_fast(
+    directory: &Path,
+    rel_prefix: &str,
+    skip_non_pack_top: bool,
+    files: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let Ok(meta) = fs::symlink_metadata(directory) else {
+        return Ok(());
+    };
+    if is_link(&meta) || !meta.is_dir() {
         return Ok(());
     }
     for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        let metadata = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         if is_link(&metadata) {
             continue;
         }
+        if skip_non_pack_top
+            && rel_prefix.is_empty()
+            && metadata.is_dir()
+            && is_non_pack_top_dir(name)
+        {
+            continue;
+        }
+        let relative = if rel_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        if !valid_relative(&relative) {
+            continue;
+        }
         if metadata.is_dir() {
-            inventory(root, &entry.path(), files)?;
-        } else if let Some(relative) = relative_file(root, &entry.path()) {
+            inventory_fast(&path, &relative, false, files)?;
+        } else if metadata.is_file() {
             files.insert(relative);
         }
     }
@@ -506,6 +1100,56 @@ fn relative_file(root: &Path, path: &Path) -> Option<String> {
         .to_str()?
         .replace('\\', "/");
     valid_relative(&relative).then_some(relative)
+}
+
+fn safe_dir_cached(root: &Path, dir_rel: &str, safe_dirs: &mut HashMap<String, bool>) -> bool {
+    if let Some(&ok) = safe_dirs.get(dir_rel) {
+        return ok;
+    }
+    let mut path = root.to_path_buf();
+    let mut prefix = String::new();
+    for part in dir_rel.split('/') {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        path.push(part);
+        if let Some(&ok) = safe_dirs.get(&prefix) {
+            if !ok {
+                return false;
+            }
+            continue;
+        }
+        let ok = fs::symlink_metadata(&path)
+            .is_ok_and(|metadata| !is_link(&metadata) && metadata.is_dir());
+        safe_dirs.insert(prefix.clone(), ok);
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn safe_file_stat_cached(
+    root: &Path,
+    relative: &str,
+    safe_dirs: &mut HashMap<String, bool>,
+) -> Option<(PathBuf, PackStat)> {
+    if !valid_relative(relative) {
+        return None;
+    }
+    if let Some((parent, _)) = relative.rsplit_once('/') {
+        if !safe_dir_cached(root, parent, safe_dirs) {
+            return None;
+        }
+    }
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if is_link(&metadata) {
+        return None;
+    }
+    let stat = stat_from_metadata(&metadata)?;
+    Some((path, stat))
 }
 
 fn safe_file(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -1241,5 +1885,77 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[test]
+    fn pack_cache_stays_incremental_when_one_mod_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("game");
+        let data = temp.path().join("app");
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let keep = root.join("mods/keep.jar");
+        let swap = root.join("mods/swap.jar");
+        fs::write(&keep, b"untouched-mod-v1").unwrap();
+        fs::write(&swap, b"updated-mod-v1").unwrap();
+        let keep_hash = Downloader::sha256_file(&keep).unwrap();
+        let swap_v1_hash = Downloader::sha256_file(&swap).unwrap();
+
+        let write_packwiz = |swap_hash: &str| {
+            fs::write(
+                root.join("packwiz.json"),
+                serde_json::to_vec(&serde_json::json!({ "cachedFiles": {
+                    "keep": {
+                        "cachedLocation": "mods/keep.jar",
+                        "hash": { "type": "sha256", "value": keep_hash }
+                    },
+                    "swap": {
+                        "cachedLocation": "mods/swap.jar",
+                        "hash": { "type": "sha256", "value": swap_hash }
+                    },
+                }}))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+
+        write_packwiz(&swap_v1_hash);
+        assert!(pack_files_valid(&root, &data));
+
+        let canon_root = root.canonicalize().unwrap();
+        let cache_file = data.join(PACK_HASH_CACHE);
+        let initial_cache: PackHashCache =
+            serde_json::from_slice(&fs::read(&cache_file).unwrap()).unwrap();
+        assert_eq!(
+            initial_cache.dirs[&canon_root].files["mods/keep.jar"].hash_value, keep_hash,
+            "cache stores per-entry hash for incremental reuse"
+        );
+
+        // Update one mod in packwiz.json while keep.jar is untouched.
+        fs::write(&swap, b"updated-mod-v2!").unwrap();
+        let swap_v2_hash = Downloader::sha256_file(&swap).unwrap();
+        write_packwiz(&swap_v2_hash);
+        assert!(pack_files_valid(&root, &data));
+
+        let updated_cache: PackHashCache =
+            serde_json::from_slice(&fs::read(&cache_file).unwrap()).unwrap();
+        assert_eq!(
+            updated_cache.dirs[&canon_root].files["mods/keep.jar"].hash_value,
+            keep_hash
+        );
+        assert_eq!(
+            updated_cache.dirs[&canon_root].files["mods/swap.jar"].hash_value,
+            swap_v2_hash
+        );
+
+        // Corrupting either mod with a distinct mtime still fails validation.
+        fs::write(&keep, b"corrupted-mod-v1").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&keep)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        assert!(!pack_files_valid(&root, &data));
     }
 }

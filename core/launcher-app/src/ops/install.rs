@@ -9,8 +9,10 @@
 //! of steps are exactly as in `commands.rs`.
 
 use super::java::{java_runtime_ready, resolved_java_path, system_java_available};
-use super::pack_check::{installed_pack, require_pack_profile, INSTALLED_VERSION_FILE};
-use crate::{DownloadMirrorPayload, EventSink, LauncherAppState, LauncherEvent};
+use super::pack_check::{
+    installed_pack, recent_resolved_pack_url, require_pack_profile, INSTALLED_VERSION_FILE,
+};
+use crate::{DownloadMirrorPayload, EventSink, LauncherAppState, LauncherEvent, PackState};
 use launcher_core::config::ClientProfile;
 use launcher_net::download::Downloader;
 use launcher_net::pack::{Artifact, JavaInfo, PackMeta};
@@ -87,11 +89,22 @@ fn ensure_compatible_pack_meta(expected: &PackMeta, resolved: &PackMeta) -> Resu
 
 /// Interruptible wrapper around `resolve_reachable_pack_url` so `cancel_download`
 /// aborts a slow mirror probe without waiting for network timeouts or launching the JVM.
+/// Reuses a recently proven live pack source from `check_modpack_version` when available.
 async fn resolve_pack_url_cancelable(
-    info: &launcher_net::pack::LauncherInfo,
+    pack: &PackState,
     cancel: &AtomicBool,
 ) -> Result<(String, PackMeta), String> {
-    resolve_with_cancel(cancel, launcher_net::pack::resolve_reachable_pack_url(info)).await
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Download cancelled".to_string());
+    }
+    if let Some(cached) = recent_resolved_pack_url(pack) {
+        return Ok(cached);
+    }
+    resolve_with_cancel(
+        cancel,
+        launcher_net::pack::resolve_reachable_pack_url(&pack.info),
+    )
+    .await
 }
 
 async fn resolve_with_cancel<T, F>(cancel: &AtomicBool, fut: F) -> Result<T, String>
@@ -150,22 +163,58 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         .set_grand_total(java_bytes + 64 * 1024 * 1024);
     emit_status(&state.events, "setup", "Подготовка установки", false);
 
-    if let Some(java) = java {
-        if java_runtime_ready(&game_dir, &java.version) {
-            emit_status(&state.events, "java", "Java установлена", false);
-        } else {
-            let java_exe = install_java(state, &game_dir, &java).await?;
-            let java_path = java_exe.to_string_lossy().to_string();
-            let mut cfg = state.config.write().await;
-            match cfg.active_profile {
-                ClientProfile::Game => cfg.java_path = java_path.clone(),
-                ClientProfile::Workshop => cfg.workshop_java_path = java_path.clone(),
+    let loader_future = async {
+        match &pack.meta.loader {
+            Some(loader) => {
+                emit_status(
+                    &state.events,
+                    "loader",
+                    format!("Fetching Fabric {loader} profile"),
+                    false,
+                );
+                launcher_net::minecraft::ensure_loader_profile(
+                    &game_dir,
+                    &pack.meta.minecraft,
+                    loader,
+                )
+                .await?;
+                emit_status(&state.events, "loader", "Fabric установлен", false);
+                Ok::<_, String>(Some(launcher_net::minecraft::loader_version_id(
+                    &pack.meta.minecraft,
+                    loader,
+                )))
             }
-            config.java_path = java_path.clone();
-            let _ = launcher_core::config::save_config(&state.app_data_dir, &cfg);
-            log::info!("Java installed, path saved: {java_path}");
-            emit_status(&state.events, "java", "Java установлена", false);
+            None => Ok(None),
         }
+    };
+
+    let java_future = async {
+        if let Some(java) = java {
+            if java_runtime_ready(&game_dir, &java.version) {
+                emit_status(&state.events, "java", "Java установлена", false);
+                Ok::<_, String>(None)
+            } else {
+                let java_exe = install_java(state, &game_dir, &java).await?;
+                Ok(Some(java_exe))
+            }
+        } else {
+            Ok(None)
+        }
+    };
+
+    // Java installation and Fabric profile JSON fetch are independent — run concurrently.
+    let (installed_java_exe, loader_version_id) = tokio::try_join!(java_future, loader_future)?;
+    if let Some(java_exe) = installed_java_exe {
+        let java_path = java_exe.to_string_lossy().to_string();
+        let mut cfg = state.config.write().await;
+        match cfg.active_profile {
+            ClientProfile::Game => cfg.java_path = java_path.clone(),
+            ClientProfile::Workshop => cfg.workshop_java_path = java_path.clone(),
+        }
+        config.java_path = java_path.clone();
+        let _ = launcher_core::config::save_config(&state.app_data_dir, &cfg);
+        log::info!("Java installed, path saved: {java_path}");
+        emit_status(&state.events, "java", "Java установлена", false);
     }
 
     let java = resolved_java_path(&config);
@@ -173,33 +222,24 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         return Err("No Java runtime available for this platform".to_string());
     }
 
-    let loader_version_id = match &pack.meta.loader {
-        Some(loader) => {
-            emit_status(
-                &state.events,
-                "loader",
-                format!("Fetching Fabric {loader} profile"),
-                false,
-            );
-            launcher_net::minecraft::ensure_loader_profile(&game_dir, &pack.meta.minecraft, loader)
-                .await?;
-            emit_status(&state.events, "loader", "Fabric установлен", false);
-            Some(launcher_net::minecraft::loader_version_id(
-                &pack.meta.minecraft,
-                loader,
-            ))
-        }
-        None => None,
+    emit_status(&state.events, "modpack", "Обновление файлов модпака", true);
+    let (marker_matches, has_manifest, bad_files) = {
+        let (check_data, check_dir, expected_hash) = (
+            state.app_data_dir.clone(),
+            game_dir.clone(),
+            pack.meta.index_hash.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let marker_ok = installed_pack(&check_dir).0 == expected_hash;
+            let (has_manifest, bad) =
+                launcher_net::installed_files::pack_check_status(&check_dir, &check_data);
+            (marker_ok, has_manifest, bad)
+        })
+        .await
+        .map_err(|e| format!("Pack check task failed: {e}"))?
     };
 
-    emit_status(&state.events, "modpack", "Обновление файлов модпака", true);
-    if pack_phase_done(
-        state.app_data_dir.clone(),
-        game_dir.clone(),
-        pack.meta.index_hash.clone(),
-    )
-    .await
-    {
+    if marker_matches && has_manifest && bad_files.is_empty() {
         emit_status(
             &state.events,
             "modpack",
@@ -207,25 +247,40 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
             false,
         );
     } else {
-        ensure_jar(state, &game_dir, BOOTSTRAP_JAR, &pack.info.bootstrap).await?;
-        ensure_jar(state, &game_dir, INSTALLER_JAR, &pack.info.installer).await?;
-        // packwiz trusts its own cached hashes and reports "already up to
-        // date" without touching a corrupted file: delete the bad files and
-        // drop their index entries first, so the installer downloads them
-        // again. A no-op when the check fails only on the marker. A frozen dev
-        // pack is never touched, like the installer itself.
         let frozen = launcher_core::dev::freeze_pack();
-        let repaired = if frozen {
-            (Vec::<String>::new(), Vec::<String>::new())
-        } else {
-            let (repair_data, repair_dir) = (state.app_data_dir.clone(), game_dir.clone());
-            tokio::task::spawn_blocking(move || {
-                launcher_net::installed_files::drop_bad_pack_files(&repair_dir, &repair_data)
-            })
-            .await
-            .map_err(|e| format!("Pack repair task failed: {e}"))?
+        let cancel = state.cancel_flag.clone();
+        // Prepare both installer jars, drop damaged pack files, and resolve a
+        // reachable pack mirror concurrently before spawning the JVM.
+        let repair_fut = async {
+            if frozen || bad_files.is_empty() {
+                Ok::<_, String>((Vec::<String>::new(), Vec::<String>::new()))
+            } else {
+                let repair_dir = game_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    launcher_net::installed_files::drop_given_bad_pack_files(
+                        &repair_dir,
+                        &bad_files,
+                    )
+                })
+                .await
+                .map_err(|e| format!("Pack repair task failed: {e}"))
+            }
         };
-        let (repaired, repair_failed) = repaired;
+        let pack_url_fut = async {
+            if frozen {
+                Ok::<_, String>((pack.info.pack.clone(), pack.meta.clone()))
+            } else {
+                let (url, resolved_meta) = resolve_pack_url_cancelable(&pack, &cancel).await?;
+                ensure_compatible_pack_meta(&pack.meta, &resolved_meta)?;
+                Ok((url, resolved_meta))
+            }
+        };
+        let ((), (), (repaired, repair_failed), (pack_url, installed_meta)) = tokio::try_join!(
+            ensure_jar(state, &game_dir, BOOTSTRAP_JAR, &pack.info.bootstrap),
+            ensure_jar(state, &game_dir, INSTALLER_JAR, &pack.info.installer),
+            repair_fut,
+            pack_url_fut,
+        )?;
         if !repair_failed.is_empty() {
             log::error!(
                 "[download_modpack] pack repair could not remove {} files: {}",
@@ -245,17 +300,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
                 true,
             );
         }
-        let cancel = state.cancel_flag.clone();
         let events = state.events.clone();
-        // Fail over before the JVM starts: a dead pack host URL would stall
-        // packwiz-installer for ~85s. Frozen dev runs skip the network probe.
-        let (pack_url, installed_meta) = if frozen {
-            (pack.info.pack.clone(), pack.meta.clone())
-        } else {
-            let (url, resolved_meta) = resolve_pack_url_cancelable(&pack.info, &cancel).await?;
-            ensure_compatible_pack_meta(&pack.meta, &resolved_meta)?;
-            (url, resolved_meta)
-        };
         let (java_for_installer, dir) = (java.clone(), game_dir.clone());
         tokio::task::spawn_blocking(move || {
             run_packwiz_installer(&events, &cancel, &java_for_installer, &dir, &pack_url)
@@ -288,22 +333,16 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         "Planning required runtime files",
         false,
     );
-    let runtime_bytes = launcher_net::minecraft::prepare_download_plan(
+    let plan = launcher_net::minecraft::plan_launch_dependencies(
         &game_dir,
         &pack.meta.minecraft,
         loader_version_id.as_deref(),
     )
     .await?;
-    state.downloader.set_grand_total(runtime_bytes);
+    state.downloader.set_grand_total(plan.total_bytes());
     let runtime_status = minecraft_status_sink(&state.events);
-    launcher_net::minecraft::ensure_launch_dependencies(
-        &state.downloader,
-        &runtime_status,
-        &game_dir,
-        &pack.meta.minecraft,
-        loader_version_id.as_deref(),
-    )
-    .await?;
+    launcher_net::minecraft::execute_download_plan(&state.downloader, &runtime_status, &plan)
+        .await?;
     emit_status(&state.events, "ready", "Игра готова к запуску", false);
     Ok(())
 }
@@ -331,9 +370,9 @@ async fn install_java(
     let archive_path = game_dir.join(format!(".java-runtime.{extension}"));
     let partial = launcher_net::download::partial_path(&archive_path);
     let mut downloaded = 0;
-    state
+    let digests = state
         .downloader
-        .download_one(
+        .download_partial_with_hashes(
             &java.url,
             &partial,
             "java-runtime",
@@ -342,6 +381,8 @@ async fn install_java(
             1,
             &mut downloaded,
             java.size,
+            false,
+            true,
         )
         .await
         .map_err(|e| format!("Java download failed: {e}"))?;
@@ -355,16 +396,27 @@ async fn install_java(
             java.size
         ));
     }
-    let actual =
-        Downloader::sha256_file(&partial).map_err(|e| format!("Java checksum error: {e}"))?;
+    let actual = match digests.sha256 {
+        Some(hash) => hash,
+        None => {
+            Downloader::sha256_file(&partial).map_err(|e| format!("Java checksum error: {e}"))?
+        }
+    };
     if !actual.eq_ignore_ascii_case(&java.sha256) {
         let _ = std::fs::remove_file(&partial);
         return Err("Java SHA-256 mismatch".to_string());
     }
-    launcher_net::download::activate_partial(&partial, &archive_path)
+    launcher_net::download::activate_partial_with_sha256(&partial, &archive_path, Some(&actual))
         .map_err(|e| format!("Failed to activate Java archive: {e}"))?;
     emit_status(&state.events, "java", "Распаковка Java", false);
-    let java_exe = super::archive::install_java_archive(&archive_path, game_dir, &java.version);
+    let archive_for_extract = archive_path.clone();
+    let game_dir_for_extract = game_dir.to_path_buf();
+    let version = java.version.clone();
+    let java_exe = tokio::task::spawn_blocking(move || {
+        super::archive::install_java_archive(&archive_for_extract, &game_dir_for_extract, &version)
+    })
+    .await
+    .map_err(|e| format!("Java extraction task failed: {e}"))?;
     let _ = std::fs::remove_file(&archive_path);
     java_exe
 }
@@ -402,32 +454,58 @@ async fn ensure_jar(
             // remains or when probing a cooled-down host as a last resort.
             state
                 .downloader
-                .download_one_fast(url, &partial, name, 0, 1, 1, &mut downloaded, 0)
+                .download_partial_fast_with_hashes(
+                    url,
+                    &partial,
+                    name,
+                    0,
+                    1,
+                    1,
+                    &mut downloaded,
+                    0,
+                    false,
+                    true,
+                )
                 .await
         } else {
             state
                 .downloader
-                .download_one(url, &partial, name, 0, 1, 1, &mut downloaded, 0)
+                .download_partial_with_hashes(
+                    url,
+                    &partial,
+                    name,
+                    0,
+                    1,
+                    1,
+                    &mut downloaded,
+                    0,
+                    false,
+                    true,
+                )
                 .await
         };
-        let result = download.map_err(|e| e.to_string()).and_then(|()| {
-            Downloader::sha256_file(&partial)
-                .map_err(|e| e.to_string())
-                .and_then(|actual| {
-                    actual
-                        .eq_ignore_ascii_case(&artifact.sha256)
-                        .then_some(())
-                        .ok_or_else(|| format!("{name} SHA-256 mismatch"))
-                })
+        let result = download.map_err(|e| e.to_string()).and_then(|digests| {
+            let actual = match digests.sha256 {
+                Some(hash) => hash,
+                None => Downloader::sha256_file(&partial).map_err(|e| e.to_string())?,
+            };
+            actual
+                .eq_ignore_ascii_case(&artifact.sha256)
+                .then_some(actual)
+                .ok_or_else(|| format!("{name} SHA-256 mismatch"))
         });
         match result {
-            Ok(()) => {
+            Ok(sha256) => {
                 for failed_url in &failed {
                     health.mark_unhealthy(failed_url);
                 }
                 health.mark_healthy(url);
-                return launcher_net::download::activate_partial(&partial, &jar)
-                    .map_err(|e| e.to_string());
+                return launcher_net::download::activate_partial_with_sha256(
+                    &partial,
+                    &jar,
+                    Some(&sha256),
+                )
+                .map_err(|e| e.to_string());
             }
             Err(error) => {
                 log::warn!("[ensure_jar] {name} from {url} failed: {error}");
@@ -623,8 +701,19 @@ fn run_packwiz_installer(
         tail.push_back(line);
     };
     let status = loop {
-        while let Ok(line) = rx.try_recv() {
-            handle_line(line);
+        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(line) => {
+                handle_line(line);
+                while let Ok(line) = rx.try_recv() {
+                    handle_line(line);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                break child
+                    .wait()
+                    .map_err(|e| format!("packwiz-installer wait failed: {e}"))?;
+            }
         }
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
@@ -634,7 +723,7 @@ fn run_packwiz_installer(
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Ok(None) => {}
             Err(e) => return Err(format!("packwiz-installer wait failed: {e}")),
         }
     };
@@ -677,61 +766,86 @@ pub async fn verify_files(
     let java = resolved_java_path(&config);
     std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
     let _tracking = launcher_net::installed_files::begin(&state.app_data_dir, &game_dir)?;
-    ensure_jar(state, &game_dir, BOOTSTRAP_JAR, &pack.info.bootstrap).await?;
-    ensure_jar(state, &game_dir, INSTALLER_JAR, &pack.info.installer).await?;
     state.downloader.reset_cancel();
     let cancel = state.cancel_flag.clone();
-    let events = state.events.clone();
-    let java_for_verify = java.clone();
-    let dir = game_dir.clone();
-    let pack_url = if launcher_core::dev::freeze_pack() {
-        pack.info.pack.clone()
-    } else {
-        let (url, resolved_meta) = resolve_pack_url_cancelable(&pack.info, &cancel).await?;
-        ensure_compatible_pack_meta(&pack.meta, &resolved_meta)?;
-        url
-    };
-    tokio::task::spawn_blocking(move || {
-        run_packwiz_installer(&events, &cancel, &java_for_verify, &dir, &pack_url)
-    })
-    .await
-    .map_err(|e| format!("Verification task failed: {e}"))??;
-    // Runtime files were never re-checked: a same-size corrupt jar passed every
-    // size probe while the game crashed at launch. Heal the manifests first so
-    // the hash checks trust fresh metadata, then delete the corrupt files so
-    // the dependency pass below re-downloads them against the metadata hashes.
-    // The hash scan is blocking file IO: it runs on the blocking pool.
     let loader = pack.meta.loader.clone();
-    if let Some(loader) = &loader {
-        launcher_net::minecraft::ensure_loader_profile(&game_dir, &pack.meta.minecraft, loader)
-            .await?;
-    }
-    launcher_net::minecraft::heal_runtime_manifests(&game_dir, &pack.meta.minecraft).await?;
+
+    // Fetch/verify installer jars, resolve pack URL, ensure loader profile,
+    // and heal runtime manifests concurrently.
+    let pack_url_fut = async {
+        if launcher_core::dev::freeze_pack() {
+            Ok::<_, String>(pack.info.pack.clone())
+        } else {
+            let (url, resolved_meta) = resolve_pack_url_cancelable(&pack, &cancel).await?;
+            ensure_compatible_pack_meta(&pack.meta, &resolved_meta)?;
+            Ok(url)
+        }
+    };
+    let loader_fut = async {
+        if let Some(loader) = &loader {
+            launcher_net::minecraft::ensure_loader_profile(&game_dir, &pack.meta.minecraft, loader)
+                .await?;
+        }
+        Ok::<_, String>(())
+    };
+    let ((), (), pack_url, (), ()) = tokio::try_join!(
+        ensure_jar(state, &game_dir, BOOTSTRAP_JAR, &pack.info.bootstrap),
+        ensure_jar(state, &game_dir, INSTALLER_JAR, &pack.info.installer),
+        pack_url_fut,
+        loader_fut,
+        launcher_net::minecraft::heal_runtime_manifests(&game_dir, &pack.meta.minecraft),
+    )?;
+
     let loader_id = loader
         .as_ref()
         .map(|loader| launcher_net::minecraft::loader_version_id(&pack.meta.minecraft, loader));
     let loader_id = loader_id
         .as_deref()
         .filter(|id| launcher_net::minecraft::loader_profile_exists(&game_dir, id));
+
+    // packwiz-installer verifies mods/configs while heal_corrupt_runtime_files
+    // hashes versions/libraries/assets in parallel on disjoint directories.
+    let events = state.events.clone();
+    let java_for_verify = java.clone();
+    let dir_pack = game_dir.clone();
+    let packwiz_task = async {
+        tokio::task::spawn_blocking(move || {
+            run_packwiz_installer(&events, &cancel, &java_for_verify, &dir_pack, &pack_url)
+        })
+        .await
+        .map_err(|e| format!("Verification task failed: {e}"))?
+    };
+
     let minecraft = pack.meta.minecraft.clone();
     let loader_id_owned = loader_id.map(String::from);
-    let dir = game_dir.clone();
-    let corrupt = tokio::task::spawn_blocking(move || {
-        launcher_net::minecraft::heal_corrupt_runtime_files(
-            &dir,
-            &minecraft,
-            loader_id_owned.as_deref(),
-        )
-    })
-    .await
-    .map_err(|e| format!("Verification task failed: {e}"))??;
-    if !corrupt.is_empty()
-        || !launcher_net::minecraft::has_launch_dependencies(
-            &game_dir,
-            &pack.meta.minecraft,
-            loader_id,
-        )
-    {
+    let dir_runtime = game_dir.clone();
+    let runtime_verify_task = async {
+        tokio::task::spawn_blocking(move || {
+            launcher_net::minecraft::heal_corrupt_runtime_files(
+                &dir_runtime,
+                &minecraft,
+                loader_id_owned.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("Verification task failed: {e}"))?
+    };
+
+    let ((), corrupt) = tokio::try_join!(packwiz_task, runtime_verify_task)?;
+
+    let needs_runtime_download = if !corrupt.is_empty() {
+        true
+    } else {
+        let dir = game_dir.clone();
+        let mc = pack.meta.minecraft.clone();
+        let lid = loader_id.map(String::from);
+        !tokio::task::spawn_blocking(move || {
+            launcher_net::minecraft::has_launch_dependencies(&dir, &mc, lid.as_deref())
+        })
+        .await
+        .unwrap_or(false)
+    };
+    if needs_runtime_download {
         let runtime_status = minecraft_status_sink(&state.events);
         launcher_net::minecraft::ensure_launch_dependencies(
             &state.downloader,
