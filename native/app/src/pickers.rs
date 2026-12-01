@@ -48,6 +48,47 @@ where
 pub const BROWSE_ERROR: &str =
     "Не удалось открыть выбор файла. Укажите путь вручную или повторите.";
 
+const PACK_VERSION_MARKER: &str = ".blockfield-pack-version";
+const GAME_DIR_MARKERS: &[&str] = &[
+    PACK_VERSION_MARKER,
+    "mods",
+    "versions",
+    "options.txt",
+    "saves",
+    "java",
+];
+
+fn has_pack_marker(dir: &std::path::Path) -> bool {
+    dir.join(PACK_VERSION_MARKER).is_file()
+}
+
+fn looks_like_game_dir(dir: &std::path::Path) -> bool {
+    GAME_DIR_MARKERS.iter().any(|name| dir.join(name).exists())
+}
+
+/// Find an immediate child directory named `Blockfield` (case-insensitive),
+/// preferring one with a `.blockfield-pack-version` marker and otherwise
+/// choosing deterministically by entry name to preserve actual on-disk casing.
+fn nested_blockfield_child(dir: &std::path::Path) -> Option<String> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut matches: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_owned();
+            if !name.eq_ignore_ascii_case("blockfield") {
+                return None;
+            }
+            entry.file_type().ok()?.is_dir().then_some(name)
+        })
+        .collect();
+    matches.sort();
+    matches
+        .iter()
+        .find(|name| has_pack_marker(&dir.join(name)))
+        .cloned()
+        .or_else(|| matches.into_iter().next())
+}
+
 /// Port of `selectedGameDirectory` (`src/lib/game-directory.ts`): a parent
 /// already named `Blockfield` (any case, trailing separators ignored) is
 /// kept as-is, otherwise `Blockfield` is appended with the parent's own
@@ -60,6 +101,35 @@ pub fn selected_game_directory(parent: &str) -> String {
     }
     let sep = if parent.contains('\\') { '\\' } else { '/' };
     format!("{trimmed}{sep}Blockfield")
+}
+
+/// Resolve a folder returned by the OS folder picker.
+///
+/// Extends [`selected_game_directory`] to handle Windows' `IFileOpenDialog`
+/// (`FOS_PICKFOLDERS`) quirk where single-clicking a child folder with the
+/// same name as its parent (`...\Blockfield\Blockfield`) returns the parent
+/// (`...\Blockfield`). When the picked folder is already named `Blockfield`
+/// and contains a direct child directory also named `Blockfield`, descend
+/// into that child if the parent has no `.blockfield-pack-version` while the
+/// child does, or if the parent has no game-directory markers at all.
+pub fn resolve_picked_game_directory(parent: &str) -> String {
+    let trimmed = parent.trim_end_matches(['/', '\\']);
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    if !base.eq_ignore_ascii_case("blockfield") {
+        return selected_game_directory(parent);
+    }
+    let dir = std::path::Path::new(parent);
+    let Some(child_name) = nested_blockfield_child(dir) else {
+        return parent.to_string();
+    };
+    let child_path = dir.join(&child_name);
+    let should_descend =
+        (!has_pack_marker(dir) && has_pack_marker(&child_path)) || !looks_like_game_dir(dir);
+    if !should_descend {
+        return parent.to_string();
+    }
+    let sep = if parent.contains('\\') { '\\' } else { '/' };
+    format!("{trimmed}{sep}{child_name}")
 }
 
 /// Folder picker for the game directory (`Select Game Directory`).
@@ -109,7 +179,7 @@ pub fn apply_settings_browse_for_profile(
         return;
     }
     if field == "dir" {
-        data.game_dir = selected_game_directory(&path).into();
+        data.game_dir = resolve_picked_game_directory(&path).into();
     } else if field == "java" {
         data.java_path = path.into();
     } else {
@@ -119,10 +189,12 @@ pub fn apply_settings_browse_for_profile(
     form.invoke_edited();
 }
 
-/// FirstRun game-dir browse: folder gains the `Blockfield` suffix.
+/// FirstRun game-dir browse: folder gains the `Blockfield` suffix (or descends
+/// into a nested `Blockfield/Blockfield` child when the OS picker returns the
+/// outer wrapper directory).
 pub fn apply_firstrun_browse_dir(app: &AppWindow, picked: Option<String>) {
     if let Some(path) = picked {
-        app.set_firstrun_game_dir(selected_game_directory(&path).into());
+        app.set_firstrun_game_dir(resolve_picked_game_directory(&path).into());
     }
 }
 
@@ -170,6 +242,55 @@ mod tests {
         ] {
             assert_eq!(selected_game_directory(parent), parent);
         }
+    }
+
+    #[test]
+    fn picked_game_directory_descends_into_nested_blockfield_child() {
+        let tmp = std::env::temp_dir().join(format!(
+            "blockfield-nested-picker-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let outer = tmp.join("Blockfield");
+        let inner = outer.join("BlockField");
+        std::fs::create_dir_all(&inner).unwrap();
+
+        let outer_str = outer.to_string_lossy().to_string();
+        let inner_str = inner.to_string_lossy().to_string();
+
+        // 1. Empty wrapper `Blockfield/` containing `BlockField/` descends to child.
+        assert_eq!(resolve_picked_game_directory(&outer_str), inner_str);
+
+        // 2. Directly picking `Blockfield/BlockField` stays on the child.
+        assert_eq!(resolve_picked_game_directory(&inner_str), inner_str);
+
+        // 3. Partially polluted wrapper (no pack marker) + installed child descends to child.
+        std::fs::create_dir_all(outer.join("java")).unwrap();
+        std::fs::write(inner.join(PACK_VERSION_MARKER), "hash\n2.84.0\n").unwrap();
+        assert_eq!(resolve_picked_game_directory(&outer_str), inner_str);
+
+        // 4. Complete install in outer `Blockfield/` (has pack marker) stays on outer.
+        std::fs::write(outer.join(PACK_VERSION_MARKER), "hash\n2.84.0\n").unwrap();
+        assert_eq!(resolve_picked_game_directory(&outer_str), outer_str);
+
+        // 5. Non-nested `Blockfield/` (no child dir) stays as-is.
+        std::fs::remove_dir_all(&inner).unwrap();
+        std::fs::remove_file(outer.join(PACK_VERSION_MARKER)).unwrap();
+        std::fs::remove_dir_all(outer.join("java")).unwrap();
+        assert_eq!(resolve_picked_game_directory(&outer_str), outer_str);
+
+        // 6. Regular non-Blockfield parent still appends `Blockfield` once.
+        let regular = tmp.join("Games");
+        std::fs::create_dir_all(regular.join("Blockfield").join("Blockfield")).unwrap();
+        assert_eq!(
+            resolve_picked_game_directory(&regular.to_string_lossy()),
+            regular.join("Blockfield").to_string_lossy()
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
