@@ -13,6 +13,15 @@ use std::process::Command;
 /// new one. Every `.mount_` entry is dropped, not just the current APPDIR.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: keep helper tools (java -version, Fabric installer,
+        // reg, cmd hooks, --renderer-probe) from flashing console windows when
+        // the launcher runs under `windows_subsystem = "windows"`.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let appdir = std::env::var("APPDIR").ok();
     let vars = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)));

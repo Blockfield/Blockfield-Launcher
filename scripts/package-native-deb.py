@@ -40,7 +40,7 @@ def desktop_entry(discord_app_id=DEFAULT_DISCORD_APP_ID, *, dev=False):
         f"Icon={pkg}",
         "Terminal=false",
         "Categories=Game;",
-        "StartupWMClass=blockfield-native",
+        f"StartupWMClass={pkg}",
     ]
     if not dev:
         lines.append(

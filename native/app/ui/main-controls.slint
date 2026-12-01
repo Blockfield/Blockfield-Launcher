@@ -8,9 +8,28 @@ export global MainText {
 }
 
 export component Spinner inherits Rectangle {
+    in property <color> tint: Tokens.foreground;
     private property <angle> turn: 0deg;
     private property <bool> running: MainMotion.enabled && WindowActivity.live;
-    Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: @image-url("../assets/icons/loader-circle.svg"); colorize: Tokens.foreground; transform-rotation: root.turn; }
+    // Vector Path rather than a small rasterized SVG Image so Skia applies
+    // analytic anti-aliasing at every rotation angle instead of rotating a
+    // 14px bitmap.
+    Path {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 21 12 A 9 9 0 1 1 14.781 3.44";
+        stroke: root.tint;
+        stroke-width: Math.max(1.5px, parent.width * 2 / 24);
+        stroke-line-cap: round;
+        fill: transparent;
+        transform-rotation: root.turn;
+    }
     init => { if root.running && root.turn == 0deg { root.turn = 360deg; } }
     changed running => { root.turn = root.running ? 360deg : 0deg; }
     animate turn { duration: root.running ? 1000ms : 0ms; easing: linear; iteration-count: -1; }

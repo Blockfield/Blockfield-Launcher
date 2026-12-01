@@ -14,13 +14,13 @@ export component GridBackdrop inherits Rectangle {
         background: @radial-gradient(circle root.gradient-radius at root.amber-x root.amber-y, Tokens.primary.with-alpha(0.05), transparent 50%);
     }
     for row in Math.ceil(root.height / Tokens.grid-step): Rectangle {
-        y: row * Tokens.grid-step;
-        height: 1px;
+        y: Math.round((row * Tokens.grid-step) / 1phx) * 1phx;
+        height: 1phx;
         background: Tokens.primary.with-alpha(0.06 * root.intensity);
     }
     for col in Math.ceil(root.width / Tokens.grid-step): Rectangle {
-        x: col * Tokens.grid-step;
-        width: 1px;
+        x: Math.round((col * Tokens.grid-step) / 1phx) * 1phx;
+        width: 1phx;
         background: Tokens.primary.with-alpha(0.06 * root.intensity);
     }
 }
@@ -29,7 +29,7 @@ export component TopoBackdrop inherits Image {
     width: 100%;
     height: 100%;
     source: @image-url("../assets/topo.svg");
-    image-fit: fill;
+    image-fit: cover;
     opacity: 0.07;
     accessible-role: none;
 }
@@ -49,10 +49,10 @@ export component CornerTicks inherits Rectangle {
 export component GlowPanel inherits Rectangle {
     in property <bool> glow: true;
     Rectangle {
-        x: -1px;
-        y: -1px;
-        width: parent.width + 2px;
-        height: parent.height + 2px;
+        x: -1phx;
+        y: -1phx;
+        width: parent.width + 2phx;
+        height: parent.height + 2phx;
         border-width: 1phx;
         border-color: root.glow ? Tokens.primary.with-alpha(0.2) : Tokens.border.with-alpha(0.6);
     }

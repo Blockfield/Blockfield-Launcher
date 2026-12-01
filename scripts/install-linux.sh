@@ -41,7 +41,7 @@ Exec="$APP/$installed_name" %U
 Icon=$APP/icon.png
 Terminal=false
 Categories=Game;
-StartupWMClass=blockfield-native
+StartupWMClass=blockfield-launcher
 MimeType=x-scheme-handler/blockfield;x-scheme-handler/discord-$discord_id;
 DESKTOP
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true

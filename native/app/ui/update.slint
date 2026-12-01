@@ -127,9 +127,9 @@ component UpdateAction inherits Rectangle {
     if root.show-corners: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         for corner in 4: Rectangle {
-            x: Math.mod(corner, 2) == 0 ? 1px : parent.width - 13px; y: corner < 2 ? 1px : parent.height - 13px; width: 12px; height: 12px;
-            Rectangle { y: 0px; x: Math.mod(corner, 2) == 0 ? 0px : 11px; width: 1px; background: root.danger ? #7a3838 : !root.enabled ? Tokens.muted-border : Tokens.primary; }
-            Rectangle { x: 0px; y: corner < 2 ? 0px : 11px; height: 1px; background: root.danger ? #7a3838 : !root.enabled ? Tokens.muted-border : Tokens.primary; }
+            x: Math.mod(corner, 2) == 0 ? 1phx : parent.width - 12px - 1phx; y: corner < 2 ? 1phx : parent.height - 12px - 1phx; width: 12px; height: 12px;
+            Rectangle { y: 0px; x: Math.mod(corner, 2) == 0 ? 0px : 12px - 1phx; width: 1phx; background: root.danger ? #7a3838 : !root.enabled ? Tokens.muted-border : Tokens.primary; }
+            Rectangle { x: 0px; y: corner < 2 ? 0px : 12px - 1phx; height: 1phx; background: root.danger ? #7a3838 : !root.enabled ? Tokens.muted-border : Tokens.primary; }
         }
     }
     HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height; alignment: center; spacing: 16px;
@@ -208,7 +208,7 @@ export component UpdateScreen inherits Rectangle {
             }
             Text { text: root.status-text; font-size: 10px; letter-spacing: 1.6px; color: root.op-status-color; vertical-alignment: center; overflow: elide; }
         }
-        Rectangle { x: operation.preferred-width + 12px; y: 7.5px; width: Math.max(0px, status-box.x - self.x - 12px); height: 1px; background: Tokens.secondary; }
+        Rectangle { x: operation.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, status-box.x - self.x - 12px); height: 1phx; background: Tokens.secondary; }
         summary := Rectangle { x: 0px; y: 31px; width: parent.width;
             height: Math.max(82px, root.show-err ? err-block.y + err-block.height : 82px);
             HorizontalLayout { x: 0px; y: 0px; height: 30px; spacing: 12px; alignment: start;
@@ -300,7 +300,7 @@ export component UpdateScreen inherits Rectangle {
             stats := Rectangle { x: 16px; y: root.show-file-hint ? file-hint.y + file-hint.height + 12px : bar.y + bar.height + 16px;
                 width: parent.width - 32px; height: 58px;
                 border-width: 1phx; border-color: Tokens.border; background: Tokens.secondary;
-                HorizontalLayout { x: 1phx; y: 1phx; width: parent.width - 2phx; height: parent.height - 2phx; spacing: 1px;
+                HorizontalLayout { x: 1phx; y: 1phx; width: parent.width - 2phx; height: parent.height - 2phx; spacing: 1phx;
                     UpdateStat { icon: @image-url("../assets/icons/file-box.svg"); label: "ТЕКУЩИЙ ФАЙЛ"; value: root.data.current-file != "" ? root.data.current-file : "—"; mono: true; }
                     UpdateStat { icon: @image-url("../assets/icons/hard-drive.svg"); label: "ЗАГРУЖЕНО"; value: root.data.progress-unit == "files" ? "—" : (root.data.downloaded != "" ? root.data.downloaded : "0 B") + " / " + (root.data.total != "" ? root.data.total : "0 B"); }
                     UpdateStat { icon: @image-url("../assets/icons/download.svg"); label: "ОСТАЛОСЬ"; value: root.data.remaining != "" ? root.data.remaining : "—"; }
@@ -318,7 +318,7 @@ export component UpdateScreen inherits Rectangle {
         }
         lists := Rectangle { x: 0px; y: panel.y + panel.height + 12px; width: parent.width; height: parent.height - self.y;
             border-width: 1phx; border-color: Tokens.border; background: Tokens.secondary;
-            log-pane := Rectangle { x: 1phx; y: 1phx; width: (parent.width - 2phx - 1px) * 1.35 / 2.35; height: parent.height - 2phx;
+            log-pane := Rectangle { x: 1phx; y: 1phx; width: Math.round(((parent.width - 3phx) * 1.35 / 2.35) / 1phx) * 1phx; height: parent.height - 2phx;
                 background: Tokens.chrome;
                 log-head := Rectangle { x: 16px; y: 16px; width: parent.width - 32px; height: 15px;
                     Rectangle { x: 0px; y: 4.5px; width: 6px; height: 6px; background: Tokens.primary; }
@@ -326,10 +326,10 @@ export component UpdateScreen inherits Rectangle {
                         letter-spacing: 1.8px; color: Tokens.foreground; vertical-alignment: center; }
                     log-code := Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: "SYNC-PHASE-2";
                         font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
-                    Rectangle { x: log-title.x + log-title.preferred-width + 12px; y: 7.5px; width: Math.max(0px, log-code.x - 12px - self.x); height: 1px; background: Tokens.secondary; }
+                    Rectangle { x: log-title.x + log-title.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, log-code.x - 12px - self.x); height: 1phx; background: Tokens.secondary; }
                 }
                 log-list := Rectangle { x: 16px; y: 43px; width: parent.width - 32px; height: parent.height - 59px; clip: true;
-                    VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 4px; alignment: start;
+                    VerticalLayout { x: 0px; y: Math.min(0px, parent.height - self.preferred-height); width: parent.width; height: self.preferred-height; spacing: 4px; alignment: start;
                         if root.data.log.length == 0: HorizontalLayout { spacing: 16px; alignment: start;
                             Text { text: "[--:--:--]"; font-family: Tokens.mono; font-size: 11px; color: Tokens.faint; }
                             Text { text: "Waiting for connection..."; font-family: Tokens.mono; font-size: 11px; color: Tokens.muted-foreground; wrap: word-wrap; horizontal-stretch: 1; }
@@ -343,7 +343,7 @@ export component UpdateScreen inherits Rectangle {
                     }
                 }
             }
-            steps-pane := Rectangle { x: log-pane.x + log-pane.width + 1px; y: 1phx; width: parent.width - self.x - 1phx;
+            steps-pane := Rectangle { x: log-pane.x + log-pane.width + 1phx; y: 1phx; width: parent.width - self.x - 1phx;
                 height: parent.height - 2phx; background: Tokens.chrome;
                 steps-head := Rectangle { x: 16px; y: 16px; width: parent.width - 32px; height: 15px;
                     Rectangle { x: 0px; y: 4.5px; width: 6px; height: 6px; background: Tokens.primary; }
@@ -351,7 +351,7 @@ export component UpdateScreen inherits Rectangle {
                         letter-spacing: 1.8px; color: Tokens.foreground; vertical-alignment: center; }
                     steps-code := Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: "SEQ";
                         font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
-                    Rectangle { x: steps-title.x + steps-title.preferred-width + 12px; y: 7.5px; width: Math.max(0px, steps-code.x - 12px - self.x); height: 1px; background: Tokens.secondary; }
+                    Rectangle { x: steps-title.x + steps-title.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, steps-code.x - 12px - self.x); height: 1phx; background: Tokens.secondary; }
                 }
                 VerticalLayout { x: 16px; y: 43px; width: parent.width - 32px; height: self.preferred-height; spacing: 0px; alignment: start;
                     UpdateStep { label: "ПРОВЕРКА ФАЙЛОВ"; state: root.data.step0; }

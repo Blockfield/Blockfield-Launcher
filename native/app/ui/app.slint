@@ -151,7 +151,7 @@ export component AppWindow inherits Window {
     callback verify();
     callback join(string);
     callback retry-join();
-    in property <string> chrome-title;
+    in property <string> chrome-title: "BLOCKFIELD LAUNCHER";
     in property <string> brand;
     in property <string> subtitle;
     in property <string> username;
@@ -186,6 +186,7 @@ export component AppWindow inherits Window {
     callback support();
     callback window-focused();
     title: root.chrome-title + (root.dev-build ? " DEV" : "");
+    icon: @image-url("../../packaging/assets/256x256.png");
     preferred-width: 1280px;
     preferred-height: 720px;
     min-width: 1280px;

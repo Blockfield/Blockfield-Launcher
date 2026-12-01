@@ -272,15 +272,19 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
     });
     let weak = app.as_weak();
     app.on_firstrun_browse_dir(move || {
-        if let Some(app) = weak.upgrade() {
-            crate::pickers::apply_firstrun_browse_dir(&app, crate::pickers::pick_game_dir());
-        }
+        crate::pickers::spawn_picker(
+            weak.clone(),
+            crate::pickers::pick_game_dir,
+            crate::pickers::apply_firstrun_browse_dir,
+        );
     });
     let weak = app.as_weak();
     app.on_firstrun_browse_java(move || {
-        if let Some(app) = weak.upgrade() {
-            crate::pickers::apply_firstrun_browse_java(&app, crate::pickers::pick_java());
-        }
+        crate::pickers::spawn_picker(
+            weak.clone(),
+            crate::pickers::pick_java,
+            crate::pickers::apply_firstrun_browse_java,
+        );
     });
     let weak = app.as_weak();
     let continue_state = state.clone();

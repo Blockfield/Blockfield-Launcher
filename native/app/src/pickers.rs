@@ -10,8 +10,39 @@
 //! is a silent no-op on both screens, exactly like Tauri's `if (selected)`
 //! guard; only FirstRun dialog *errors* surface in the UI, and `rfd` folds
 //! failures into `None`, so there is no error path to mirror here.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{AppWindow, SettingsForm};
 use slint::ComponentHandle;
+
+static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Run a native file/folder picker off the Slint/winit UI thread so the OS
+/// event loop stays responsive while the dialog is open (blocking the UI thread
+/// triggers Wayland `Broken pipe` disconnects on COSMIC and stalls the Win32
+/// message pump on Windows). Overlapping clicks while a dialog is open are
+/// ignored, and panics inside the picker still release the guard.
+pub fn spawn_picker<F, A>(weak: slint::Weak<AppWindow>, pick: F, apply: A)
+where
+    F: FnOnce() -> Option<String> + Send + 'static,
+    A: FnOnce(&AppWindow, Option<String>) + Send + 'static,
+{
+    if PICKER_OPEN
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick))
+            .ok()
+            .flatten();
+        PICKER_OPEN.store(false, Ordering::SeqCst);
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            apply(&app, picked);
+        });
+    });
+}
 
 /// Tauri FirstRun/Settings error text for a failed browse.
 pub const BROWSE_ERROR: &str =
@@ -58,9 +89,25 @@ pub fn pick_png() -> Option<String> {
 /// Settings dir/java browse: folder gains the `Blockfield` suffix, java is
 /// stored verbatim; either marks the form edited like a manual edit.
 pub fn apply_settings_browse(app: &AppWindow, field: &str, picked: Option<String>) {
+    let expected_workshop = app.global::<SettingsForm>().get_data().workshop;
+    apply_settings_browse_for_profile(app, expected_workshop, field, picked);
+}
+
+/// Apply a settings browse result only when the profile active at dialog open
+/// is still selected when the picker returns (guards against background profile
+/// switches while the async dialog is open).
+pub fn apply_settings_browse_for_profile(
+    app: &AppWindow,
+    expected_workshop: bool,
+    field: &str,
+    picked: Option<String>,
+) {
     let Some(path) = picked else { return };
     let form = app.global::<SettingsForm>();
     let mut data = form.get_data();
+    if data.workshop != expected_workshop {
+        return;
+    }
     if field == "dir" {
         data.game_dir = selected_game_directory(&path).into();
     } else if field == "java" {
@@ -91,11 +138,8 @@ mod tests {
     use super::*;
 
     fn init() {
-        use std::sync::Once;
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            i_slint_backend_testing::init_no_event_loop();
-        });
+        // Testing backend is thread-local; call per test thread instead of Once.
+        i_slint_backend_testing::init_no_event_loop();
     }
 
     #[test]
@@ -148,15 +192,95 @@ mod tests {
         let before = app.global::<SettingsForm>().get_data();
         apply_settings_browse(&app, "dir", None);
         apply_settings_browse(&app, "other", Some("x".into()));
+        // A stale result from a different profile is dropped without dirtying.
+        let mut switched = app.global::<SettingsForm>().get_data();
+        switched.workshop = !switched.workshop;
+        app.global::<SettingsForm>().set_data(switched.clone());
+        app.global::<SettingsForm>().set_dirty(false);
+        apply_settings_browse_for_profile(
+            &app,
+            !switched.workshop,
+            "dir",
+            Some("/stale/other".into()),
+        );
         assert_eq!(
             app.global::<SettingsForm>().get_data().game_dir,
             before.game_dir
         );
+        assert!(!app.global::<SettingsForm>().get_dirty());
         apply_firstrun_browse_dir(&app, Some("D:\\Games".into()));
         assert_eq!(app.get_firstrun_game_dir(), "D:\\Games\\Blockfield");
         apply_firstrun_browse_java(&app, Some("C:\\java.exe".into()));
         assert_eq!(app.get_firstrun_java_path(), "C:\\java.exe");
         apply_firstrun_browse_dir(&app, None);
         assert_eq!(app.get_firstrun_game_dir(), "D:\\Games\\Blockfield");
+    }
+
+    #[test]
+    fn spawn_picker_runs_off_ui_thread_guards_overlap_and_recovers_from_panic() {
+        use std::sync::{Arc, Barrier};
+        use std::time::{Duration, Instant};
+
+        init();
+        let app = AppWindow::new().expect("test window");
+        let ui_thread = std::thread::current().id();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let worker_off_ui = Arc::new(AtomicBool::new(false));
+        let overlap_ran = Arc::new(AtomicBool::new(false));
+
+        let e = entered.clone();
+        let r = release.clone();
+        let off = worker_off_ui.clone();
+        spawn_picker(
+            app.as_weak(),
+            move || {
+                off.store(std::thread::current().id() != ui_thread, Ordering::SeqCst);
+                e.wait();
+                r.wait();
+                Some("/tmp/picked".into())
+            },
+            |_app, _picked| {},
+        );
+        // Caller returned immediately without blocking; worker is now inside pick().
+        entered.wait();
+        let ov = overlap_ran.clone();
+        spawn_picker(
+            app.as_weak(),
+            move || {
+                ov.store(true, Ordering::SeqCst);
+                None
+            },
+            |_app, _picked| {},
+        );
+        release.wait();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while PICKER_OPEN.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!PICKER_OPEN.load(Ordering::SeqCst));
+        assert!(worker_off_ui.load(Ordering::SeqCst));
+        assert!(!overlap_ran.load(Ordering::SeqCst));
+
+        // A panicking picker must release the guard so later clicks still work.
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        spawn_picker(
+            app.as_weak(),
+            move || -> Option<String> {
+                done_flag.store(true, Ordering::SeqCst);
+                panic!("simulated dialog backend failure");
+            },
+            |_app, _picked| {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!done.load(Ordering::SeqCst) || PICKER_OPEN.load(Ordering::SeqCst))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(done.load(Ordering::SeqCst));
+        assert!(!PICKER_OPEN.load(Ordering::SeqCst));
     }
 }

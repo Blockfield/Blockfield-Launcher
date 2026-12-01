@@ -87,6 +87,57 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     extract_archive_with_limits(archive_path, dest_dir, &archive_limits())
 }
 
+/// Strip the single top-level directory from a Java runtime archive entry
+/// (e.g. `"jdk-21.0.12.1+1-jre/legal/java.xml/LICENSE"` → `"legal/java.xml/LICENSE"`).
+fn strip_top_level(name: &str) -> &str {
+    name.find('/').map_or(name, |pos| &name[pos + 1..])
+}
+
+/// Temurin Linux JRE tarballs deduplicate license notices under `legal/` via
+/// relative intra-archive symlinks (e.g. `legal/java.xml/LICENSE -> ../java.base/LICENSE`).
+/// Accept — and skip extracting — only those symlinks when both the entry path
+/// and its normalized target stay strictly inside the stripped archive root.
+/// Hardlinks, absolute/escaping symlinks, and any symlink outside `legal/`
+/// are still rejected.
+fn is_skippable_legal_symlink(entry_name: &str, link_target: Option<&Path>) -> bool {
+    if safe_relative_path(entry_name).is_err() {
+        return false;
+    }
+    let relative = strip_top_level(entry_name);
+    let Ok(rel_path) = safe_relative_path(relative) else {
+        return false;
+    };
+    if !rel_path.starts_with("legal") {
+        return false;
+    }
+    let Some(target_str) = link_target.and_then(|t| t.to_str()) else {
+        return false;
+    };
+    if target_str.is_empty()
+        || target_str.starts_with(['/', '\\'])
+        || target_str.contains('\\')
+        || target_str.contains(':')
+    {
+        return false;
+    }
+    let mut resolved: Vec<&str> = rel_path
+        .parent()
+        .map(|parent| parent.iter().filter_map(|c| c.to_str()).collect())
+        .unwrap_or_default();
+    for part in target_str.split('/') {
+        match part {
+            "" | "." => return false,
+            ".." => {
+                if resolved.pop().is_none() {
+                    return false;
+                }
+            }
+            seg => resolved.push(seg),
+        }
+    }
+    !resolved.is_empty()
+}
+
 /// In-process tar.gz extraction applying the same entry guards as the zip path.
 /// Replaces the former system `tar -xzf` call, which extracted absolute paths,
 /// `..` and symlinks without checks.
@@ -128,8 +179,24 @@ fn extract_tar_gz_with_limits(
                 return Err(format!("Archive path is too deep: {name}"));
             }
             if !(entry_type.is_file() || entry_type.is_dir()) {
-                // Symlinks, hardlinks, devices and fifos never extract.
-                if entry_type.is_symlink() || entry_type == tar::EntryType::Link {
+                // Only intra-archive Temurin `legal/` symlinks are skipped;
+                // all other symlinks, hardlinks, devices and fifos are rejected.
+                if entry_type.is_symlink() {
+                    let link_name = entry
+                        .link_name()
+                        .map_err(|e| format!("Archive symlink target error: {e}"))?;
+                    if header.size().ok() == Some(0)
+                        && is_skippable_legal_symlink(&name, link_name.as_deref())
+                    {
+                        count += 1;
+                        if count > limits.max_entries {
+                            return Err("Java archive contains too many entries".to_string());
+                        }
+                        continue;
+                    }
+                    return Err(format!("Archive symlink rejected: {name}"));
+                }
+                if entry_type == tar::EntryType::Link {
                     return Err(format!("Archive symlink rejected: {name}"));
                 }
                 return Err(format!("Unsupported archive entry: {name}"));
@@ -179,7 +246,18 @@ fn extract_tar_gz_with_limits(
                 .to_string_lossy()
                 .into_owned();
             if !(entry_type.is_file() || entry_type.is_dir()) {
-                if entry_type.is_symlink() || entry_type == tar::EntryType::Link {
+                if entry_type.is_symlink() {
+                    let link_name = entry
+                        .link_name()
+                        .map_err(|e| format!("Archive symlink target error: {e}"))?;
+                    if entry.header().size().ok() == Some(0)
+                        && is_skippable_legal_symlink(&name, link_name.as_deref())
+                    {
+                        continue;
+                    }
+                    return Err(format!("Archive symlink rejected: {name}"));
+                }
+                if entry_type == tar::EntryType::Link {
                     return Err(format!("Archive symlink rejected: {name}"));
                 }
                 return Err(format!("Unsupported archive entry: {name}"));
@@ -191,11 +269,7 @@ fn extract_tar_gz_with_limits(
                 .map_err(|_| format!("Unsafe archive entry rejected: {name}"))?;
 
             // Strip top-level directory (e.g. "jdk-21.0.5+11/" → "")
-            let relative = if let Some(pos) = name.find('/') {
-                &name[pos + 1..]
-            } else {
-                name.as_str()
-            };
+            let relative = strip_top_level(&name);
             if relative.is_empty() {
                 continue;
             }
@@ -781,6 +855,72 @@ mod tests {
             "2"
         );
         assert!(!root.join(".java-backup").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tar_gz_skips_safe_legal_symlinks_and_rejects_escaping_ones() {
+        let root = std::env::temp_dir().join(format!(
+            "blockfield-java-tar-legal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let temurin = root.join("temurin.tar.gz");
+        let java_entry = format!("jdk-21.0.12.1+1-jre/bin/{}", java_exe_name());
+        write_tar_gz(
+            &temurin,
+            &[
+                (&java_entry, b'0', 0o755, b"jre", ""),
+                (
+                    "jdk-21.0.12.1+1-jre/legal/java.base/LICENSE",
+                    b'0',
+                    0o644,
+                    b"GPLv2",
+                    "",
+                ),
+                (
+                    "jdk-21.0.12.1+1-jre/legal/java.xml/LICENSE",
+                    b'2',
+                    0o777,
+                    b"",
+                    "../java.base/LICENSE",
+                ),
+            ],
+        );
+        let installed = install_java_archive(&temurin, &root, "21.0.12.1").unwrap();
+        assert_eq!(std::fs::read(&installed).unwrap(), b"jre");
+        assert!(root.join("java/legal/java.base/LICENSE").exists());
+        assert!(
+            std::fs::symlink_metadata(root.join("java/legal/java.xml/LICENSE")).is_err(),
+            "legal symlink must be skipped rather than created on disk"
+        );
+
+        let escaping = root.join("escaping.tar.gz");
+        for (name, target) in [
+            ("jdk/legal/java.xml/evil", "../../../evil"),
+            ("jdk/legal/java.xml/abs", "/etc/passwd"),
+            ("jdk/bin/java-link", "../legal/java.base/LICENSE"),
+        ] {
+            write_tar_gz(
+                &escaping,
+                &[
+                    (&java_entry, b'0', 0o755, b"jre", ""),
+                    (name, b'2', 0o777, b"", target),
+                ],
+            );
+            assert!(
+                install_java_archive(&escaping, &root, "21.0.12.1")
+                    .unwrap_err()
+                    .contains("symlink"),
+                "{name} -> {target}"
+            );
+        }
+
         std::fs::remove_dir_all(root).unwrap();
     }
 

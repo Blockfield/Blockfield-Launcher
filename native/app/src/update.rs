@@ -738,6 +738,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
                     data.launching = false;
                     let mut resync = false;
                     let ts = stamp();
+                    let restore_hidden = result.is_err();
                     match result {
                         Ok(()) => {
                             data.phase = "complete".into();
@@ -757,6 +758,9 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
                         }
                     }
                     app.set_update_data(data);
+                    if restore_hidden && !app.window().is_visible() {
+                        crate::single_instance::focus_window(&app);
+                    }
                     drop(guard);
                     if resync {
                         app.invoke_update_retry();

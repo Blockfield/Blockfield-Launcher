@@ -96,7 +96,7 @@ pub fn desktop_entry(exec: &str) -> String {
          Icon={icon}\n\
          Terminal=false\n\
          Categories=Game;\n\
-         StartupWMClass=blockfield-native\n\
+         StartupWMClass=blockfield-launcher\n\
          MimeType={mime};\n"
     )
 }
@@ -190,6 +190,21 @@ fn resolve_linux_exec(
     current_exe.to_path_buf()
 }
 
+#[cfg(any(target_os = "linux", test))]
+const APP_ICON_PNG: &[u8] = include_bytes!("../../packaging/assets/256x256.png");
+
+#[cfg(any(target_os = "linux", test))]
+fn ensure_user_icon(data_dir: &std::path::Path) -> std::io::Result<()> {
+    let icon_path = data_dir.join("icons/hicolor/256x256/apps/blockfield-launcher.png");
+    if std::fs::read(&icon_path).ok().as_deref() == Some(APP_ICON_PNG) {
+        return Ok(());
+    }
+    if let Some(parent) = icon_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(icon_path, APP_ICON_PNG)
+}
+
 #[cfg(target_os = "linux")]
 fn register_linux() -> std::io::Result<()> {
     let current = std::env::current_exe()?;
@@ -208,6 +223,11 @@ fn register_linux() -> std::io::Result<()> {
     if user_desktop.exists() || !packaged_desktop_matches(&system_desktop, &exe) {
         std::fs::create_dir_all(&dir)?;
         std::fs::write(&user_desktop, desktop_entry(&exe))?;
+        if desktop_icon(&exe) == "blockfield-launcher"
+            && let Err(error) = ensure_user_icon(&data_dir)
+        {
+            eprintln!("Cannot install user launcher icon: {error}");
+        }
     }
     for scheme in schemes() {
         let mime = format!("x-scheme-handler/{scheme}");
@@ -225,11 +245,18 @@ fn register_linux() -> std::io::Result<()> {
 
 #[cfg(target_os = "windows")]
 fn register_windows() -> std::io::Result<()> {
+    use std::process::Stdio;
     let exe = std::env::current_exe()?
         .to_string_lossy()
         .replace('/', "\\");
     for args in reg_commands(&exe) {
-        if let Err(error) = std::process::Command::new("reg").args(&args).status() {
+        if let Err(error) = launcher_core::host_env::command("reg")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
             eprintln!("Cannot register deep-link handler ({}): {error}", args[1]);
         }
     }
@@ -265,12 +292,24 @@ mod tests {
     }
 
     #[test]
+    fn ensure_user_icon_installs_embedded_png_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_user_icon(dir.path()).unwrap();
+        let icon = dir
+            .path()
+            .join("icons/hicolor/256x256/apps/blockfield-launcher.png");
+        assert_eq!(std::fs::read(&icon).unwrap(), APP_ICON_PNG);
+        ensure_user_icon(dir.path()).unwrap();
+        assert_eq!(std::fs::read(&icon).unwrap(), APP_ICON_PNG);
+    }
+
+    #[test]
     fn desktop_entry_advertises_both_handlers() {
         assert_eq!(desktop_file_name(), "blockfield-launcher.desktop");
         let entry = desktop_entry("/opt/blockfield/blockfield-launcher");
         assert!(entry.contains("Exec=\"/opt/blockfield/blockfield-launcher\" %U\n"));
         assert!(entry.contains("Icon=blockfield-launcher\n"));
-        assert!(entry.contains("StartupWMClass=blockfield-native\n"));
+        assert!(entry.contains("StartupWMClass=blockfield-launcher\n"));
         for scheme in schemes() {
             assert!(entry.contains(&format!("x-scheme-handler/{scheme}")));
         }
@@ -297,7 +336,7 @@ mod tests {
             "Icon={}\n",
             escape_desktop_value(&icon.to_string_lossy())
         )));
-        assert!(entry.contains("StartupWMClass=blockfield-native\n"));
+        assert!(entry.contains("StartupWMClass=blockfield-launcher\n"));
 
         let packaged = dir.path().join("blockfield-launcher.desktop");
         let mime = schemes()

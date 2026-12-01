@@ -145,6 +145,8 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                     data.checking = false;
                     data.launching = false;
                     let mut route_updates: Option<bool> = None;
+                    let restore_hidden = !matches!(action, Action::Verify)
+                        && !matches!(result, Ok(RunOutcome::Launched));
                     match result {
                         Ok(RunOutcome::Verified(version)) => {
                             crate::update::apply_version_patch(&app, &version);
@@ -172,6 +174,9 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                         }
                     }
                     app.set_main_data(data);
+                    if restore_hidden && !app.window().is_visible() {
+                        crate::single_instance::focus_window(&app);
+                    }
                     if let Some(auto_launch) = route_updates {
                         app.invoke_open_updates(auto_launch);
                         return;

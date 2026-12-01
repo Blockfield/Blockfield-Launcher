@@ -31,6 +31,17 @@ use slint::ComponentHandle;
 
 slint::include_modules!();
 
+/// Wayland `xdg_toplevel.app_id` and X11 `WM_CLASS` matching the packaged
+/// `.desktop` `StartupWMClass` so desktop docks/taskbars resolve the launcher's
+/// icon and name.
+pub fn xdg_app_id(dev: bool) -> &'static str {
+    if dev {
+        "blockfield-launcher-dev"
+    } else {
+        "blockfield-launcher"
+    }
+}
+
 /// Support link target, mirroring `DISCORD_URL` in src/app/constants.ts:
 /// a runtime override wins, then the build-time Vite value, then the invite
 /// fallback. Runtime first follows the `pack_base_url` precedent so tests
@@ -179,29 +190,36 @@ pub fn wire_app(
             app.on_browse_cape(|| eprintln!("POC settings: cape browse is a stub (no backend)"));
         }
         backend::Backend::Core(_) => {
-            // Same PNG filter as Tauri `handleBrowsePng`; the picked file
-            // refreshes the 3D preview at once like the debounced Tauri effect.
-            let skin_host = skin_host.clone();
-            let cape_host = skin_host.clone();
+            // Same PNG filter as Tauri `handleBrowsePng`; run off the UI thread
+            // so the OS event loop stays live while the dialog is open, then
+            // refresh the 3D preview via the UI-thread `skin_preview_sync` hook.
             let weak = app.as_weak();
             app.on_browse_skin(move || {
-                if let Some(app) = weak.upgrade()
-                    && let Some(path) = crate::pickers::pick_png()
-                {
-                    app.set_skin_path(path.into());
-                    app.set_skin_message("".into());
-                    crate::skin::sync_visibility(&app, &skin_host);
-                }
+                crate::pickers::spawn_picker(
+                    weak.clone(),
+                    crate::pickers::pick_png,
+                    |app, picked| {
+                        if let Some(path) = picked {
+                            app.set_skin_path(path.into());
+                            app.set_skin_message("".into());
+                            app.invoke_skin_preview_sync();
+                        }
+                    },
+                );
             });
             let weak = app.as_weak();
             app.on_browse_cape(move || {
-                if let Some(app) = weak.upgrade()
-                    && let Some(path) = crate::pickers::pick_png()
-                {
-                    app.set_cape_path(path.into());
-                    app.set_skin_message("".into());
-                    crate::skin::sync_visibility(&app, &cape_host);
-                }
+                crate::pickers::spawn_picker(
+                    weak.clone(),
+                    crate::pickers::pick_png,
+                    |app, picked| {
+                        if let Some(path) = picked {
+                            app.set_cape_path(path.into());
+                            app.set_skin_message("".into());
+                            app.invoke_skin_preview_sync();
+                        }
+                    },
+                );
             });
         }
     }
@@ -359,5 +377,17 @@ mod tests {
             maintenance_banner("Плановое обслуживание".into()),
             "Идут технические работы: Плановое обслуживание. Матчи откроются после завершения работ."
         );
+    }
+
+    #[test]
+    fn window_identity_defaults_and_app_ids_match_desktop_entries() {
+        assert_eq!(xdg_app_id(false), "blockfield-launcher");
+        assert_eq!(xdg_app_id(true), "blockfield-launcher-dev");
+        let desktop = include_str!("../assets/blockfield-launcher.desktop");
+        assert!(desktop.contains(&format!("StartupWMClass={}\n", xdg_app_id(false))));
+        assert!(desktop.contains(&format!("Icon={}\n", xdg_app_id(false))));
+        i_slint_backend_testing::init_no_event_loop();
+        let app = AppWindow::new().expect("window");
+        assert_eq!(app.get_chrome_title(), "BLOCKFIELD LAUNCHER");
     }
 }

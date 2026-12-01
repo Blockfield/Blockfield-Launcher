@@ -199,7 +199,7 @@ class PackageNativeAppImageTests(unittest.TestCase):
         self.assertTrue((captured / "blockfield-launcher.png").is_file())
         desktop = (captured / "blockfield-launcher.desktop").read_text(encoding="utf-8")
         self.assertIn("X-AppImage-Version=2.0.1\n", desktop)
-        self.assertIn("StartupWMClass=blockfield-native\n", desktop)
+        self.assertIn("StartupWMClass=blockfield-launcher\n", desktop)
         self.assertIn(
             "MimeType=x-scheme-handler/blockfield;x-scheme-handler/discord-1548300877125779456;\n",
             desktop,
@@ -287,6 +287,10 @@ class PackageNativeWindowsTests(unittest.TestCase):
         self.assertIn("LangString BlockfieldCleanupFailed ${LANG_RUSSIAN}", nsis)
         self.assertIn('!define PRODUCTNAME "blockfield-launcher"', nsis)
         self.assertIn('!define PRODUCTNAME "blockfield-launcher-dev"', nsis)
+        win_script = (ROOT / "scripts" / "package-native-windows.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertRegex(win_script, r'"/INPUTCHARSET",\s*"UTF8"')
 
         self.assertIn('InstallScope="perUser"', wxs)
         self.assertNotIn("InstallPrivileges=", wxs)

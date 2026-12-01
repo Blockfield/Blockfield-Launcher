@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use blockfield_native::{
     AppWindow, backend, deep_link, fixtures, idle_self_check, runtime, single_instance, skin,
 };
@@ -93,13 +95,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    // Partial rendering is opt-in upstream but pixel-identical here (u10: AE=0 on
-    // captures; real-GPU run with the flag); default it on so GPU-less GL/llvmpipe
-    // setups do not repaint the whole window every animation frame.
-    if std::env::var_os("SLINT_SKIA_PARTIAL_RENDERING").is_none() {
-        // SAFETY: single-threaded before any thread spawn.
-        unsafe { std::env::set_var("SLINT_SKIA_PARTIAL_RENDERING", "1") };
-    }
     // An explicit SLINT_BACKEND wins (Layer-2 e2e pins winit-software for
     // bit-stable goldens). Otherwise probe once: on software-only GL
     // (llvmpipe, WARP) Skia GL rasters on the CPU behind a per-frame texture
@@ -128,9 +123,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .and_then(|b| rss_after.map(|a| a as i64 - b as i64))
                 .map_or("-".into(), |d| d.to_string()),
         );
+        // Partial rendering keeps GPU-less software setups from repainting the
+        // whole window every animation frame, while hardware GPUs do full-frame
+        // redraws to avoid partial-damage seam/thin-line artifacts on Wayland.
+        if software && std::env::var_os("SLINT_SKIA_PARTIAL_RENDERING").is_none() {
+            // SAFETY: single-threaded before any thread spawn.
+            unsafe { std::env::set_var("SLINT_SKIA_PARTIAL_RENDERING", "1") };
+        }
         selector = selector.renderer_name(if software { "skia-software" } else { "skia" }.into());
     }
     selector.select()?;
+    // Set Wayland app_id / X11 WM_CLASS before creating the window so taskbars
+    // and docks match the `.desktop` entry (icon + display name).
+    if let Err(error) = slint::set_xdg_app_id(blockfield_native::xdg_app_id(
+        launcher_core::dev::is_dev_build(),
+    )) {
+        eprintln!("Cannot set XDG app id: {error}");
+    }
     // Single instance (Tauri plugin parity): the owner keeps the window, a
     // second launch forwards its invite links and exits. Probe children exit
     // above, fixture/capture/e2e runs bypass the lock like parallel harnesses.
@@ -292,7 +301,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.show()?;
     skin::sync_visibility(&app, &skin_host);
     println!("READY pid={}", std::process::id());
-    let result = app.run();
+    // Keep the event loop alive while `hide_while_playing` or in-game close
+    // hides the only window so `restore` can re-show it on game exit; idle
+    // closes and harnesses call `slint::quit_event_loop()` explicitly.
+    let result = slint::run_event_loop_until_quit();
+    let _ = app.hide();
     if let Some(runtime) = runtime {
         runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     }

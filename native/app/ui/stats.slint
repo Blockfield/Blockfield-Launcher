@@ -2,7 +2,7 @@ import { Tokens } from "tokens.slint";
 import { ActionArea } from "controls.slint";
 import { PlayerHead } from "avatars.slint";
 import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
-import { MainMotion } from "main-controls.slint";
+import { MainMotion, Spinner } from "main-controls.slint";
 import { FormError } from "settings-inputs.slint";
 
 export struct StatsRow {
@@ -75,19 +75,22 @@ component StatsRefreshButton inherits ActionArea {
     clicked => { root.refresh(); }
     border-width: 1phx;
     border-color: root.hovered && root.enabled ? Tokens.ring : Tokens.border;
-    icon := Image {
+    private property <color> tint: root.hovered && root.enabled ? Tokens.foreground : Tokens.secondary-foreground;
+    if root.loading: Spinner {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        tint: root.tint;
+    }
+    if !root.loading: Image {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: 13px;
         height: 13px;
         source: @image-url("../assets/icons/refresh-cw.svg");
-        colorize: root.hovered && root.enabled ? Tokens.foreground : Tokens.secondary-foreground;
-        transform-rotation: root.spin-turn;
+        colorize: root.tint;
     }
-    property <angle> spin-turn: 0deg;
-    animate spin-turn { duration: (root.loading && MainMotion.enabled) ? 1000ms : 0ms; easing: linear; iteration-count: -1; }
-    init => { spin-turn = 360deg; }
-    changed loading => { spin-turn = root.loading ? 360deg : 0deg; }
 }
 
 component StatsPagerButton inherits ActionArea {
@@ -137,17 +140,12 @@ component StatsSpin inherits Rectangle {
     // e2e hook only: exposes loading state to the Slint testing tree, no pixels change.
     accessible-role: text;
     accessible-label: "Загрузка статистики";
-    property <angle> spin: 0deg;
-    animate spin { duration: MainMotion.enabled ? 1000ms : 0ms; easing: linear; iteration-count: -1; }
-    init => { spin = 360deg; }
-    Image {
+    Spinner {
         x: (parent.width - 20px) / 2;
         y: (parent.height - 20px) / 2;
         width: 20px;
         height: 20px;
-        source: @image-url("../assets/icons/loader-circle.svg");
-        colorize: Tokens.muted-foreground;
-        transform-rotation: root.spin;
+        tint: Tokens.muted-foreground;
     }
 }
 
@@ -334,7 +332,7 @@ export component StatsScreen inherits Rectangle {
                 y: 1phx;
                 width: parent.width - 2phx;
                 height: parent.height - 2phx;
-                spacing: 1px;
+                spacing: 1phx;
 
                 board := Rectangle {
                     horizontal-stretch: 1;
@@ -507,7 +505,7 @@ export component StatsScreen inherits Rectangle {
                         spacing: 12px;
                         Rectangle { width: 6px; height: 12px; Rectangle { x: 0px; y: 3px; width: 6px; height: 6px; background: Tokens.primary; } }
                         Text { horizontal-stretch: 0; text: "Вы"; font-size: 10px; letter-spacing: 1.8px; color: Tokens.foreground; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; height: 12px; Rectangle { x: 0px; y: 5.5px; width: parent.width; height: 1px; background: Tokens.secondary; } }
+                        Rectangle { horizontal-stretch: 1; height: 12px; Rectangle { x: 0px; y: Math.floor(5.5px / 1phx) * 1phx; width: parent.width; height: 1phx; background: Tokens.secondary; } }
                         Text { horizontal-stretch: 0; text: root.self-rank-code; font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
                     }
                     self-scroll := Flickable {
@@ -570,21 +568,21 @@ export component StatsScreen inherits Rectangle {
                                         x: 1phx;
                                         y: 1phx;
                                         width: parent.width - 2phx;
-                                        spacing: 1px;
+                                        spacing: 1phx;
                                         Rectangle {
                                             height: Math.max(c-rank.cell-h, c-mmr.cell-h);
-                                            c-rank := StatsCell { x: 0px; y: 0px; width: (parent.width - 1px) / 2; height: parent.height; label: "Место"; value: root.self-rank; }
-                                            c-mmr := StatsCell { x: (parent.width + 1px) / 2; y: 0px; width: parent.width - self.x; height: parent.height; label: "MMR"; value: root.self-mmr; }
+                                            c-rank := StatsCell { x: 0px; y: 0px; width: Math.floor(((parent.width - 1phx) / 2) / 1phx) * 1phx; height: parent.height; label: "Место"; value: root.self-rank; }
+                                            c-mmr := StatsCell { x: c-rank.width + 1phx; y: 0px; width: parent.width - self.x; height: parent.height; label: "MMR"; value: root.self-mmr; }
                                         }
                                         Rectangle {
                                             height: Math.max(c-battles.cell-h, c-kd.cell-h);
-                                            c-battles := StatsCell { x: 0px; y: 0px; width: (parent.width - 1px) / 2; height: parent.height; label: "Бои / победы"; value: root.self-battles; }
-                                            c-kd := StatsCell { x: (parent.width + 1px) / 2; y: 0px; width: parent.width - self.x; height: parent.height; label: "K/D"; value: root.self-kd; }
+                                            c-battles := StatsCell { x: 0px; y: 0px; width: Math.floor(((parent.width - 1phx) / 2) / 1phx) * 1phx; height: parent.height; label: "Бои / победы"; value: root.self-battles; }
+                                            c-kd := StatsCell { x: c-battles.width + 1phx; y: 0px; width: parent.width - self.x; height: parent.height; label: "K/D"; value: root.self-kd; }
                                         }
                                         Rectangle {
                                             height: Math.max(c-captures.cell-h, c-campaigns.cell-h);
-                                            c-captures := StatsCell { x: 0px; y: 0px; width: (parent.width - 1px) / 2; height: parent.height; label: "Захваты"; value: root.self-captures; }
-                                            c-campaigns := StatsCell { x: (parent.width + 1px) / 2; y: 0px; width: parent.width - self.x; height: parent.height; label: "Кампании / победы"; value: root.self-campaigns; }
+                                            c-captures := StatsCell { x: 0px; y: 0px; width: Math.floor(((parent.width - 1phx) / 2) / 1phx) * 1phx; height: parent.height; label: "Захваты"; value: root.self-captures; }
+                                            c-campaigns := StatsCell { x: c-captures.width + 1phx; y: 0px; width: parent.width - self.x; height: parent.height; label: "Кампании / победы"; value: root.self-campaigns; }
                                         }
                                     }
                                 }
