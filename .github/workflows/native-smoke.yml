@@ -73,12 +73,15 @@ jobs:
           set -euo pipefail
           cd native/app
           version=$(python3 ../../scripts/check-version.py --print)
+          failed=0
           for scale in 1 1.5; do
             out="$RUNNER_TEMP/smoke-$scale"
             rm -rf "$out"
-            sh "scripts/smoke_real.sh" "$out" "$scale" ./target/ci-test/blockfield-native
-            python3 scripts/verify_smoke.py "$out" "$scale" "$version"
+            if ! (sh "scripts/smoke_real.sh" "$out" "$scale" ./target/ci-test/blockfield-native && python3 scripts/verify_smoke.py "$out" "$scale" "$version"); then
+              failed=1
+            fi
           done
+          exit "$failed"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

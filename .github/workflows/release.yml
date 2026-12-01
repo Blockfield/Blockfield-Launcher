@@ -43,8 +43,8 @@ jobs:
           if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
           if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
           try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
-      # Reuse the standards.yml verdict for the same tree: just check already
-      # compiled/linted/tested this tree, so skip the duplicate heavy steps.
+      # Reuse the standards.yml verdict for the same tree: trust only green push
+      # runs on main (never PR artifacts) before skipping duplicate heavy checks.
       - name: Check for green standards run of the same tree
         id: same
         shell: bash
@@ -53,16 +53,11 @@ jobs:
         run: |
           tree=$(git rev-parse "HEAD^{tree}")
           tested=false
-          for sha in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/standards.yml/runs?status=success&per_page=30" --jq '.workflow_runs[] | select(.event == "push") | .head_sha'); do
+          for sha in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/standards.yml/runs?event=push&branch=main&status=success&per_page=30" --jq '.workflow_runs[].head_sha'); do
             t=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${sha}" --jq '.tree.sha')
             if [ "$t" = "$tree" ]; then tested=true; break; fi
           done
-          if [ "$tested" != true ]; then
-            for id in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/standards.yml/runs?event=pull_request&status=success&per_page=20" --jq ".workflow_runs[] | select(.head_repository.full_name == \"${GITHUB_REPOSITORY}\") | .id" || true); do
-              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/artifacts?per_page=100" --jq '.artifacts[].name' 2>/dev/null | grep -qx "tested-tree-${tree}"; then tested=true; break; fi
-            done
-          fi
-          echo "Same tree $tree already tested: $tested."
+          echo "Same tree $tree already tested on main: $tested."
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -102,10 +97,6 @@ jobs:
           if ($lld) {
             & $lld /help | Out-Null
             if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
-          } else {
-            $sysroot = (& rustc --print sysroot).Trim()
-            $rustlld = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
-            if (Test-Path $rustlld) { Add-Content -Path $env:GITHUB_ENV -Value 'RUSTFLAGS=-C linker-flavor=msvc-lld' }
           }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.same.outputs.tested != 'true'
@@ -245,10 +236,6 @@ jobs:
           if ($lld) {
             & $lld /help | Out-Null
             if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
-          } else {
-            $sysroot = (& rustc --print sysroot).Trim()
-            $rustlld = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
-            if (Test-Path $rustlld) { Add-Content -Path $env:GITHUB_ENV -Value 'RUSTFLAGS=-C linker-flavor=msvc-lld' }
           }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -367,9 +354,8 @@ jobs:
             echo "No release artifacts built" >&2
             exit 1
           }
-          # Debug build: the signer never ships, so skip release-profile codegen.
-          cargo build --locked -p blockfield-sign
-          signer="target/debug/blockfield-sign"
+          cargo build --locked --release -p blockfield-sign
+          signer="target/release/blockfield-sign"
           if [ "$RUNNER_OS" = Windows ]; then signer="${signer}.exe"; fi
           uploads=()
           for artifact in "${artifacts[@]}"; do
