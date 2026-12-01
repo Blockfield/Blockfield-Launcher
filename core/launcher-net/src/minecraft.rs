@@ -1630,7 +1630,7 @@ fn file_matches_sha1(path: &Path, sha1: &str) -> bool {
 /// a symlink there is never verified content (delete the link, never follow
 /// it). Mirrors `installed_files::safe_file` without requiring the target to
 /// exist, so fresh downloads (no file yet) can use it too.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn confined_path(root: &Path, relative: &str) -> Option<PathBuf> {
     let mut cache = HashMap::new();
     confined_path_cached(root, relative, &mut cache)
