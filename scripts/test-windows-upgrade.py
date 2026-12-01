@@ -198,7 +198,14 @@ def test_nsis_upgrade(
         marker = probe.read_text(encoding="utf-8", errors="replace")
         assert "--probe-ok" in marker, f"relaunch lost /ARGS: {marker!r}"
 
-        uninstall = _run([str(install_dir / "uninstall.exe"), "/S"], timeout=180)
+        # Copy uninstall.exe out and pass `_?=<install_dir>` so NSIS runs
+        # synchronously without spawning a detached temp copy.
+        tmp_uninst = work / "uninstall-sync.exe"
+        shutil.copyfile(install_dir / "uninstall.exe", tmp_uninst)
+        uninstall = _run(
+            f'"{tmp_uninst}" /S _?={install_dir}',
+            timeout=180,
+        )
         assert uninstall.returncode == 0, f"uninstall exit={uninstall.returncode}"
         assert not installed.exists(), "exe left behind by uninstall.exe /S"
         print("NSIS passive upgrade + relaunch + uninstall: OK")
@@ -266,9 +273,12 @@ def test_msi_upgrade(
         assert installed_exe.read_bytes() == old_exe.read_bytes()
 
         upgrade_log = work / "msi-upgrade.log"
+        # Mirror tauri-plugin-updater: `/passive /promptrestart` (never `/qn`
+        # with `/promptrestart`) and doubled quotes inside `LAUNCHAPPARGS` so
+        # spaces in `probe` survive both msiexec and ExeCommand parsing.
         upgrade = _run(
-            f'msiexec /i "{msi_out}" /qn /promptrestart AUTOLAUNCHAPP=True '
-            f'LAUNCHAPPARGS="--msi-probe-ok --probe-file={probe}" '
+            f'msiexec /i "{msi_out}" /passive /promptrestart AUTOLAUNCHAPP=True '
+            f'LAUNCHAPPARGS="--msi-probe-ok --probe-file=""{probe}""" '
             f'/L*v "{upgrade_log}"',
             timeout=240,
         )
