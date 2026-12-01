@@ -2767,6 +2767,8 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "directories",
+ "flate2",
+ "fs2",
  "futures-util",
  "launcher-core",
  "log",
@@ -2776,6 +2778,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "tar",
  "thiserror 2.0.21",
  "tokio",
  "url",

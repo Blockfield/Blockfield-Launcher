@@ -394,12 +394,14 @@ pub async fn execute_download_plan(
     let _ = std::fs::create_dir_all(&dest_natives_dir);
 
     // Client jar, libraries (+ natives), and assets are completely independent — run concurrently.
+    let cas_root = crate::cas::cas_root_for(&plan.game_dir);
     let (client_result, lib_result, asset_result) = tokio::join!(
         async {
             if !plan.missing_client.is_empty() {
                 download_missing_artifacts(
                     downloader,
                     &version_root,
+                    &cas_root,
                     "minecraft client",
                     &plan.missing_client,
                 )
@@ -412,6 +414,7 @@ pub async fn execute_download_plan(
                 download_missing_artifacts(
                     downloader,
                     &libs_dir,
+                    &cas_root,
                     "libraries",
                     &plan.missing_libraries,
                 )
@@ -421,6 +424,7 @@ pub async fn execute_download_plan(
                 download_missing_artifacts(
                     downloader,
                     &libs_dir,
+                    &cas_root,
                     "native libraries",
                     &plan.missing_natives,
                 )
@@ -440,8 +444,14 @@ pub async fn execute_download_plan(
         },
         async {
             if !plan.missing_assets.is_empty() {
-                download_missing_artifacts(downloader, &asset_root, "assets", &plan.missing_assets)
-                    .await?;
+                download_missing_artifacts(
+                    downloader,
+                    &asset_root,
+                    &cas_root,
+                    "assets",
+                    &plan.missing_assets,
+                )
+                .await?;
             }
             Ok::<_, String>(())
         },
@@ -758,8 +768,14 @@ pub fn heal_corrupt_runtime_files(
     loader_version_id: Option<&str>,
 ) -> Result<Vec<PathBuf>, String> {
     let corrupt = find_corrupt_runtime_files(game_dir, minecraft_version, loader_version_id)?;
+    let cas_root = crate::cas::cas_root_for(game_dir);
     let mut removed = Vec::new();
     for path in &corrupt {
+        // If an asset object was hardlinked from SHA-1 CAS, evict the corrupt CAS entry too
+        // (asset filename under `assets/objects/<ab>/<sha1>` is its SHA-1 key).
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            crate::cas::evict_sha1(&cas_root, name);
+        }
         removed.push(remove_corrupt_file(game_dir, path)?);
     }
     Ok(removed)
@@ -812,6 +828,7 @@ fn metadata_client() -> Result<&'static reqwest::Client, String> {
 async fn download_missing_artifacts(
     downloader: &Downloader,
     root: &Path,
+    cas_root: &Path,
     label: &str,
     missing: &[Artifact],
 ) -> Result<(), String> {
@@ -822,6 +839,7 @@ async fn download_missing_artifacts(
     let total_bytes: u64 = missing.iter().map(|a| a.size).sum();
     let file_count = missing.len();
     let root = root.to_path_buf();
+    let cas_root = cas_root.to_path_buf();
     let label = label.to_string();
     let track_sha256 = crate::installed_files::is_active();
 
@@ -845,17 +863,54 @@ async fn download_missing_artifacts(
         prepared.push((index, artifact.clone(), dest));
     }
 
-    // Mostly tiny asset objects from Mojang's CDN: throughput is latency-bound, so fan out wide.
+    // Mostly tiny asset objects from Mojang's CDN; global semaphore in Downloader bounds sockets.
     const PARALLEL: usize = 32;
 
     let results: Vec<Result<Option<(String, RuntimeVerifiedEntry)>, String>> =
         futures_util::stream::iter(prepared)
             .map(|(index, artifact, dest)| {
                 let label = label.clone();
+                let cas_root = cas_root.clone();
                 async move {
+                    let file_label = format!("{}/{}", label, artifact.path);
+                    // Try shared SHA-1 CAS first (instant hardlink when switching Game <-> Workshop).
+                    if let Some(expected_sha1) = artifact.sha1.as_deref() {
+                        if crate::cas::has_sha1_object(&cas_root, expected_sha1, artifact.size) {
+                            let materialized = crate::cas::materialize_sha1_immutable(
+                                &cas_root,
+                                expected_sha1,
+                                &dest,
+                                None,
+                            );
+                            if matches!(materialized, Ok(true)) {
+                                if artifact.size > 0 {
+                                    downloader.record_progress_bytes(
+                                        artifact.size,
+                                        &file_label,
+                                        index + 1,
+                                        file_count,
+                                        artifact.size,
+                                        artifact.size,
+                                    );
+                                }
+                                let marker = file_identity(&dest).map(|(mtime_ns, size)| {
+                                    (
+                                        artifact.path.clone(),
+                                        RuntimeVerifiedEntry {
+                                            mtime_ns,
+                                            size,
+                                            sha1: expected_sha1.to_string(),
+                                            ok: true,
+                                        },
+                                    )
+                                });
+                                return Ok(marker);
+                            }
+                        }
+                    }
+
                     let mut downloaded: u64 = 0;
                     let partial = crate::download::partial_path(&dest);
-                    let file_label = format!("{}/{}", label, artifact.path);
                     let digests = downloader
                         .download_partial_with_hashes(
                             &artifact.url,
@@ -891,12 +946,27 @@ async fn download_missing_artifacts(
                         digests.sha1.as_deref(),
                         &file_label,
                     )?;
-                    crate::download::activate_partial_with_sha256(
-                        &partial,
-                        &dest,
-                        digests.sha256.as_deref(),
-                    )
-                    .map_err(|e| format!("Failed to activate {}: {}", dest.display(), e))?;
+                    let stored_in_cas = artifact.sha1.as_deref().is_some_and(|expected_sha1| {
+                        crate::cas::put_sha1_from_partial(&cas_root, &partial, expected_sha1)
+                            .is_ok()
+                            && matches!(
+                                crate::cas::materialize_sha1_immutable(
+                                    &cas_root,
+                                    expected_sha1,
+                                    &dest,
+                                    digests.sha256.as_deref(),
+                                ),
+                                Ok(true)
+                            )
+                    });
+                    if !stored_in_cas {
+                        crate::download::activate_partial_with_sha256(
+                            &partial,
+                            &dest,
+                            digests.sha256.as_deref(),
+                        )
+                        .map_err(|e| format!("Failed to activate {}: {}", dest.display(), e))?;
+                    }
                     let marker = artifact.sha1.as_deref().and_then(|expected| {
                         file_identity(&dest).map(|(mtime_ns, size)| {
                             (

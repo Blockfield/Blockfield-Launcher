@@ -75,6 +75,9 @@ impl From<DownloadError> for String {
     }
 }
 
+/// Global concurrent HTTP transfer cap across Java, Modpack, and Minecraft runtime.
+pub const GLOBAL_MAX_CONCURRENCY: usize = 24;
+
 /// Streaming download engine with progress callbacks (no Tauri dependency).
 pub struct Downloader {
     client: Client,
@@ -83,6 +86,8 @@ pub struct Downloader {
     guard_sink: GuardSink,
     /// Atomic cancel flag — set from any thread without locking the downloader.
     pub cancel_flag: Arc<AtomicBool>,
+    /// Shared concurrency cap across all active download phases.
+    net_semaphore: Arc<tokio::sync::Semaphore>,
     /// Grand total of bytes across all download phases (set before downloads begin).
     grand_total: AtomicU64,
     /// Cumulative bytes downloaded across all phases (never resets mid-operation).
@@ -98,6 +103,7 @@ pub struct Downloader {
 pub struct DownloadDigests {
     pub sha1: Option<String>,
     pub sha256: Option<String>,
+    pub sha512: Option<String>,
 }
 
 const STREAM_BUF_LEN: usize = 64 * 1024;
@@ -135,11 +141,20 @@ impl Downloader {
             retry_sink,
             guard_sink,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            net_semaphore: Arc::new(tokio::sync::Semaphore::new(GLOBAL_MAX_CONCURRENCY)),
             grand_total: AtomicU64::new(0),
             cumulative_downloaded: AtomicU64::new(0),
             last_emit_ms: AtomicU64::new(0),
             epoch: Instant::now(),
         }
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub fn fast_http_client() -> &'static Client {
+        Self::fast_client()
     }
 
     /// Signal the downloader to cancel the current operation.
@@ -161,6 +176,36 @@ impl Downloader {
     pub fn set_grand_total(&self, remaining: u64) {
         let done = self.cumulative_downloaded.load(Ordering::SeqCst);
         self.grand_total.store(done + remaining, Ordering::SeqCst);
+    }
+
+    /// Add `delta` expected bytes from a parallel phase (Java / Modpack / MC runtime)
+    /// into the shared byte-progress bar.
+    pub fn add_grand_total(&self, delta: u64) {
+        if delta > 0 {
+            self.grand_total.fetch_add(delta, Ordering::SeqCst);
+        }
+    }
+
+    /// Emit a byte-progress tick after advancing `cumulative_downloaded`.
+    pub fn record_progress_bytes(
+        &self,
+        delta: u64,
+        file_path: &str,
+        file_index: usize,
+        file_count: usize,
+        file_bytes: u64,
+        file_total: u64,
+    ) {
+        let cumulative = self
+            .cumulative_downloaded
+            .fetch_add(delta, Ordering::Relaxed)
+            + delta;
+        let grand = self.grand_total.load(Ordering::Relaxed);
+        if self.should_emit(cumulative, grand) {
+            self.emit_progress(
+                file_path, file_index, file_count, file_bytes, file_total, cumulative, grand, 0,
+            );
+        }
     }
 
     /// True at most once per 100ms, or when everything is downloaded.
@@ -211,6 +256,8 @@ impl Downloader {
             false,
             false,
             false,
+            false,
+            false,
         )
         .await
         .map(|_| ())
@@ -247,9 +294,436 @@ impl Downloader {
             _total_bytes_all,
             want_sha1,
             want_sha256,
+            false,
+            true,
+            false,
+        )
+        .await
+    }
+
+    /// Resumable streaming download computing SHA-256 and/or SHA-512 inline, keeping `.part`
+    /// on cancel or transient drop so slow connections resume cleanly on retry.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_partial_resumable(
+        &self,
+        url: &str,
+        dest: &Path,
+        file_path: &str,
+        file_size: u64,
+        file_index: usize,
+        file_count: usize,
+        want_sha256: bool,
+        want_sha512: bool,
+        fast: bool,
+    ) -> Result<DownloadDigests, DownloadError> {
+        let mut downloaded = 0u64;
+        self.download_one_inner(
+            if fast {
+                Self::fast_client()
+            } else {
+                &self.client
+            },
+            if fast { 1 } else { 3 },
+            url,
+            dest,
+            file_path,
+            file_size,
+            file_index,
+            file_count,
+            &mut downloaded,
+            file_size,
+            false,
+            want_sha256,
+            want_sha512,
+            true,
             true,
         )
         .await
+    }
+
+    /// Fetch a single inclusive byte range (`Range: bytes=start-end`) into memory.
+    /// Never uses multi-range (Cloudflare R2 rejects multi-range with HTTP 400).
+    pub async fn fetch_single_range(
+        &self,
+        url: &str,
+        start: u64,
+        end_inclusive: u64,
+        file_path: &str,
+        fast: bool,
+    ) -> Result<Vec<u8>, DownloadError> {
+        if end_inclusive < start {
+            return Err(DownloadError::Other("Invalid empty byte range".into()));
+        }
+        let expected_len = (end_inclusive - start + 1) as usize;
+        let client = if fast {
+            Self::fast_client()
+        } else {
+            &self.client
+        };
+        let max_attempts: u64 = if fast { 1 } else { 3 };
+        let mut last_error = "range fetch failed".to_string();
+
+        let _permit = self
+            .net_semaphore
+            .acquire()
+            .await
+            .map_err(|_| DownloadError::Other("Download cancelled".into()))?;
+
+        for attempt in 1..=max_attempts {
+            if self.is_cancelled().await {
+                return Err(DownloadError::Other("Download cancelled".into()));
+            }
+            let response = match client
+                .get(url)
+                .header(
+                    reqwest::header::RANGE,
+                    format!("bytes={start}-{end_inclusive}"),
+                )
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    last_error = err.to_string();
+                    if attempt < max_attempts {
+                        tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
+            let status = response.status();
+            if status != reqwest::StatusCode::PARTIAL_CONTENT {
+                last_error = format!("Expected HTTP 206 for range request, got {status}");
+                let transient = status.is_server_error()
+                    || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+                if transient && attempt < max_attempts {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                    continue;
+                }
+                break;
+            }
+            let mut buf = Vec::with_capacity(expected_len);
+            let mut stream = response.bytes_stream();
+            let mut failed = false;
+            while let Some(chunk) = stream.next().await {
+                if self.is_cancelled().await {
+                    return Err(DownloadError::Other("Download cancelled".into()));
+                }
+                match chunk {
+                    Ok(bytes) => {
+                        let n = bytes.len() as u64;
+                        buf.extend_from_slice(&bytes);
+                        self.record_progress_bytes(
+                            n,
+                            file_path,
+                            0,
+                            0,
+                            buf.len() as u64,
+                            expected_len as u64,
+                        );
+                    }
+                    Err(err) => {
+                        last_error = err.to_string();
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if !failed && buf.len() == expected_len {
+                return Ok(buf);
+            }
+            if !failed {
+                last_error = format!(
+                    "Range length mismatch for {file_path}: expected {expected_len}, got {}",
+                    buf.len()
+                );
+            }
+            if attempt < max_attempts {
+                tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+            }
+        }
+        Err(DownloadError::Other(format!(
+            "Range download failed for {file_path}: {last_error}"
+        )))
+    }
+
+    /// Download a large file (`>= 16 MiB`) using `streams` parallel single-range `.seg{i}`
+    /// files, resuming completed/partial segments across disconnects, then stitching
+    /// sequentially into `dest` while computing SHA-256 and/or SHA-512 inline.
+    /// Falls back cleanly to single-stream download if the server rejects HTTP 206 ranges.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_ranged_parallel(
+        &self,
+        url: &str,
+        dest: &Path,
+        file_path: &str,
+        file_size: u64,
+        streams: usize,
+        file_index: usize,
+        file_count: usize,
+        want_sha256: bool,
+        want_sha512: bool,
+    ) -> Result<DownloadDigests, DownloadError> {
+        let streams = streams.clamp(1, 4);
+        if streams <= 1 || file_size < 4 * 1024 * 1024 {
+            return self
+                .download_partial_resumable(
+                    url,
+                    dest,
+                    file_path,
+                    file_size,
+                    file_index,
+                    file_count,
+                    want_sha256,
+                    want_sha512,
+                    false,
+                )
+                .await;
+        }
+        if let Some(parent) = dest.parent() {
+            if !parent.is_dir() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let seg_size = file_size.div_ceil(streams as u64);
+        let mut ranges: Vec<(usize, u64, u64, PathBuf)> = Vec::with_capacity(streams);
+        for i in 0..streams {
+            let start = (i as u64) * seg_size;
+            if start >= file_size {
+                break;
+            }
+            let end = ((start + seg_size).min(file_size)) - 1;
+            let mut seg_name = dest.as_os_str().to_os_string();
+            seg_name.push(format!(".seg{i}"));
+            ranges.push((i, start, end, PathBuf::from(seg_name)));
+        }
+
+        let seg_results: Vec<Result<(), DownloadError>> =
+            futures_util::stream::iter(ranges.clone())
+                .map(|(_, start, end, seg_path)| async move {
+                    self.download_range_segment(
+                        url, &seg_path, start, end, file_path, file_index, file_count,
+                    )
+                    .await
+                })
+                .buffer_unordered(streams)
+                .collect()
+                .await;
+
+        let mut unsupported_range = false;
+        let mut first_err: Option<DownloadError> = None;
+        for res in seg_results {
+            if let Err(err) = res {
+                let msg = err.to_string();
+                if msg.contains("RANGE_UNSUPPORTED") {
+                    unsupported_range = true;
+                }
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+        if unsupported_range {
+            for (_, _, _, seg_path) in &ranges {
+                let _ = std::fs::remove_file(seg_path);
+            }
+            return self
+                .download_partial_resumable(
+                    url,
+                    dest,
+                    file_path,
+                    file_size,
+                    file_index,
+                    file_count,
+                    want_sha256,
+                    want_sha512,
+                    false,
+                )
+                .await;
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+
+        let dest_owned = dest.to_path_buf();
+        let seg_paths: Vec<PathBuf> = ranges.iter().map(|(_, _, _, p)| p.clone()).collect();
+        tokio::task::spawn_blocking(move || -> Result<DownloadDigests, DownloadError> {
+            use std::io::{Read, Write};
+            let out = std::fs::File::create(&dest_owned)?;
+            let mut writer = std::io::BufWriter::with_capacity(STREAM_BUF_LEN, out);
+            let mut sha256 = want_sha256.then(<sha2::Sha256 as sha2::Digest>::new);
+            let mut sha512 = want_sha512.then(<sha2::Sha512 as sha2::Digest>::new);
+            let mut buf = [0u8; STREAM_BUF_LEN];
+            let mut total = 0u64;
+            for seg in &seg_paths {
+                let mut reader = std::fs::File::open(seg)?;
+                loop {
+                    let n = reader.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    if let Some(ref mut h) = sha256 {
+                        use sha2::Digest;
+                        h.update(&buf[..n]);
+                    }
+                    if let Some(ref mut h) = sha512 {
+                        use sha2::Digest;
+                        h.update(&buf[..n]);
+                    }
+                    writer.write_all(&buf[..n])?;
+                    total += n as u64;
+                }
+            }
+            writer.flush()?;
+            drop(writer);
+            if total != file_size {
+                let _ = std::fs::remove_file(&dest_owned);
+                return Err(DownloadError::Other(format!(
+                    "Stitched size mismatch: expected {file_size}, got {total}"
+                )));
+            }
+            for seg in &seg_paths {
+                let _ = std::fs::remove_file(seg);
+            }
+            Ok(DownloadDigests {
+                sha1: None,
+                sha256: sha256.map(|h| {
+                    use sha2::Digest;
+                    hex_digest(&h.finalize())
+                }),
+                sha512: sha512.map(|h| {
+                    use sha2::Digest;
+                    hex_digest(&h.finalize())
+                }),
+            })
+        })
+        .await
+        .map_err(|e| DownloadError::Other(format!("Segment stitch failed: {e}")))?
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_range_segment(
+        &self,
+        url: &str,
+        seg_path: &Path,
+        start: u64,
+        end_inclusive: u64,
+        file_path: &str,
+        file_index: usize,
+        file_count: usize,
+    ) -> Result<(), DownloadError> {
+        let expected_len = end_inclusive - start + 1;
+        let mut have = std::fs::metadata(seg_path).map(|m| m.len()).unwrap_or(0);
+        if have > expected_len {
+            let _ = std::fs::remove_file(seg_path);
+            have = 0;
+        }
+        if have == expected_len {
+            self.record_progress_bytes(have, file_path, file_index, file_count, have, expected_len);
+            return Ok(());
+        }
+        if have > 0 {
+            self.record_progress_bytes(have, file_path, file_index, file_count, have, expected_len);
+        }
+
+        let _permit = self
+            .net_semaphore
+            .acquire()
+            .await
+            .map_err(|_| DownloadError::Other("Download cancelled".into()))?;
+
+        let mut last_error = "segment download failed".to_string();
+        for attempt in 1..=3u64 {
+            if self.is_cancelled().await {
+                return Err(DownloadError::Other("Download cancelled".into()));
+            }
+            let req_start = start + have;
+            let response = match self
+                .client
+                .get(url)
+                .header(
+                    reqwest::header::RANGE,
+                    format!("bytes={req_start}-{end_inclusive}"),
+                )
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    last_error = err.to_string();
+                    if attempt < 3 {
+                        tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
+            let status = response.status();
+            if status == reqwest::StatusCode::OK {
+                return Err(DownloadError::Other("RANGE_UNSUPPORTED".into()));
+            }
+            if status != reqwest::StatusCode::PARTIAL_CONTENT {
+                last_error = format!("HTTP status {status}");
+                let transient = status.is_server_error()
+                    || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+                if transient && attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                    continue;
+                }
+                break;
+            }
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).write(true);
+            if have > 0 {
+                opts.append(true);
+            } else {
+                opts.truncate(true);
+            }
+            let file = opts.open(seg_path)?;
+            let mut writer = std::io::BufWriter::with_capacity(STREAM_BUF_LEN, file);
+            let mut stream = response.bytes_stream();
+            let mut stream_failed = false;
+            while let Some(chunk) = stream.next().await {
+                if self.is_cancelled().await {
+                    let _ = std::io::Write::flush(&mut writer);
+                    return Err(DownloadError::Other("Download cancelled".into()));
+                }
+                let chunk = match chunk {
+                    Ok(c) => c,
+                    Err(err) => {
+                        last_error = err.to_string();
+                        stream_failed = true;
+                        break;
+                    }
+                };
+                std::io::Write::write_all(&mut writer, &chunk)?;
+                have += chunk.len() as u64;
+                self.record_progress_bytes(
+                    chunk.len() as u64,
+                    file_path,
+                    file_index,
+                    file_count,
+                    have,
+                    expected_len,
+                );
+            }
+            std::io::Write::flush(&mut writer)?;
+            if !stream_failed && have == expected_len {
+                return Ok(());
+            }
+            if !stream_failed {
+                last_error = format!("Segment size mismatch: expected {expected_len}, got {have}");
+            }
+            if attempt < 3 {
+                tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+            }
+        }
+        Err(DownloadError::Other(format!(
+            "Segment failed for {file_path}: {last_error}"
+        )))
     }
 
     /// Fast-failover variant of [`Self::download_partial_with_hashes`].
@@ -280,7 +754,9 @@ impl Downloader {
             _total_bytes_all,
             want_sha1,
             want_sha256,
+            false,
             true,
+            false,
         )
         .await
     }
@@ -314,6 +790,8 @@ impl Downloader {
             false,
             false,
             false,
+            false,
+            false,
         )
         .await
         .map(|_| ())
@@ -334,7 +812,9 @@ impl Downloader {
         _total_bytes_all: u64,
         want_sha1: bool,
         want_sha256: bool,
+        want_sha512: bool,
         skip_guard_on_ok: bool,
+        keep_partial_on_cancel: bool,
     ) -> Result<DownloadDigests, DownloadError> {
         let finish_write = (self.guard_sink)(dest);
         let result = self
@@ -351,6 +831,8 @@ impl Downloader {
                 _total_bytes_all,
                 want_sha1,
                 want_sha256,
+                want_sha512,
+                keep_partial_on_cancel,
             )
             .await;
         if !(skip_guard_on_ok && result.is_ok()) {
@@ -374,7 +856,14 @@ impl Downloader {
         _total_bytes_all: u64,
         want_sha1: bool,
         want_sha256: bool,
+        want_sha512: bool,
+        keep_partial_on_cancel: bool,
     ) -> Result<DownloadDigests, DownloadError> {
+        let _permit = self
+            .net_semaphore
+            .acquire()
+            .await
+            .map_err(|_| DownloadError::Other("Download cancelled".into()))?;
         log::info!("Downloading: {file_path} ({file_size} bytes)");
         // Ensure parent directory exists
         if let Some(parent) = dest.parent() {
@@ -400,13 +889,16 @@ impl Downloader {
 
         for attempt in 1..=max_attempts.max(1) {
             if self.is_cancelled().await {
-                let _ = std::fs::remove_file(dest);
+                if !keep_partial_on_cancel {
+                    let _ = std::fs::remove_file(dest);
+                }
                 return Err(DownloadError::Other("Download cancelled".to_string()));
             }
             if file_size > 0 && file_bytes == file_size {
                 return Ok(DownloadDigests {
                     sha1: want_sha1.then(|| Self::sha1_file(dest)).transpose()?,
                     sha256: want_sha256.then(|| Self::sha256_file(dest)).transpose()?,
+                    sha512: want_sha512.then(|| Self::sha512_file(dest)).transpose()?,
                 });
             }
 
@@ -473,13 +965,18 @@ impl Downloader {
             let mut sha1_hasher = (!resumed && want_sha1).then(<sha1::Sha1 as sha1::Digest>::new);
             let mut sha256_hasher =
                 (!resumed && want_sha256).then(<sha2::Sha256 as sha2::Digest>::new);
+            let mut sha512_hasher =
+                (!resumed && want_sha512).then(<sha2::Sha512 as sha2::Digest>::new);
             let mut stream = response.bytes_stream();
             let mut stream_failed = false;
 
             while let Some(chunk) = stream.next().await {
                 if self.is_cancelled().await {
+                    let _ = std::io::Write::flush(&mut writer);
                     drop(writer);
-                    let _ = std::fs::remove_file(dest);
+                    if !keep_partial_on_cancel {
+                        let _ = std::fs::remove_file(dest);
+                    }
                     return Err(DownloadError::Other("Download cancelled".to_string()));
                 }
                 let chunk = match chunk {
@@ -495,6 +992,10 @@ impl Downloader {
                     hasher.update(&chunk);
                 }
                 if let Some(ref mut hasher) = sha256_hasher {
+                    use sha2::Digest;
+                    hasher.update(&chunk);
+                }
+                if let Some(ref mut hasher) = sha512_hasher {
                     use sha2::Digest;
                     hasher.update(&chunk);
                 }
@@ -545,7 +1046,22 @@ impl Downloader {
                 } else {
                     None
                 };
-                return Ok(DownloadDigests { sha1, sha256 });
+                let sha512 = if want_sha512 {
+                    match sha512_hasher {
+                        Some(hasher) => {
+                            use sha2::Digest;
+                            Some(hex_digest(&hasher.finalize()))
+                        }
+                        None => Some(Self::sha512_file(dest)?),
+                    }
+                } else {
+                    None
+                };
+                return Ok(DownloadDigests {
+                    sha1,
+                    sha256,
+                    sha512,
+                });
             }
             if !stream_failed {
                 last_error = format!(
@@ -561,7 +1077,9 @@ impl Downloader {
             }
         }
 
-        let _ = std::fs::remove_file(dest);
+        if !keep_partial_on_cancel {
+            let _ = std::fs::remove_file(dest);
+        }
         Err(DownloadError::Other(format!(
             "Download failed for {file_path} after {max_attempts} attempts: {last_error}"
         )))
@@ -604,6 +1122,23 @@ impl Downloader {
         use std::io::Read;
         let mut file = std::fs::File::open(path)?;
         let mut hasher = sha2::Sha256::new();
+        let mut buf = [0u8; STREAM_BUF_LEN];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex_digest(&hasher.finalize()))
+    }
+
+    /// Compute the SHA-512 hex digest of a file using a 64 KiB streaming buffer.
+    pub fn sha512_file(path: &Path) -> Result<String, DownloadError> {
+        use sha2::Digest;
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let mut hasher = sha2::Sha512::new();
         let mut buf = [0u8; STREAM_BUF_LEN];
         loop {
             let n = file.read(&mut buf)?;

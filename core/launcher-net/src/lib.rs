@@ -1,10 +1,14 @@
 pub mod account;
+pub mod cas;
+pub mod chunk_delta;
 pub mod discord_ipc;
 pub mod download;
 pub mod installed_files;
 pub mod launch_hooks;
 pub mod minecraft;
 pub mod pack;
+pub mod pack_manifest;
+pub mod pack_sync;
 pub mod skins;
 pub mod status;
 pub mod tcp_fallback;

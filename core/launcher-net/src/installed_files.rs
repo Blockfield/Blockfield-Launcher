@@ -611,25 +611,46 @@ fn file_stat(path: &Path) -> Option<PackStat> {
     stat_from_metadata(&metadata)
 }
 
-/// Real hash check of the installed pack files against the installer's index
-/// (packwiz.json): a same-size corruption is detected, while unchanged files
-/// (mtime+size+expected-hash match the cache) are not re-hashed. Game-mutable
-/// files are skipped (see `game_mutable`). False when there is nothing to verify
-/// (fresh dir) or a checked file is missing or mismatched.
+/// Record already-verified `(relative, sha256)` pairs into the active install session
+/// without re-hashing files on disk.
+pub fn record_prehashed_files(root: &Path, pairs: Vec<(String, String)>) {
+    if pairs.is_empty() {
+        return;
+    }
+    let Ok(canonical) = root.canonicalize() else {
+        return;
+    };
+    if let Some(tracking) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if tracking.root == canonical {
+            let map = tracking.record.directories.entry(canonical).or_default();
+            for (rel, sha) in pairs {
+                if valid_relative(&rel) && !sha.is_empty() {
+                    map.insert(rel, sha);
+                }
+            }
+        }
+    }
+}
+
+/// Real hash check of the installed pack files against `.blockfield-pack-state.json`
+/// (or legacy `packwiz.json` prior to the first native sync): a same-size corruption is
+/// detected, while unchanged files (mtime+size match) are not re-hashed. Game-mutable
+/// files are skipped.
 pub fn pack_files_valid(root: &Path, app_data: &Path) -> bool {
-    let (checked, bad) = pack_check(root, app_data);
+    let (checked, bad) = pack_check_status(root, app_data);
     checked && bad.is_empty()
 }
 
-/// Checked entries that are missing or hash-mismatched, as game-dir-relative
-/// paths. Powers the update-path heal; `pack_files_valid` is this list
-/// being empty.
+/// Checked entries that are missing or hash-mismatched, as game-dir-relative paths.
 pub fn pack_files_bad(root: &Path, app_data: &Path) -> Vec<String> {
-    pack_check(root, app_data).1
+    pack_check_status(root, app_data).1
 }
 
 /// Single-pass check returning `(has_manifest, bad_files)`.
 pub fn pack_check_status(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
+    if root.join(crate::pack_sync::PACK_STATE_FILE).is_file() {
+        return crate::pack_sync::check_installed_pack(root, app_data, false);
+    }
     pack_check(root, app_data)
 }
 
@@ -933,6 +954,10 @@ pub fn cleanup_partials(root: &Path) {
 /// start, the client saves options and the server list. packwiz keeps their
 /// index hash and reports "up to date", so checking them would block every
 /// launch after the first one.
+pub(crate) fn is_game_mutable(relative: &str) -> bool {
+    game_mutable(relative)
+}
+
 fn game_mutable(relative: &str) -> bool {
     relative.starts_with("config/") || matches!(relative, "options.txt" | "servers.dat")
 }
@@ -1232,6 +1257,8 @@ fn clean_downloads(record: &Record) -> Result<(), String> {
             // Nonempty directories contain retained files and must remain.
             let _ = fs::remove_dir(directory);
         }
+        let cas_root = crate::cas::cas_root_for(root);
+        let _ = crate::cas::remove_all(&cas_root);
     }
     Ok(())
 }
