@@ -128,8 +128,7 @@ pub fn resolve_picked_game_directory(parent: &str) -> String {
     if !should_descend {
         return parent.to_string();
     }
-    let sep = if parent.contains('\\') { '\\' } else { '/' };
-    format!("{trimmed}{sep}{child_name}")
+    child_path.to_string_lossy().into_owned()
 }
 
 /// Folder picker for the game directory (`Select Game Directory`).
