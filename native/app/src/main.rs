@@ -299,7 +299,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.show()?;
     skin::sync_visibility(&app, &skin_host);
     println!("READY pid={}", std::process::id());
-    let result = app.run();
+    // Keep the event loop alive while `hide_while_playing` or in-game close
+    // hides the only window so `restore` can re-show it on game exit; idle
+    // closes and harnesses call `slint::quit_event_loop()` explicitly.
+    let result = slint::run_event_loop_until_quit();
+    let _ = app.hide();
     if let Some(runtime) = runtime {
         runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     }
