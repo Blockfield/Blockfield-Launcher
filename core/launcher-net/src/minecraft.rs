@@ -231,6 +231,11 @@ impl RuntimeDownloadPlan {
             || !self.missing_natives.is_empty()
             || !self.missing_assets.is_empty()
     }
+
+    /// True if any download OR native library extraction is required.
+    pub fn needs_work(&self) -> bool {
+        self.needs_downloads() || !self.all_natives.is_empty()
+    }
 }
 
 pub async fn plan_launch_dependencies(
@@ -767,14 +772,15 @@ pub fn heal_corrupt_runtime_files(
     minecraft_version: &str,
     loader_version_id: Option<&str>,
 ) -> Result<Vec<PathBuf>, String> {
-    let corrupt = find_corrupt_runtime_files(game_dir, minecraft_version, loader_version_id)?;
+    let corrupt =
+        find_corrupt_runtime_files_with_hashes(game_dir, minecraft_version, loader_version_id)?;
     let cas_root = crate::cas::cas_root_for(game_dir);
     let mut removed = Vec::new();
-    for path in &corrupt {
-        // If an asset object was hardlinked from SHA-1 CAS, evict the corrupt CAS entry too
-        // (asset filename under `assets/objects/<ab>/<sha1>` is its SHA-1 key).
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            crate::cas::evict_sha1(&cas_root, name);
+    for (path, expected_sha1) in &corrupt {
+        // Check and evict the corresponding SHA-1 CAS object ONLY if the CAS copy itself
+        // is corrupt; retain healthy CAS objects when only the installed copy was damaged.
+        if let Some(sha1) = expected_sha1.as_deref() {
+            let _ = crate::cas::verify_or_evict_sha1(&cas_root, sha1);
         }
         removed.push(remove_corrupt_file(game_dir, path)?);
     }
@@ -873,9 +879,12 @@ async fn download_missing_artifacts(
                 let cas_root = cas_root.clone();
                 async move {
                     let file_label = format!("{}/{}", label, artifact.path);
-                    // Try shared SHA-1 CAS first (instant hardlink when switching Game <-> Workshop).
+                    // Try shared SHA-1 CAS first (instant hardlink when switching Game <-> Workshop),
+                    // verifying the cached object's SHA-1 before promoting it into the profile.
                     if let Some(expected_sha1) = artifact.sha1.as_deref() {
-                        if crate::cas::has_sha1_object(&cas_root, expected_sha1, artifact.size) {
+                        if crate::cas::has_sha1_object(&cas_root, expected_sha1, artifact.size)
+                            && crate::cas::verify_or_evict_sha1(&cas_root, expected_sha1)
+                        {
                             let materialized = crate::cas::materialize_sha1_immutable(
                                 &cas_root,
                                 expected_sha1,
@@ -946,20 +955,37 @@ async fn download_missing_artifacts(
                         digests.sha1.as_deref(),
                         &file_label,
                     )?;
-                    let stored_in_cas = artifact.sha1.as_deref().is_some_and(|expected_sha1| {
-                        crate::cas::put_sha1_from_partial(&cas_root, &partial, expected_sha1)
+                    let activated_via_cas = if let Some(expected_sha1) = artifact.sha1.as_deref() {
+                        if crate::cas::put_sha1_from_partial(&cas_root, &partial, expected_sha1)
                             .is_ok()
-                            && matches!(
-                                crate::cas::materialize_sha1_immutable(
-                                    &cas_root,
-                                    expected_sha1,
-                                    &dest,
-                                    digests.sha256.as_deref(),
-                                ),
-                                Ok(true)
-                            )
-                    });
-                    if !stored_in_cas {
+                        {
+                            match crate::cas::materialize_sha1_immutable(
+                                &cas_root,
+                                expected_sha1,
+                                &dest,
+                                digests.sha256.as_deref(),
+                            ) {
+                                Ok(true) => true,
+                                Ok(false) => {
+                                    return Err(format!(
+                                        "Failed to materialize {} from CAS: object missing",
+                                        dest.display()
+                                    ));
+                                }
+                                Err(e) => {
+                                    return Err(format!(
+                                        "Failed to materialize {} from CAS: {e}",
+                                        dest.display()
+                                    ));
+                                }
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !activated_via_cas {
                         crate::download::activate_partial_with_sha256(
                             &partial,
                             &dest,
@@ -1758,7 +1784,16 @@ pub fn find_corrupt_runtime_files(
     minecraft_version: &str,
     loader_version_id: Option<&str>,
 ) -> Result<Vec<PathBuf>, String> {
-    let mut corrupt = Vec::new();
+    find_corrupt_runtime_files_with_hashes(game_dir, minecraft_version, loader_version_id)
+        .map(|items| items.into_iter().map(|(path, _)| path).collect())
+}
+
+fn find_corrupt_runtime_files_with_hashes(
+    game_dir: &Path,
+    minecraft_version: &str,
+    loader_version_id: Option<&str>,
+) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+    let mut corrupt: Vec<(PathBuf, Option<String>)> = Vec::new();
     let vanilla_json = read_json_file(&version_json_path(game_dir, minecraft_version))?;
 
     struct VerifyTask {
@@ -1786,7 +1821,7 @@ pub fn find_corrupt_runtime_files(
             if let Ok(meta) = std::fs::metadata(&jar) {
                 if meta.is_file() {
                     if expected_size > 0 && meta.len() != expected_size {
-                        corrupt.push(jar);
+                        corrupt.push((jar, Some(expected.to_string())));
                     } else if let Some((mtime_ns, size)) = metadata_identity(&meta) {
                         tasks.push(VerifyTask {
                             root_kind: 0,
@@ -1830,14 +1865,14 @@ pub fn find_corrupt_runtime_files(
             // A symlink is never verified content: remove the link itself,
             // never follow it.
             if lmeta.file_type().is_symlink() {
-                corrupt.push(path);
+                corrupt.push((path, None));
                 continue;
             }
             if !lmeta.is_file() {
                 continue;
             }
             if artifact.size > 0 && lmeta.len() != artifact.size {
-                corrupt.push(path);
+                corrupt.push((path, Some(expected)));
                 continue;
             }
             if let Some((mtime_ns, size)) = metadata_identity(&lmeta) {
@@ -1872,14 +1907,14 @@ pub fn find_corrupt_runtime_files(
                 // A symlink is never verified content: remove the link itself,
                 // never follow it.
                 if lmeta.file_type().is_symlink() {
-                    corrupt.push(path);
+                    corrupt.push((path, None));
                     continue;
                 }
                 if !lmeta.is_file() {
                     continue;
                 }
                 if expected_size > 0 && lmeta.len() != expected_size {
-                    corrupt.push(path);
+                    corrupt.push((path, Some(expected_sha1)));
                     continue;
                 }
                 if let Some((mtime_ns, size)) = metadata_identity(&lmeta) {
@@ -1947,7 +1982,7 @@ pub fn find_corrupt_runtime_files(
                     _ => verified_assets.push(entry),
                 }
             } else {
-                corrupt.push(task.path.clone());
+                corrupt.push((task.path.clone(), Some(task.expected_sha1.clone())));
             }
         }
         store_runtime_entries(&version_root, verified_version);

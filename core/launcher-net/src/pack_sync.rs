@@ -157,16 +157,43 @@ fn legacy_packwiz_paths(game_dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Resolve `rel` inside `game_dir`, rejecting traversal and any symlink along
+/// existing ancestor directories or at the target leaf (CWE-59).
+fn safe_pack_path(game_dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    if !valid_relative(rel) {
+        return Err(format!("Unsafe pack path: {rel}"));
+    }
+    let mut cur = game_dir.to_path_buf();
+    for segment in rel.split('/') {
+        cur.push(segment);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Refused symlinked pack path: {} (component {segment})",
+                    rel
+                ));
+            }
+        }
+    }
+    Ok(cur)
+}
+
 /// Fast local check of `.blockfield-pack-state.json` (falls back to legacy `packwiz.json`
-/// via `installed_files::pack_check_status` until the first native sync completes).
+/// via `installed_files::legacy_pack_check_status` only when native state does not exist).
 /// Returns `(has_state, bad_relative_paths)`.
 pub fn check_installed_pack(
     game_dir: &Path,
     app_data_dir: &Path,
     force_hash: bool,
 ) -> (bool, Vec<String>) {
+    let state_path = game_dir.join(PACK_STATE_FILE);
+    let state_exists = fs::symlink_metadata(&state_path).is_ok();
     let Some(state) = load_local_state(game_dir) else {
-        return installed_files::pack_check_status(game_dir, app_data_dir);
+        if state_exists {
+            // Corrupt/unparseable native state: fail closed (triggers repair) without recursing.
+            return (false, Vec::new());
+        }
+        return installed_files::legacy_pack_check_status(game_dir, app_data_dir);
     };
     if state.files.is_empty() {
         return (false, Vec::new());
@@ -183,7 +210,10 @@ pub fn check_installed_pack(
         if is_mutable_file(rel, entry.preserve) {
             continue;
         }
-        let path = game_dir.join(rel);
+        let Ok(path) = safe_pack_path(game_dir, rel) else {
+            bad.push(rel.clone());
+            continue;
+        };
         let Some((mtime_ns, size)) = file_stat_basic(&path) else {
             bad.push(rel.clone());
             continue;
@@ -238,9 +268,8 @@ pub fn check_installed_pack(
         });
         for (rel, expected_sha) in failed {
             if force_hash {
-                // Self-heal: remove both damaged game file and corrupt CAS object (if hardlinked).
-                let _ = fs::remove_file(game_dir.join(&rel));
-                cas::evict(&cas_root, &expected_sha);
+                // Evict corrupt CAS entry without deleting the installed file before a replacement is ready.
+                let _ = cas::verify_or_evict(&cas_root, &expected_sha);
             }
             bad.push(rel);
         }
@@ -255,7 +284,7 @@ fn disk_entry_matches(
     prev_state: Option<&PackLocalState>,
     force_verify: bool,
 ) -> Option<(u128, u64, String)> {
-    let path = game_dir.join(&entry.path);
+    let path = safe_pack_path(game_dir, &entry.path).ok()?;
     let (mtime_ns, size) = file_stat_basic(&path)?;
     if entry.preserve {
         // Preserved user configs stay untouched whenever the file already exists on disk.
@@ -279,7 +308,7 @@ fn disk_entry_matches(
             }
         }
     }
-    // Verify hash on disk against declared digest.
+    // Verify hash on disk against declared digest (including legacy md5).
     let ok = match entry.hash_format.as_str() {
         "sha512" => Downloader::sha512_file(&path)
             .is_ok_and(|actual| actual.eq_ignore_ascii_case(&entry.hash)),
@@ -287,6 +316,9 @@ fn disk_entry_matches(
             .is_ok_and(|actual| actual.eq_ignore_ascii_case(&entry.hash)),
         "sha1" => Downloader::sha1_file(&path)
             .is_ok_and(|actual| actual.eq_ignore_ascii_case(&entry.hash)),
+        "md5" => {
+            Downloader::md5_file(&path).is_ok_and(|actual| actual.eq_ignore_ascii_case(&entry.hash))
+        }
         _ => false,
     };
     if !ok {
@@ -340,6 +372,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     struct ScanResult {
         satisfied: BTreeMap<String, LocalFileEntry>,
+        newly_written: HashSet<String>,
         missing: Vec<PackManifestFile>,
         cas_hits: usize,
         bytes_saved_by_cas: u64,
@@ -348,6 +381,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     let scan = tokio::task::spawn_blocking(move || -> Result<ScanResult, String> {
         let mut satisfied = BTreeMap::new();
+        let mut newly_written = HashSet::new();
         let mut missing = Vec::new();
         let mut cas_hits = 0usize;
         let mut bytes_saved_by_cas = 0u64;
@@ -357,6 +391,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             if entry.side == "server" {
                 continue;
             }
+            let dest = safe_pack_path(&game_dir_owned, &entry.path)?;
             if let Some((mtime_ns, size, sha256)) =
                 disk_entry_matches(&game_dir_owned, &entry, prev_clone.as_ref(), force_verify)
             {
@@ -365,11 +400,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                     && !sha256.is_empty()
                     && !cas::has_object(&cas_root_owned, &sha256, size)
                 {
-                    let _ = cas::ingest_existing(
-                        &cas_root_owned,
-                        &game_dir_owned.join(&entry.path),
-                        &sha256,
-                    );
+                    let _ = cas::ingest_existing(&cas_root_owned, &dest, &sha256);
                 }
                 satisfied.insert(
                     entry.path.clone(),
@@ -383,42 +414,40 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                 continue;
             }
 
-            if force_verify && game_dir_owned.join(&entry.path).is_file() {
+            if force_verify && dest.is_file() {
+                // Keep the existing file until a verified replacement is activated; only evict bad CAS.
                 corrupt_found.push(entry.path.clone());
-                let _ = fs::remove_file(game_dir_owned.join(&entry.path));
                 if !entry.sha256.is_empty() {
-                    cas::evict(&cas_root_owned, &entry.sha256);
+                    let _ = cas::verify_or_evict(&cas_root_owned, &entry.sha256);
                 }
             }
 
-            // Try materializing from shared CAS before hitting the network.
+            // Try materializing from shared CAS before hitting the network (always verify CAS digest).
             if !entry.sha256.is_empty()
                 && cas::has_object(&cas_root_owned, &entry.sha256, entry.size)
+                && cas::verify_or_evict(&cas_root_owned, &entry.sha256)
             {
-                let cas_ok = !force_verify || cas::verify_or_evict(&cas_root_owned, &entry.sha256);
-                if cas_ok {
-                    let dest = game_dir_owned.join(&entry.path);
-                    let materialized = if is_mutable_file(&entry.path, entry.preserve) {
-                        cas::materialize_mutable(&cas_root_owned, &entry.sha256, &dest)
-                    } else {
-                        cas::materialize_immutable(&cas_root_owned, &entry.sha256, &dest)
-                    };
-                    if matches!(materialized, Ok(true)) {
-                        cas::touch(&cas_root_owned, &entry.sha256);
-                        if let Some((mtime_ns, size)) = file_stat_basic(&dest) {
-                            cas_hits += 1;
-                            bytes_saved_by_cas += size;
-                            satisfied.insert(
-                                entry.path.clone(),
-                                LocalFileEntry {
-                                    size,
-                                    mtime_ns,
-                                    sha256: entry.sha256.clone(),
-                                    preserve: entry.preserve,
-                                },
-                            );
-                            continue;
-                        }
+                let materialized = if is_mutable_file(&entry.path, entry.preserve) {
+                    cas::materialize_mutable(&cas_root_owned, &entry.sha256, &dest)
+                } else {
+                    cas::materialize_immutable(&cas_root_owned, &entry.sha256, &dest)
+                };
+                if matches!(materialized, Ok(true)) {
+                    cas::touch(&cas_root_owned, &entry.sha256);
+                    if let Some((mtime_ns, size)) = file_stat_basic(&dest) {
+                        cas_hits += 1;
+                        bytes_saved_by_cas += size;
+                        newly_written.insert(entry.path.clone());
+                        satisfied.insert(
+                            entry.path.clone(),
+                            LocalFileEntry {
+                                size,
+                                mtime_ns,
+                                sha256: entry.sha256.clone(),
+                                preserve: entry.preserve,
+                            },
+                        );
+                        continue;
                     }
                 }
             }
@@ -427,6 +456,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         }
         Ok(ScanResult {
             satisfied,
+            newly_written,
             missing,
             cas_hits,
             bytes_saved_by_cas,
@@ -437,6 +467,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     .map_err(|e| format!("Pack scan task failed: {e}"))??;
 
     let mut new_state_files = scan.satisfied;
+    let mut newly_written_paths = scan.newly_written;
     report.cas_hits = scan.cas_hits;
     report.bytes_saved_by_cas = scan.bytes_saved_by_cas;
     if !scan.corrupt_found.is_empty() {
@@ -507,7 +538,10 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             if let (Some(spec), Some(base_path)) =
                 (chunk_map.get(&f.sha256), delta_base_by_sha.get(&f.sha256))
             {
-                plan_inputs.push((f.sha256.clone(), base_path.clone(), spec.clone()));
+                // Verify chunk index file_size matches manifest entry size before planning/fetching.
+                if f.size == 0 || spec.file_size == f.size {
+                    plan_inputs.push((f.sha256.clone(), base_path.clone(), spec.clone()));
+                }
             }
         }
         if !plan_inputs.is_empty() {
@@ -557,12 +591,14 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     }
 
     // 5. Run small-bundle extraction and large/individual file downloads concurrently!
+    // If the small bundle fails with a non-cancellation error (e.g. 404 on every mirror),
+    // fall back gracefully to downloading any still-missing small files individually.
     let bundle_fut = async {
         if !use_small_bundle {
-            return Ok::<_, String>((Vec::<(String, LocalFileEntry)>::new(), 0u64));
+            return Ok::<_, String>((Vec::<(String, LocalFileEntry)>::new(), 0u64, false));
         }
         let bundle = manifest.small_bundle.as_ref().unwrap();
-        let extracted = fetch_and_extract_small_bundle(
+        match fetch_and_extract_small_bundle(
             opts.downloader,
             opts.game_dir,
             &cas_root,
@@ -571,8 +607,19 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             &mirrors,
             &base_dir,
         )
-        .await?;
-        Ok((extracted, bundle.size))
+        .await
+        {
+            Ok(extracted) => Ok((extracted, bundle.size, false)),
+            Err(err) => {
+                if opts.downloader.cancel_flag.load(Ordering::SeqCst) {
+                    return Err("Download cancelled".to_string());
+                }
+                log::warn!(
+                    "[pack-sync] small-files bundle unavailable ({err}); falling back to individual downloads"
+                );
+                Ok((Vec::new(), 0u64, true))
+            }
+        }
     };
 
     let completed_counter = Arc::new(AtomicUsize::new(0));
@@ -625,14 +672,17 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         Ok::<_, String>((results, bytes_dl, bytes_delta_saved, delta_count))
     };
 
-    let ((bundle_entries, bundle_bytes), (large_entries, large_bytes, delta_saved, delta_count)) =
-        tokio::try_join!(bundle_fut, large_fut)?;
+    let (
+        (bundle_entries, bundle_bytes, bundle_fell_back),
+        (large_entries, large_bytes, delta_saved, delta_count),
+    ) = tokio::try_join!(bundle_fut, large_fut)?;
 
-    if use_small_bundle {
+    if use_small_bundle && !bundle_fell_back {
         report.used_small_bundle = true;
         report.downloaded_files += bundle_entries.len();
         report.bytes_downloaded += bundle_bytes;
         for (path, entry) in bundle_entries {
+            newly_written_paths.insert(path.clone());
             new_state_files.insert(path, entry);
         }
     }
@@ -641,46 +691,132 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     report.bytes_saved_by_delta = delta_saved;
     report.delta_files = delta_count;
     for (path, entry) in large_entries {
+        newly_written_paths.insert(path.clone());
         new_state_files.insert(path, entry);
     }
 
-    // 6. Prune obsolete files from previous state (or legacy packwiz.json on first migration).
-    let active_paths: HashSet<&str> = new_state_files.keys().map(String::as_str).collect();
-    let mut old_paths: Vec<String> = prev_state
-        .as_ref()
-        .map(|s| s.files.keys().cloned().collect())
-        .unwrap_or_default();
-    let migrated_legacy = prev_state.is_none() && opts.game_dir.join(LEGACY_PACKWIZ_JSON).is_file();
-    if migrated_legacy {
-        old_paths.extend(legacy_packwiz_paths(opts.game_dir));
-    }
-    for old in old_paths {
-        if active_paths.contains(old.as_str()) || !valid_relative(&old) {
-            continue;
-        }
-        if installed_files::is_game_mutable(&old) {
-            continue;
-        }
-        let target = opts.game_dir.join(&old);
-        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-            && fs::remove_file(&target).is_ok()
-        {
-            report.pruned_files += 1;
-            // Clean up empty parent directories under game_dir.
-            let mut cur = target.parent();
-            while let Some(dir) = cur {
-                if dir == opts.game_dir || !dir.starts_with(opts.game_dir) {
-                    break;
-                }
-                if fs::remove_dir(dir).is_err() {
-                    break;
-                }
-                cur = dir.parent();
+    if bundle_fell_back {
+        let fallback_small: Vec<PackManifestFile> = missing_small
+            .into_iter()
+            .filter(|f| !new_state_files.contains_key(&f.path))
+            .collect();
+        if !fallback_small.is_empty() {
+            let extra_bytes: u64 = fallback_small.iter().map(|f| f.size).sum();
+            opts.downloader.add_grand_total(extra_bytes);
+            let fallback_total = fallback_small.len();
+            let fb_counter = Arc::new(AtomicUsize::new(0));
+            let fb_results: Vec<Result<(String, LocalFileEntry, u64), String>> =
+                futures_util::stream::iter(fallback_small)
+                    .map(|entry| {
+                        let mirrors = mirrors.clone();
+                        let base_dir = base_dir.clone();
+                        let cas_root = cas_root.clone();
+                        let game_dir = opts.game_dir.to_path_buf();
+                        let fb_counter = fb_counter.clone();
+                        async move {
+                            let idx = fb_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                            let (local_entry, dl_bytes, _, _) = sync_single_file(
+                                opts.downloader,
+                                &game_dir,
+                                &cas_root,
+                                &entry,
+                                None,
+                                &mirrors,
+                                &base_dir,
+                                idx,
+                                fallback_total,
+                            )
+                            .await?;
+                            Ok((entry.path, local_entry, dl_bytes))
+                        }
+                    })
+                    .buffer_unordered(12)
+                    .collect()
+                    .await;
+            for res in fb_results {
+                let (path, entry, dl) = res?;
+                report.downloaded_files += 1;
+                report.bytes_downloaded += dl;
+                newly_written_paths.insert(path.clone());
+                new_state_files.insert(path, entry);
             }
         }
     }
 
-    // Remove legacy packwiz artifacts once native sync succeeds.
+    // 6. Prune obsolete files from previous state (or legacy packwiz.json on first migration).
+    let active_paths: HashSet<String> = new_state_files.keys().cloned().collect();
+    let mut old_entries: Vec<(String, bool)> = prev_state
+        .as_ref()
+        .map(|s| {
+            s.files
+                .iter()
+                .map(|(k, v)| (k.clone(), v.preserve))
+                .collect()
+        })
+        .unwrap_or_default();
+    let migrated_legacy = prev_state.is_none() && opts.game_dir.join(LEGACY_PACKWIZ_JSON).is_file();
+    if migrated_legacy {
+        old_entries.extend(
+            legacy_packwiz_paths(opts.game_dir)
+                .into_iter()
+                .map(|p| (p, false)),
+        );
+    }
+    let mut failed_prunes: Vec<(String, LocalFileEntry)> = Vec::new();
+    for (old, was_preserved) in old_entries {
+        if active_paths.contains(&old) || !valid_relative(&old) {
+            continue;
+        }
+        if was_preserved || installed_files::is_game_mutable(&old) {
+            continue;
+        }
+        let Ok(target) = safe_pack_path(opts.game_dir, &old) else {
+            continue;
+        };
+        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
+            if fs::remove_file(&target).is_ok() {
+                report.pruned_files += 1;
+                // Clean up empty parent directories under game_dir.
+                let mut cur = target.parent();
+                while let Some(dir) = cur {
+                    if dir == opts.game_dir || !dir.starts_with(opts.game_dir) {
+                        break;
+                    }
+                    if fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                    cur = dir.parent();
+                }
+            } else if target.exists() {
+                // Retain unpruned obsolete file in state so the next sync retries deleting it.
+                failed_prunes.push((
+                    old,
+                    LocalFileEntry {
+                        size: 0,
+                        mtime_ns: 0,
+                        sha256: String::new(),
+                        preserve: false,
+                    },
+                ));
+            }
+        }
+    }
+
+    // 7. Persist unified state FIRST (before deleting legacy packwiz.json), then clean up
+    // legacy artifacts, record launcher-owned files in installed-files.json, and run CAS GC.
+    let mut persisted_files = new_state_files.clone();
+    for (rel, entry) in failed_prunes {
+        persisted_files.entry(rel).or_insert(entry);
+    }
+    let final_state = PackLocalState {
+        schema: 1,
+        version: manifest.version.clone(),
+        index_hash: manifest.index_hash.clone(),
+        files: persisted_files,
+    };
+    save_local_state(opts.game_dir, &final_state)?;
+
+    // Remove legacy packwiz artifacts only AFTER the replacement native state is committed.
     for obsolete in [
         LEGACY_PACKWIZ_JSON,
         LEGACY_INSTALLER_JAR,
@@ -696,22 +832,23 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         let _ = fs::remove_file(legacy_cache);
     }
 
-    // 7. Persist unified state + record ownership in installed-files.json + run CAS LRU GC.
-    let final_state = PackLocalState {
-        schema: 1,
-        version: manifest.version.clone(),
-        index_hash: manifest.index_hash.clone(),
-        files: new_state_files,
-    };
-    save_local_state(opts.game_dir, &final_state)?;
-
-    let owned_pairs: Vec<(String, String)> = final_state
-        .files
-        .iter()
-        .filter(|(_, e)| !e.sha256.is_empty())
-        .map(|(rel, e)| (rel.clone(), e.sha256.clone()))
-        .collect();
-    installed_files::record_prehashed_files(opts.game_dir, owned_pairs);
+    let mut newly_written_pairs = Vec::new();
+    let mut existing_matched_pairs = Vec::new();
+    for (rel, entry) in &new_state_files {
+        if entry.sha256.is_empty() {
+            continue;
+        }
+        if newly_written_paths.contains(rel) {
+            newly_written_pairs.push((rel.clone(), entry.sha256.clone()));
+        } else {
+            existing_matched_pairs.push((rel.clone(), entry.sha256.clone()));
+        }
+    }
+    installed_files::record_prehashed_files(
+        opts.game_dir,
+        newly_written_pairs,
+        existing_matched_pairs,
+    );
 
     // Run CAS LRU GC in background-safe blocking task so unreferenced objects stay <= 2 GiB.
     let mut referenced: HashSet<String> = final_state
@@ -745,8 +882,10 @@ async fn fetch_and_extract_small_bundle(
     if bundle.format != "tar.gz" {
         return Err(format!("Unsupported smallBundle format: {}", bundle.format));
     }
-    // Check CAS for the bundle archive itself first.
-    let bundle_path = if cas::has_object(cas_root, &bundle.sha256, bundle.size) {
+    // Check CAS for the bundle archive itself first (verifying digest).
+    let bundle_path = if cas::has_object(cas_root, &bundle.sha256, bundle.size)
+        && cas::verify_or_evict(cas_root, &bundle.sha256)
+    {
         cas::object_path(cas_root, &bundle.sha256).unwrap()
     } else {
         let partial = game_dir.join(".blockfield-small-bundle.tar.gz.part");
@@ -819,6 +958,7 @@ async fn fetch_and_extract_small_bundle(
             .map_err(|e| format!("Failed to read small-files tar: {e}"))?;
 
         let mut results = Vec::with_capacity(needed_map.len());
+        let mut pending: HashSet<String> = needed_map.keys().cloned().collect();
         let mut total_extracted = 0u64;
         let mut created_dirs: HashSet<PathBuf> = HashSet::new();
 
@@ -838,9 +978,14 @@ async fn fetch_and_extract_small_bundle(
             let Some(spec) = needed_map.get(&rel) else {
                 continue;
             };
-            let dest = game_dir_owned.join(&rel);
+            if !pending.contains(&rel) {
+                // Ignore duplicate tar members so a repeated path cannot satisfy another missing file.
+                continue;
+            }
+            let dest = safe_pack_path(&game_dir_owned, &rel)?;
             if spec.preserve && dest.is_file() {
                 if let Some((mtime_ns, size)) = file_stat_basic(&dest) {
+                    pending.remove(&rel);
                     results.push((
                         rel,
                         LocalFileEntry {
@@ -925,6 +1070,7 @@ async fn fetch_and_extract_small_bundle(
             }
             let (mtime_ns, size) = file_stat_basic(&dest)
                 .ok_or_else(|| format!("Extracted file missing after activation: {rel}"))?;
+            pending.remove(&rel);
             results.push((
                 rel,
                 LocalFileEntry {
@@ -936,10 +1082,10 @@ async fn fetch_and_extract_small_bundle(
             ));
         }
 
-        if results.len() != needed_map.len() {
+        if !pending.is_empty() {
             return Err(format!(
                 "small-files bundle missing {} expected entries",
-                needed_map.len().saturating_sub(results.len())
+                pending.len()
             ));
         }
         Ok(results)
@@ -960,7 +1106,7 @@ async fn sync_single_file(
     file_index: usize,
     file_count: usize,
 ) -> Result<(LocalFileEntry, u64, u64, bool), String> {
-    let dest = game_dir.join(&entry.path);
+    let dest = safe_pack_path(game_dir, &entry.path)?;
     let partial = crate::download::partial_path(&dest);
     let sources = candidate_urls_for_file(entry, mirrors, base_dir);
     if sources.is_empty() {
@@ -983,6 +1129,8 @@ async fn sync_single_file(
                 true,
             );
         }
+        // Delta fell back to full download: expand grand_total for the full replacement transfer.
+        downloader.add_grand_total(entry.size);
     }
 
     // Fast path 2: Full download (4 parallel single-range streams for files >= 16 MiB).
@@ -1158,6 +1306,9 @@ fn verify_file_digest(
         },
         "sha1" => {
             Downloader::sha1_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(&entry.hash))
+        }
+        "md5" => {
+            Downloader::md5_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(&entry.hash))
         }
         _ => false,
     }
@@ -1602,5 +1753,33 @@ mod tests {
 
         let _ = reqwest::get(format!("{base_url}/__shutdown")).await;
         server_handle.join().unwrap();
+    }
+
+    #[test]
+    fn corrupt_native_state_fails_closed_without_recursing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("game");
+        let app_data = tmp.path().join("app");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(&app_data).unwrap();
+        fs::write(game_dir.join(PACK_STATE_FILE), b"{ not valid json").unwrap();
+
+        let (has_state, bad) = installed_files::pack_check_status(&game_dir, &app_data);
+        assert!(!has_state);
+        assert!(bad.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_pack_path_rejects_symlinked_parent_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("game");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, game_dir.join("mods")).unwrap();
+
+        assert!(safe_pack_path(&game_dir, "mods/evil.jar").is_err());
+        assert!(safe_pack_path(&game_dir, "config/ok.toml").is_ok());
     }
 }

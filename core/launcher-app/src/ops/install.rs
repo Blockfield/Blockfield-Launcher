@@ -405,7 +405,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         )
         .await?;
         state.downloader.add_grand_total(plan.total_bytes());
-        if plan.needs_downloads() {
+        if plan.needs_work() {
             let runtime_status = runtime_tracker.status_sink(BRANCH_RUNTIME);
             launcher_net::minecraft::execute_download_plan(
                 &state.downloader,
@@ -419,13 +419,37 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
 
     // All three branches run concurrently from t=0 on disjoint subdirectories, sharing
     // Downloader's global concurrency semaphore and unified byte progress bar.
-    let (installed_java_exe, (), ()) =
-        tokio::try_join!(java_branch, modpack_branch, runtime_branch)?;
+    // On any error, signal cancellation to sibling network transfers while awaiting all
+    // branches to quiesce so no blocking writer outlives the operation guard.
+    let (java_res, modpack_res, runtime_res) = tokio::join!(
+        async {
+            let res = java_branch.await;
+            if res.is_err() {
+                state.downloader.cancel();
+            }
+            res
+        },
+        async {
+            let res = modpack_branch.await;
+            if res.is_err() {
+                state.downloader.cancel();
+            }
+            res
+        },
+        async {
+            let res = runtime_branch.await;
+            if res.is_err() {
+                state.downloader.cancel();
+            }
+            res
+        },
+    );
 
-    if let Some(java_exe) = installed_java_exe {
+    // Persist newly installed Java path even if pack or runtime failed, so retries use it.
+    if let Ok(Some(java_exe)) = &java_res {
         let java_path = java_exe.to_string_lossy().to_string();
         let mut cfg = state.config.write().await;
-        match cfg.active_profile {
+        match config.active_profile {
             ClientProfile::Game => cfg.java_path = java_path.clone(),
             ClientProfile::Workshop => cfg.workshop_java_path = java_path.clone(),
         }
@@ -434,6 +458,10 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         log::info!("Java installed, path saved: {java_path}");
         emit_status(&state.events, "java", "Java установлена", false);
     }
+
+    java_res?;
+    modpack_res?;
+    runtime_res?;
 
     let java_resolved = resolved_java_path(&config);
     if java_resolved == "java" && !system_java_available() {
@@ -537,7 +565,11 @@ async fn install_java(
     }
     // Store archive in shared CAS, then stage to archive_path for extraction.
     if launcher_net::cas::put_from_partial(&cas_root, &partial, &actual).is_ok() {
-        let _ = launcher_net::cas::materialize_immutable(&cas_root, &actual, &archive_path);
+        match launcher_net::cas::materialize_immutable(&cas_root, &actual, &archive_path) {
+            Ok(true) => {}
+            Ok(false) => return Err("Java archive is missing from CAS after insertion".to_string()),
+            Err(e) => return Err(format!("Failed to stage Java archive: {e}")),
+        }
     } else {
         launcher_net::download::activate_partial_with_sha256(
             &partial,
@@ -670,7 +702,11 @@ pub async fn verify_files(
         .map_err(|e| format!("Verification task failed: {e}"))?
     };
 
-    let (repaired_pack, corrupt_runtime) = tokio::try_join!(pack_verify_task, runtime_verify_task)?;
+    // Wait for both tasks to quiesce before releasing the operation guard so the blocking
+    // runtime healer cannot keep deleting files after an early pack sync error.
+    let (pack_res, runtime_res) = tokio::join!(pack_verify_task, runtime_verify_task);
+    let repaired_pack = pack_res?;
+    let corrupt_runtime = runtime_res?;
 
     let needs_runtime_download = if !corrupt_runtime.is_empty() {
         true

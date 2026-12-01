@@ -391,13 +391,66 @@ struct IndexEntry {
     preserve: bool,
 }
 
+/// Strip a TOML `#` comment while preserving `#` inside single- or double-quoted strings.
+fn strip_toml_comment(raw: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return raw[..idx].trim(),
+                _ => {}
+            }
+        }
+    }
+    raw.trim()
+}
+
+fn verify_bytes_digest(bytes: &[u8], fmt: &str, expected: &str) -> bool {
+    let actual = match fmt.to_ascii_lowercase().as_str() {
+        "sha256" => {
+            use sha2::Digest;
+            crate::download::hex_digest(&sha2::Sha256::digest(bytes))
+        }
+        "sha512" => {
+            use sha2::Digest;
+            crate::download::hex_digest(&sha2::Sha512::digest(bytes))
+        }
+        "sha1" => {
+            use sha1::Digest;
+            crate::download::hex_digest(&sha1::Sha1::digest(bytes))
+        }
+        "md5" => {
+            use md5::Digest;
+            crate::download::hex_digest(&md5::Md5::digest(bytes))
+        }
+        _ => return false,
+    };
+    actual.eq_ignore_ascii_case(expected)
+}
+
 fn parse_index_toml(text: &str) -> Result<(String, Vec<IndexEntry>), String> {
     let mut default_fmt = "sha256".to_string();
     let mut entries: Vec<IndexEntry> = Vec::new();
     let mut current: Option<IndexEntry> = None;
 
     for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
+        let line = strip_toml_comment(raw);
         if line.is_empty() {
             continue;
         }
@@ -455,7 +508,7 @@ fn parse_pw_toml(text: &str) -> Result<PwMetafile, String> {
         ..Default::default()
     };
     for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
+        let line = strip_toml_comment(raw);
         if line.is_empty() {
             continue;
         }
@@ -584,12 +637,14 @@ async fn load_legacy_packwiz_manifest(
         }
     }
 
-    // Fetch all `.pw.toml` metafiles concurrently (16 in flight).
+    // Fetch all `.pw.toml` metafiles concurrently (16 in flight), verifying each against index.toml.
     let base_owned = base_dir.to_string();
+    let default_fmt_owned = default_fmt.clone();
     let resolved_metas: Vec<Result<Option<PackManifestFile>, String>> =
         futures_util::stream::iter(metafiles)
             .map(|entry| {
                 let base_owned = base_owned.clone();
+                let default_fmt_owned = default_fmt_owned.clone();
                 async move {
                     let url = join_pack_url(&base_owned, &entry.file)?;
                     let resp = client
@@ -598,10 +653,19 @@ async fn load_legacy_packwiz_manifest(
                         .await
                         .and_then(|r| r.error_for_status())
                         .map_err(|e| format!("Failed to fetch {url}: {e}"))?;
-                    let body = resp
-                        .text()
+                    let raw_bytes = resp
+                        .bytes()
                         .await
                         .map_err(|e| format!("Failed to read {url}: {e}"))?;
+                    let meta_fmt = entry.hash_format.as_deref().unwrap_or(&default_fmt_owned);
+                    if !verify_bytes_digest(&raw_bytes, meta_fmt, &entry.hash) {
+                        return Err(format!(
+                            "Metafile digest mismatch for {} (expected {meta_fmt}:{})",
+                            entry.file, entry.hash
+                        ));
+                    }
+                    let body = String::from_utf8(raw_bytes.to_vec())
+                        .map_err(|e| format!("Invalid UTF-8 in {}: {e}", entry.file))?;
                     let pw = parse_pw_toml(&body).map_err(|e| format!("{}: {e}", entry.file))?;
                     if pw.side == "server" {
                         return Ok(None);
@@ -613,11 +677,8 @@ async fn load_legacy_packwiz_manifest(
                     if !valid_relative(&target_path) {
                         return Err(format!("Unsafe metafile target path: {target_path}"));
                     }
-                    let fallback_path = pw
-                        .url
-                        .split_once("/files/")
-                        .map(|(_, rest)| format!("files/{rest}"))
-                        .unwrap_or_else(|| pw.url.clone());
+                    // Preserve original download URL origin so non-pack-host URLs still resolve.
+                    let fallback_path = pw.url.clone();
                     let fmt = pw.hash_format.to_ascii_lowercase();
                     let sha256 = if fmt == "sha256" {
                         pw.hash.clone()
@@ -775,5 +836,21 @@ hash = "deadbeef"
         assert_eq!(pw.side, "client");
         assert_eq!(pw.hash_format, "sha512");
         assert_eq!(pw.hash, "deadbeef");
+    }
+
+    #[test]
+    fn toml_comment_stripper_preserves_hash_inside_quoted_values() {
+        let idx = r#"
+hash-format = "sha256" # default hash
+
+[[files]]
+file = "config/profile#2.toml" # trailing comment
+hash = "abc123"
+"#;
+        let (fmt, entries) = parse_index_toml(idx).unwrap();
+        assert_eq!(fmt, "sha256");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file, "config/profile#2.toml");
+        assert_eq!(entries[0].hash, "abc123");
     }
 }

@@ -58,18 +58,32 @@ async fn start_throttled_server(
             };
             let st = state_loop.clone();
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 4096];
-                let Ok(n) = sock.read(&mut buf).await else {
-                    return;
-                };
-                if n == 0 {
+                const MAX_HEADER_BYTES: usize = 16 * 1024;
+                let mut raw_req = Vec::with_capacity(512);
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let Ok(n) = sock.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw_req.extend_from_slice(&chunk[..n]);
+                    if raw_req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                    if raw_req.len() >= MAX_HEADER_BYTES {
+                        return;
+                    }
+                }
+                if raw_req.is_empty() {
                     return;
                 }
                 // Simulate 1 RTT per HTTP request.
                 if !st.rtt.is_zero() {
                     tokio::time::sleep(st.rtt).await;
                 }
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = String::from_utf8_lossy(&raw_req);
                 let path = req
                     .lines()
                     .next()

@@ -13,7 +13,31 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn cas_stage_path(dest: &Path) -> PathBuf {
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = dest.as_os_str().to_os_string();
+    name.push(format!(".cas-stage-{}-{seq}", std::process::id()));
+    PathBuf::from(name)
+}
+
+fn verify_object_file(path: &Path, expected: &str, is_sha1: bool) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    if is_sha1 {
+        Downloader::sha1_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(expected))
+    } else {
+        Downloader::sha256_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(expected))
+    }
+}
 
 /// Keep up to 2 GiB of unreferenced objects in CAS for fast rollbacks and reinstalls.
 pub const DEFAULT_MAX_ORPHAN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -76,10 +100,22 @@ pub fn has_sha1_object(cas_root: &Path, sha1: &str, expected_size: u64) -> bool 
     })
 }
 
+pub fn verify_or_evict_sha1(cas_root: &Path, sha1: &str) -> bool {
+    let Some(path) = sha1_object_path(cas_root, sha1) else {
+        return false;
+    };
+    if verify_object_file(&path, sha1, true) {
+        true
+    } else {
+        let _ = fs::remove_file(&path);
+        false
+    }
+}
+
 pub fn put_sha1_from_partial(cas_root: &Path, partial: &Path, sha1: &str) -> io::Result<PathBuf> {
     let dest = sha1_object_path(cas_root, sha1)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid sha1"))?;
-    store_partial_at(partial, &dest)
+    store_partial_at(partial, &dest, sha1, true)
 }
 
 pub fn materialize_sha1_immutable(
@@ -91,7 +127,10 @@ pub fn materialize_sha1_immutable(
     let Some(obj) = sha1_object_path(cas_root, sha1) else {
         return Ok(false);
     };
-    if !obj.is_file() {
+    let Ok(meta) = fs::symlink_metadata(&obj) else {
+        return Ok(false);
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
         return Ok(false);
     }
     if let Some(parent) = dest.parent() {
@@ -99,7 +138,7 @@ pub fn materialize_sha1_immutable(
             fs::create_dir_all(parent)?;
         }
     }
-    let stage = crate::download::partial_path(dest);
+    let stage = cas_stage_path(dest);
     let _ = fs::remove_file(&stage);
     let linked = fs::hard_link(&obj, &stage).is_ok();
     if !linked {
@@ -118,24 +157,34 @@ pub fn evict_sha1(cas_root: &Path, sha1: &str) {
     }
 }
 
-fn store_partial_at(partial: &Path, dest: &Path) -> io::Result<PathBuf> {
+fn store_partial_at(
+    partial: &Path,
+    dest: &Path,
+    expected_hash: &str,
+    is_sha1: bool,
+) -> io::Result<PathBuf> {
     if let Some(parent) = dest.parent() {
         if !parent.is_dir() {
             fs::create_dir_all(parent)?;
         }
     }
-    if dest.is_file() {
-        let _ = fs::remove_file(partial);
-        return Ok(dest.to_path_buf());
+    if dest.exists() || fs::symlink_metadata(dest).is_ok() {
+        if verify_object_file(dest, expected_hash, is_sha1) {
+            let _ = fs::remove_file(partial);
+            return Ok(dest.to_path_buf());
+        }
+        let _ = fs::remove_file(dest);
     }
     match fs::rename(partial, dest) {
         Ok(()) => Ok(dest.to_path_buf()),
         Err(rename_err) => {
-            if dest.is_file() {
+            if verify_object_file(dest, expected_hash, is_sha1) {
                 let _ = fs::remove_file(partial);
                 return Ok(dest.to_path_buf());
             }
-            let tmp = dest.with_extension(format!("tmp-{}", std::process::id()));
+            let _ = fs::remove_file(dest);
+            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dest.with_extension(format!("tmp-{}-{seq}", std::process::id()));
             if let Err(copy_err) = fs::copy(partial, &tmp) {
                 let _ = fs::remove_file(&tmp);
                 return Err(io::Error::new(
@@ -145,7 +194,7 @@ fn store_partial_at(partial: &Path, dest: &Path) -> io::Result<PathBuf> {
             }
             if let Err(err) = fs::rename(&tmp, dest) {
                 let _ = fs::remove_file(&tmp);
-                if dest.is_file() {
+                if verify_object_file(dest, expected_hash, is_sha1) {
                     let _ = fs::remove_file(partial);
                     return Ok(dest.to_path_buf());
                 }
@@ -174,7 +223,7 @@ pub fn verify_or_evict(cas_root: &Path, sha256: &str) -> bool {
     let Some(path) = object_path(cas_root, sha256) else {
         return false;
     };
-    if Downloader::sha256_file(&path).is_ok_and(|actual| actual.eq_ignore_ascii_case(sha256)) {
+    if verify_object_file(&path, sha256, false) {
         true
     } else {
         let _ = fs::remove_file(&path);
@@ -190,11 +239,11 @@ pub fn evict(cas_root: &Path, sha256: &str) {
 }
 
 /// Atomically store an already-verified temporary/partial file into CAS.
-/// On success `partial` is moved (or removed if an identical object already exists).
+/// On success `partial` is moved (or removed if an identical valid object already exists).
 pub fn put_from_partial(cas_root: &Path, partial: &Path, sha256: &str) -> io::Result<PathBuf> {
     let dest = object_path(cas_root, sha256)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid sha256"))?;
-    store_partial_at(partial, &dest)
+    store_partial_at(partial, &dest, sha256, false)
 }
 
 /// Store an existing verified file into CAS by hardlinking (or copying if cross-device),
@@ -202,8 +251,11 @@ pub fn put_from_partial(cas_root: &Path, partial: &Path, sha256: &str) -> io::Re
 pub fn ingest_existing(cas_root: &Path, source: &Path, sha256: &str) -> io::Result<PathBuf> {
     let dest = object_path(cas_root, sha256)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid sha256"))?;
-    if dest.is_file() {
-        return Ok(dest);
+    if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
+        if verify_object_file(&dest, sha256, false) {
+            return Ok(dest);
+        }
+        let _ = fs::remove_file(&dest);
     }
     if let Some(parent) = dest.parent() {
         if !parent.is_dir() {
@@ -213,17 +265,19 @@ pub fn ingest_existing(cas_root: &Path, source: &Path, sha256: &str) -> io::Resu
     if fs::hard_link(source, &dest).is_ok() {
         return Ok(dest);
     }
-    if dest.is_file() {
+    if verify_object_file(&dest, sha256, false) {
         return Ok(dest);
     }
-    let tmp = dest.with_extension(format!("ingest-{}", std::process::id()));
+    let _ = fs::remove_file(&dest);
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dest.with_extension(format!("ingest-{}-{seq}", std::process::id()));
     if let Err(err) = fs::copy(source, &tmp) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
     if let Err(err) = fs::rename(&tmp, &dest) {
         let _ = fs::remove_file(&tmp);
-        if dest.is_file() {
+        if verify_object_file(&dest, sha256, false) {
             return Ok(dest);
         }
         return Err(err);
@@ -252,7 +306,10 @@ fn materialize_inner(
     let Some(obj) = object_path(cas_root, sha256) else {
         return Ok(false);
     };
-    if !obj.is_file() {
+    let Ok(meta) = fs::symlink_metadata(&obj) else {
+        return Ok(false);
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
         return Ok(false);
     }
     if let Some(parent) = dest.parent() {
@@ -260,7 +317,7 @@ fn materialize_inner(
             fs::create_dir_all(parent)?;
         }
     }
-    let stage = crate::download::partial_path(dest);
+    let stage = cas_stage_path(dest);
     let _ = fs::remove_file(&stage);
     let linked = allow_hardlink && fs::hard_link(&obj, &stage).is_ok();
     if !linked {
@@ -305,6 +362,11 @@ pub fn gc_unreferenced(
     let mut orphans: Vec<(u128, u64, PathBuf)> = Vec::new();
     for bucket in buckets.flatten() {
         let bucket_path = bucket.path();
+        if !fs::symlink_metadata(&bucket_path)
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(&bucket_path) else {
             continue;
         };
@@ -362,11 +424,63 @@ pub fn gc_unreferenced(
     stats
 }
 
-/// Remove the entire CAS cache directory (used during launcher uninstall).
+/// Remove only launcher-owned CAS objects (`sha256/<2-hex>/<64-hex>` and `sha1/<2-hex>/<40-hex>`)
+/// and prune empty CAS directories, leaving any unrelated files or symlinked directories untouched.
 pub fn remove_all(cas_root: &Path) -> io::Result<()> {
-    if cas_root.exists() {
-        fs::remove_dir_all(cas_root)?;
+    let Ok(root_meta) = fs::symlink_metadata(cas_root) else {
+        return Ok(());
+    };
+    if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
+        return Ok(());
     }
+    for (subdir, is_sha1) in [("sha256", false), ("sha1", true)] {
+        let store_dir = cas_root.join(subdir);
+        if !fs::symlink_metadata(&store_dir)
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        {
+            continue;
+        }
+        if let Ok(buckets) = fs::read_dir(&store_dir) {
+            for bucket in buckets.flatten() {
+                let bucket_path = bucket.path();
+                let Some(bname) = bucket.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if bname.len() != 2 || !bname.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    continue;
+                }
+                if !fs::symlink_metadata(&bucket_path)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    continue;
+                }
+                if let Ok(entries) = fs::read_dir(&bucket_path) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                            continue;
+                        };
+                        let valid_name = if is_sha1 {
+                            valid_sha1_hex(&name)
+                        } else {
+                            valid_sha256_hex(&name)
+                        };
+                        if !valid_name {
+                            continue;
+                        }
+                        if fs::symlink_metadata(&path)
+                            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                        {
+                            let _ = fs::remove_file(&path);
+                        }
+                    }
+                }
+                let _ = fs::remove_dir(&bucket_path);
+            }
+        }
+        let _ = fs::remove_dir(&store_dir);
+    }
+    let _ = fs::remove_dir(cas_root);
     Ok(())
 }
 
@@ -452,5 +566,31 @@ mod tests {
             assert_eq!(cas_root_for(&game), root.join("BlockField-Cache"));
             assert_eq!(cas_root_for(&ws), root.join("BlockField-Cache"));
         }
+    }
+
+    #[test]
+    fn put_from_partial_replaces_corrupt_existing_and_remove_all_keeps_unrelated_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cas = tmp.path().join("cas");
+        let part = tmp.path().join("good.part");
+        fs::write(&part, b"good-verified-bytes").unwrap();
+        let sha = Downloader::sha256_file(&part).unwrap();
+
+        // Plant a corrupt CAS object at the target key.
+        let obj = object_path(&cas, &sha).unwrap();
+        fs::create_dir_all(obj.parent().unwrap()).unwrap();
+        fs::write(&obj, b"corrupt-wrong-bytes").unwrap();
+
+        // Storing the verified partial MUST replace the corrupt object instead of discarding partial.
+        put_from_partial(&cas, &part, &sha).unwrap();
+        assert_eq!(fs::read(&obj).unwrap(), b"good-verified-bytes");
+        assert!(verify_or_evict(&cas, &sha));
+
+        // Unrelated user files inside an overridden CAS directory must survive remove_all().
+        let unrelated = cas.join("keep-me.txt");
+        fs::write(&unrelated, b"user-data").unwrap();
+        remove_all(&cas).unwrap();
+        assert!(!obj.exists());
+        assert_eq!(fs::read(&unrelated).unwrap(), b"user-data");
     }
 }

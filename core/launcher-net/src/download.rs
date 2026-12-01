@@ -1,8 +1,9 @@
 use futures_util::StreamExt;
 use reqwest::Client;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Progress events; the shell emits each payload as `download://progress`.
@@ -92,6 +93,9 @@ pub struct Downloader {
     grand_total: AtomicU64,
     /// Cumulative bytes downloaded across all phases (never resets mid-operation).
     cumulative_downloaded: AtomicU64,
+    /// High-water credited bytes per partial path in the current operation so mirror
+    /// failover or range restarts never double-count already-retained bytes.
+    credited_partials: Mutex<HashMap<PathBuf, u64>>,
     /// Progress events are throttled: thousands of small asset chunks per second would
     /// flood the webview IPC and dominate download time.
     last_emit_ms: AtomicU64,
@@ -144,6 +148,7 @@ impl Downloader {
             net_semaphore: Arc::new(tokio::sync::Semaphore::new(GLOBAL_MAX_CONCURRENCY)),
             grand_total: AtomicU64::new(0),
             cumulative_downloaded: AtomicU64::new(0),
+            credited_partials: Mutex::new(HashMap::new()),
             last_emit_ms: AtomicU64::new(0),
             epoch: Instant::now(),
         }
@@ -170,6 +175,10 @@ impl Downloader {
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.cumulative_downloaded.store(0, Ordering::SeqCst);
         self.grand_total.store(0, Ordering::SeqCst);
+        self.credited_partials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// Expected bytes still to come; the grand total becomes what is already downloaded plus this.
@@ -413,6 +422,13 @@ impl Downloader {
                 }
                 match chunk {
                     Ok(bytes) => {
+                        if buf.len().saturating_add(bytes.len()) > expected_len {
+                            last_error = format!(
+                                "Range response exceeded expected {expected_len} bytes for {file_path}"
+                            );
+                            failed = true;
+                            break;
+                        }
                         let n = bytes.len() as u64;
                         buf.extend_from_slice(&bytes);
                         self.record_progress_bytes(
@@ -572,9 +588,16 @@ impl Downloader {
                         use sha2::Digest;
                         h.update(&buf[..n]);
                     }
-                    writer.write_all(&buf[..n])?;
+                    if let Err(err) = writer.write_all(&buf[..n]) {
+                        drop(writer);
+                        let _ = std::fs::remove_file(&dest_owned);
+                        return Err(err.into());
+                    }
                     total += n as u64;
                 }
+                drop(reader);
+                // Remove each segment immediately after stitching to keep peak disk near 1x file size.
+                let _ = std::fs::remove_file(seg);
             }
             writer.flush()?;
             drop(writer);
@@ -583,9 +606,6 @@ impl Downloader {
                 return Err(DownloadError::Other(format!(
                     "Stitched size mismatch: expected {file_size}, got {total}"
                 )));
-            }
-            for seg in &seg_paths {
-                let _ = std::fs::remove_file(seg);
             }
             Ok(DownloadDigests {
                 sha1: None,
@@ -879,11 +899,23 @@ impl Downloader {
             std::fs::remove_file(dest)?;
             file_bytes = 0;
         }
-        if file_bytes > 0 {
-            *_total_downloaded += file_bytes;
-            self.cumulative_downloaded
-                .fetch_add(file_bytes, Ordering::Relaxed);
-        }
+        let mut credited = {
+            let mut map = self
+                .credited_partials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = *map.get(dest).unwrap_or(&0);
+            if file_bytes > prev {
+                let delta = file_bytes - prev;
+                *_total_downloaded += delta;
+                self.cumulative_downloaded
+                    .fetch_add(delta, Ordering::Relaxed);
+                map.insert(dest.to_path_buf(), file_bytes);
+                file_bytes
+            } else {
+                prev
+            }
+        };
         let start = Instant::now();
         let mut last_error = "download failed".to_string();
 
@@ -947,9 +979,6 @@ impl Downloader {
                     )));
                 }
             } else if resume_from > 0 {
-                *_total_downloaded = _total_downloaded.saturating_sub(resume_from);
-                self.cumulative_downloaded
-                    .fetch_sub(resume_from, Ordering::Relaxed);
                 file_bytes = 0;
             }
 
@@ -977,6 +1006,10 @@ impl Downloader {
                     if !keep_partial_on_cancel {
                         let _ = std::fs::remove_file(dest);
                     }
+                    self.credited_partials
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(dest.to_path_buf(), credited);
                     return Err(DownloadError::Other("Download cancelled".to_string()));
                 }
                 let chunk = match chunk {
@@ -1001,9 +1034,13 @@ impl Downloader {
                 }
                 std::io::Write::write_all(&mut writer, &chunk)?;
                 file_bytes += chunk.len() as u64;
-                *_total_downloaded += chunk.len() as u64;
-                self.cumulative_downloaded
-                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                if file_bytes > credited {
+                    let delta = file_bytes - credited;
+                    credited = file_bytes;
+                    *_total_downloaded += delta;
+                    self.cumulative_downloaded
+                        .fetch_add(delta, Ordering::Relaxed);
+                }
 
                 let elapsed = start.elapsed().as_secs_f64();
                 let speed = if elapsed > 0.0 {
@@ -1024,6 +1061,10 @@ impl Downloader {
             drop(writer);
 
             if !stream_failed && (file_size == 0 || file_bytes == file_size) {
+                self.credited_partials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(dest.to_path_buf(), credited);
                 let sha1 = if want_sha1 {
                     match sha1_hasher {
                         Some(hasher) => {
@@ -1077,6 +1118,10 @@ impl Downloader {
             }
         }
 
+        self.credited_partials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dest.to_path_buf(), credited);
         if !keep_partial_on_cancel {
             let _ = std::fs::remove_file(dest);
         }
@@ -1156,6 +1201,23 @@ impl Downloader {
         use std::io::Read;
         let mut file = std::fs::File::open(path)?;
         let mut hasher = sha1::Sha1::new();
+        let mut buf = [0u8; STREAM_BUF_LEN];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex_digest(&hasher.finalize()))
+    }
+
+    /// Compute the MD5 hex digest of a file (legacy packwiz fallback entries).
+    pub fn md5_file(path: &Path) -> Result<String, DownloadError> {
+        use md5::Digest;
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let mut hasher = md5::Md5::new();
         let mut buf = [0u8; STREAM_BUF_LEN];
         loop {
             let n = file.read(&mut buf)?;
