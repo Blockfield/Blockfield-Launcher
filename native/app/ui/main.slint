@@ -108,7 +108,7 @@ export component MainScreen inherits Rectangle {
     content := Rectangle {
         x: (parent.width - self.width) / 2; y: 20px; width: Math.min(1600px, parent.width) - 40px; height: parent.height - 40px;
         operation := SmallLabel { x: 0px; y: 0px;height: 15px; text: "ИГРА"; letter-spacing: 2.8px; }
-        Rectangle { x: operation.preferred-width + 12px; y: 7.5px; width: parent.width - self.x; height: 1px; background: Tokens.secondary; }
+        Rectangle { x: operation.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: parent.width - self.x; height: 1phx; background: Tokens.secondary; }
         summary := Rectangle { x: 0px;
             y: Tokens.line-height(15px, 1phx) + 12px; height: Math.max(Tokens.line-height(42.5px, 1phx) + 6px + 2 * Tokens.line-height(21.125px, 1phx), server.height);
             HorizontalLayout { x: 0px; y: 0px;
@@ -171,9 +171,9 @@ export component MainScreen inherits Rectangle {
                     Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; clip: true;
                     if !root.disabled: Rectangle { x: 1phx; y: 1phx; width: parent.width - 2phx; height: parent.height - 2phx; border-width: 1phx; border-color: Tokens.primary.with-alpha(0.1); }
                     for corner in 4: Rectangle {
-                        x: Math.mod(corner, 2) == 0 ? 1px : parent.width - 13px; y: corner < 2 ? 1px : parent.height - 13px; width: 12px; height: 12px;
-                        Rectangle { y: 0px;x: Math.mod(corner, 2) == 0 ? 0px : 11px; width: 1px; background: root.disabled ? #3a2c1d : Tokens.primary; }
-                        Rectangle { x: 0px;y: corner < 2 ? 0px : 11px; height: 1px; background: root.disabled ? #3a2c1d : Tokens.primary; }
+                        x: Math.mod(corner, 2) == 0 ? 1phx : parent.width - 12px - 1phx; y: corner < 2 ? 1phx : parent.height - 12px - 1phx; width: 12px; height: 12px;
+                        Rectangle { y: 0px; x: Math.mod(corner, 2) == 0 ? 0px : 12px - 1phx; width: 1phx; background: root.disabled ? #3a2c1d : Tokens.primary; }
+                        Rectangle { x: 0px; y: corner < 2 ? 0px : 12px - 1phx; height: 1phx; background: root.disabled ? #3a2c1d : Tokens.primary; }
                     }
                     disabled-hover := TouchArea { x: 0px; y: 0px; enabled: root.disabled; mouse-cursor: root.data.phase == "running" ? default : not-allowed; }
                     Rectangle { x: 0px; y: 0px; background: (deploy.hovered || disabled-hover.has-hover) ? Tokens.primary.with-alpha(0.1) : transparent; animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; } }
@@ -203,9 +203,9 @@ export component MainScreen inherits Rectangle {
                 HorizontalLayout { y: 0px;
                     x: parent.width - self.preferred-width; width: self.preferred-width; height: 64px; spacing: 16px; alignment: end;
                     Metric { label: "ИГРОКИ"; value: root.data.players; sub: root.data.players-max; icon: @image-url("../assets/icons/users.svg"); }
-                    Rectangle { width: 1px; height: 64px; Rectangle { x: 0px; y: 12px; width: 1px; height: 40px; background: Tokens.secondary; } }
+                    Rectangle { width: 1phx; height: 64px; Rectangle { x: 0px; y: 12px; width: 1phx; height: 40px; background: Tokens.secondary; } }
                     Metric { label: "ПИНГ"; value: root.data.ping; sub: "MS"; icon: @image-url("../assets/icons/activity.svg"); }
-                    Rectangle { width: 1px; height: 64px; Rectangle { x: 0px; y: 12px; width: 1px; height: 40px; background: Tokens.secondary; } }
+                    Rectangle { width: 1phx; height: 64px; Rectangle { x: 0px; y: 12px; width: 1phx; height: 40px; background: Tokens.secondary; } }
                     Metric { tooltip: root.region-tooltip; label: "РЕГИОН"; value: root.data.region; icon: @image-url("../assets/icons/wifi.svg"); }
                 }
             }
@@ -219,7 +219,7 @@ export component MainScreen inherits Rectangle {
             y: play.y + play.height + 16px + (root.banner ? 26px : 0px); height: parent.height - self.y;
             border-width: 1phx; border-color: Tokens.border; background: Tokens.secondary;
             left := Rectangle {
-                x: 1phx; y: 1phx; width: (parent.width - 2phx - 1px) * 1.6 / 2.6; height: parent.height - 2phx; background: Tokens.chrome;
+                x: 1phx; y: 1phx; width: Math.round(((parent.width - 3phx) * 1.6 / 2.6) / 1phx) * 1phx; height: parent.height - 2phx; background: Tokens.chrome;
                 tabs := Rectangle {
                     x: 16px; y: 16px; width: parent.width - 32px; height: 32px + 1phx;
                     Rectangle { x: 0px;y: 32px; height: 1phx; background: Tokens.border; }
@@ -271,13 +271,13 @@ export component MainScreen inherits Rectangle {
                 }
             }
             Rectangle {
-                x: left.x + left.width + 1px; y: 1phx; width: parent.width - self.x - 1phx; height: parent.height - 2phx; background: Tokens.chrome;
+                x: left.x + left.width + 1phx; y: 1phx; width: parent.width - self.x - 1phx; height: parent.height - 2phx; background: Tokens.chrome;
                 Rectangle {
                     x: 20px; y: 20px; width: parent.width - 40px; height: parent.height - 40px;
                     Rectangle { x: 0px;y: 4.5px; width: 6px; height: 6px; background: Tokens.primary; }
                     header := Text { y: 0px;x: 18px; height: Tokens.line-height(15px, 1phx); text: "СТАТУС МОДПАКА"; font-size: 10px; letter-spacing: 1.8px; color: Tokens.foreground; }
                     package-code := SmallLabel { y: 0px;x: parent.width - self.preferred-width; height: 15px; text: "PKG-LIVE"; font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; }
-                    Rectangle { x: header.x + header.preferred-width + 12px; y: 7.5px; width: package-code.x - 12px - self.x; height: 1px; background: Tokens.secondary; }
+                    Rectangle { x: header.x + header.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: package-code.x - 12px - self.x; height: 1phx; background: Tokens.secondary; }
                     VerticalLayout { x: 0px;
                         y: Tokens.line-height(15px, 1phx) + 12px; height: self.preferred-height; spacing: 8px;
                         PackageRow { label: "УСТАНОВЛЕН"; value: root.data.installed; }

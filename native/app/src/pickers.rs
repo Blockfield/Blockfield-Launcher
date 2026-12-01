@@ -89,9 +89,25 @@ pub fn pick_png() -> Option<String> {
 /// Settings dir/java browse: folder gains the `Blockfield` suffix, java is
 /// stored verbatim; either marks the form edited like a manual edit.
 pub fn apply_settings_browse(app: &AppWindow, field: &str, picked: Option<String>) {
+    let expected_workshop = app.global::<SettingsForm>().get_data().workshop;
+    apply_settings_browse_for_profile(app, expected_workshop, field, picked);
+}
+
+/// Apply a settings browse result only when the profile active at dialog open
+/// is still selected when the picker returns (guards against background profile
+/// switches while the async dialog is open).
+pub fn apply_settings_browse_for_profile(
+    app: &AppWindow,
+    expected_workshop: bool,
+    field: &str,
+    picked: Option<String>,
+) {
     let Some(path) = picked else { return };
     let form = app.global::<SettingsForm>();
     let mut data = form.get_data();
+    if data.workshop != expected_workshop {
+        return;
+    }
     if field == "dir" {
         data.game_dir = selected_game_directory(&path).into();
     } else if field == "java" {
@@ -176,10 +192,22 @@ mod tests {
         let before = app.global::<SettingsForm>().get_data();
         apply_settings_browse(&app, "dir", None);
         apply_settings_browse(&app, "other", Some("x".into()));
+        // A stale result from a different profile is dropped without dirtying.
+        let mut switched = app.global::<SettingsForm>().get_data();
+        switched.workshop = !switched.workshop;
+        app.global::<SettingsForm>().set_data(switched.clone());
+        app.global::<SettingsForm>().set_dirty(false);
+        apply_settings_browse_for_profile(
+            &app,
+            !switched.workshop,
+            "dir",
+            Some("/stale/other".into()),
+        );
         assert_eq!(
             app.global::<SettingsForm>().get_data().game_dir,
             before.game_dir
         );
+        assert!(!app.global::<SettingsForm>().get_dirty());
         apply_firstrun_browse_dir(&app, Some("D:\\Games".into()));
         assert_eq!(app.get_firstrun_game_dir(), "D:\\Games\\Blockfield");
         apply_firstrun_browse_java(&app, Some("C:\\java.exe".into()));

@@ -334,7 +334,7 @@ export component StatsScreen inherits Rectangle {
                 y: 1phx;
                 width: parent.width - 2phx;
                 height: parent.height - 2phx;
-                spacing: 1px;
+                spacing: 1phx;
 
                 board := Rectangle {
                     horizontal-stretch: 1;
@@ -507,7 +507,7 @@ export component StatsScreen inherits Rectangle {
                         spacing: 12px;
                         Rectangle { width: 6px; height: 12px; Rectangle { x: 0px; y: 3px; width: 6px; height: 6px; background: Tokens.primary; } }
                         Text { horizontal-stretch: 0; text: "Вы"; font-size: 10px; letter-spacing: 1.8px; color: Tokens.foreground; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; height: 12px; Rectangle { x: 0px; y: 5.5px; width: parent.width; height: 1px; background: Tokens.secondary; } }
+                        Rectangle { horizontal-stretch: 1; height: 12px; Rectangle { x: 0px; y: Math.floor(5.5px / 1phx) * 1phx; width: parent.width; height: 1phx; background: Tokens.secondary; } }
                         Text { horizontal-stretch: 0; text: root.self-rank-code; font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
                     }
                     self-scroll := Flickable {
@@ -570,21 +570,21 @@ export component StatsScreen inherits Rectangle {
                                         x: 1phx;
                                         y: 1phx;
                                         width: parent.width - 2phx;
-                                        spacing: 1px;
+                                        spacing: 1phx;
                                         Rectangle {
                                             height: Math.max(c-rank.cell-h, c-mmr.cell-h);
-                                            c-rank := StatsCell { x: 0px; y: 0px; width: (parent.width - 1px) / 2; height: parent.height; label: "Место"; value: root.self-rank; }
-                                            c-mmr := StatsCell { x: (parent.width + 1px) / 2; y: 0px; width: parent.width - self.x; height: parent.height; label: "MMR"; value: root.self-mmr; }
+                                            c-rank := StatsCell { x: 0px; y: 0px; width: Math.floor(((parent.width - 1phx) / 2) / 1phx) * 1phx; height: parent.height; label: "Место"; value: root.self-rank; }
+                                            c-mmr := StatsCell { x: c-rank.width + 1phx; y: 0px; width: parent.width - self.x; height: parent.height; label: "MMR"; value: root.self-mmr; }
                                         }
                                         Rectangle {
                                             height: Math.max(c-battles.cell-h, c-kd.cell-h);
-                                            c-battles := StatsCell { x: 0px; y: 0px; width: (parent.width - 1px) / 2; height: parent.height; label: "Бои / победы"; value: root.self-battles; }
-                                            c-kd := StatsCell { x: (parent.width + 1px) / 2; y: 0px; width: parent.width - self.x; height: parent.height; label: "K/D"; value: root.self-kd; }
+                                            c-battles := StatsCell { x: 0px; y: 0px; width: Math.floor(((parent.width - 1phx) / 2) / 1phx) * 1phx; height: parent.height; label: "Бои / победы"; value: root.self-battles; }
+                                            c-kd := StatsCell { x: c-battles.width + 1phx; y: 0px; width: parent.width - self.x; height: parent.height; label: "K/D"; value: root.self-kd; }
                                         }
                                         Rectangle {
                                             height: Math.max(c-captures.cell-h, c-campaigns.cell-h);
-                                            c-captures := StatsCell { x: 0px; y: 0px; width: (parent.width - 1px) / 2; height: parent.height; label: "Захваты"; value: root.self-captures; }
-                                            c-campaigns := StatsCell { x: (parent.width + 1px) / 2; y: 0px; width: parent.width - self.x; height: parent.height; label: "Кампании / победы"; value: root.self-campaigns; }
+                                            c-captures := StatsCell { x: 0px; y: 0px; width: Math.floor(((parent.width - 1phx) / 2) / 1phx) * 1phx; height: parent.height; label: "Захваты"; value: root.self-captures; }
+                                            c-campaigns := StatsCell { x: c-captures.width + 1phx; y: 0px; width: parent.width - self.x; height: parent.height; label: "Кампании / победы"; value: root.self-campaigns; }
                                         }
                                     }
                                 }

@@ -93,13 +93,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    // Partial rendering is opt-in upstream but pixel-identical here (u10: AE=0 on
-    // captures; real-GPU run with the flag); default it on so GPU-less GL/llvmpipe
-    // setups do not repaint the whole window every animation frame.
-    if std::env::var_os("SLINT_SKIA_PARTIAL_RENDERING").is_none() {
-        // SAFETY: single-threaded before any thread spawn.
-        unsafe { std::env::set_var("SLINT_SKIA_PARTIAL_RENDERING", "1") };
-    }
     // An explicit SLINT_BACKEND wins (Layer-2 e2e pins winit-software for
     // bit-stable goldens). Otherwise probe once: on software-only GL
     // (llvmpipe, WARP) Skia GL rasters on the CPU behind a per-frame texture
@@ -128,6 +121,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .and_then(|b| rss_after.map(|a| a as i64 - b as i64))
                 .map_or("-".into(), |d| d.to_string()),
         );
+        // Partial rendering keeps GPU-less software setups from repainting the
+        // whole window every animation frame, while hardware GPUs do full-frame
+        // redraws to avoid partial-damage seam/thin-line artifacts on Wayland.
+        if software && std::env::var_os("SLINT_SKIA_PARTIAL_RENDERING").is_none() {
+            // SAFETY: single-threaded before any thread spawn.
+            unsafe { std::env::set_var("SLINT_SKIA_PARTIAL_RENDERING", "1") };
+        }
         selector = selector.renderer_name(if software { "skia-software" } else { "skia" }.into());
     }
     selector.select()?;

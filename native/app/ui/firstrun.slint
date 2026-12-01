@@ -13,7 +13,7 @@ component StepButton inherits ActionArea {
     width: 36px;
     height: 36px;
     background: root.hovered ? Tokens.secondary : Tokens.chrome;
-    border-width: 1px;
+    border-width: 1phx;
     border-color: root.hovered ? Tokens.ring : Tokens.border;
     Image {
         x: (parent.width - 12px) / 2;
@@ -51,22 +51,22 @@ component RamSlider inherits Rectangle {
         width: parent.width;
         height: 6px;
         background: Tokens.chrome;
-        border-width: 1px;
+        border-width: 1phx;
         border-color: Tokens.border;
         fill := Rectangle {
-            x: 1px;
-            y: 1px;
-            width: (parent.width - 2px) * root.fraction;
-            height: parent.height - 2px;
+            x: 1phx;
+            y: 1phx;
+            width: (parent.width - 2phx) * root.fraction;
+            height: parent.height - 2phx;
             background: @linear-gradient(90deg, #8a571c, #f5a524);
         }
         Rectangle {
-            x: 1px + (parent.width - 2px) * root.fraction - 6px;
+            x: 1phx + (parent.width - 2phx) * root.fraction - 6px;
             y: (parent.height - 12px) / 2;
             width: 12px;
             height: 12px;
             background: Tokens.primary;
-            border-width: 1px;
+            border-width: 1phx;
             border-color: Tokens.background;
             drop-shadow-blur: 8px;
             drop-shadow-color: #f5a524.with-alpha(0.6);
@@ -92,7 +92,7 @@ component PresetButton inherits ActionArea {
     height: 28px;
     horizontal-stretch: 1;
     background: root.current ? Tokens.primary : Tokens.chrome;
-    border-width: 1px;
+    border-width: 1phx;
     border-color: root.current ? Tokens.primary : (root.hovered ? Tokens.ring : Tokens.border);
     Text {
         x: 0px;
@@ -140,7 +140,7 @@ export component FirstRunScreen inherits Rectangle {
         }
         Rectangle {
             background: Tokens.card;
-            border-width: 1px;
+            border-width: 1phx;
             border-color: Tokens.border;
             height: inner.preferred-height + 18px;
             inner := VerticalLayout {
