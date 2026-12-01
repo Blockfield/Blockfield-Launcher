@@ -260,18 +260,25 @@ fn remove_stale_appimage_duplicate(
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn desktop_kv(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.trim()))
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn entry_claims_wmclass(contents: &str) -> bool {
     contents
         .lines()
-        .any(|line| line.trim() == "StartupWMClass=blockfield-launcher")
+        .filter_map(desktop_kv)
+        .any(|(key, value)| key == "StartupWMClass" && value == "blockfield-launcher")
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn entry_is_hidden(contents: &str) -> bool {
-    contents.lines().any(|line| {
-        let trimmed = line.trim();
-        trimmed == "NoDisplay=true" || trimmed == "Hidden=true"
-    })
+    contents
+        .lines()
+        .filter_map(desktop_kv)
+        .any(|(key, value)| (key == "NoDisplay" || key == "Hidden") && value == "true")
 }
 
 /// Another visible (not hidden, not our handler) `.desktop` claiming our
@@ -353,9 +360,12 @@ fn apply_linux_registration(
     // Cleanup FIRST: a stale duplicate would otherwise match itself below.
     remove_stale_appimage_duplicate(&user_desktop, appimage);
     // `.deb` and `install-linux.sh` entries are reused, never rewritten.
+    // XDG gives user entries precedence over system entries, so reuse the
+    // system ID only when no user override shadows it.
     let system_desktop = system_dir.join(name);
-    if packaged_desktop_matches(&system_desktop, exe)
-        || packaged_desktop_matches(&user_desktop, exe)
+    let user_exists = std::fs::symlink_metadata(&user_desktop).is_ok();
+    if packaged_desktop_matches(&user_desktop, exe)
+        || (!user_exists && packaged_desktop_matches(&system_desktop, exe))
     {
         return Ok(LinuxRegistration { mime_file: name });
     }
@@ -861,6 +871,52 @@ mod tests {
             // Because the symlink was preserved and matches `exe` + schemes(),
             // registration reuses it without rewriting or adding a handler.
             assert_eq!(registration.mime_file, "blockfield-launcher.desktop");
+        }
+
+        #[test]
+        fn shadowing_user_entry_prevents_reusing_system_desktop_id() {
+            let (_root, user, system, data) = test_dirs();
+            let exe = "/usr/bin/blockfield-launcher";
+            std::fs::write(
+                system.join("blockfield-launcher.desktop"),
+                format!(
+                    "[Desktop Entry]\nExec={exe} %U\nIcon=blockfield-launcher\nMimeType={};\n",
+                    mime_value()
+                ),
+            )
+            .unwrap();
+            let stale_user = user.join("blockfield-launcher.desktop");
+            let stale_contents = "[Desktop Entry]\nType=Application\nExec=/removed/old.AppImage %U\nStartupWMClass=blockfield-launcher\n";
+            std::fs::write(&stale_user, stale_contents).unwrap();
+
+            let registration =
+                apply_linux_registration(&user, &system, &data, exe, None, None).unwrap();
+            assert_eq!(
+                registration.mime_file,
+                "blockfield-launcher-handler.desktop"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&stale_user).unwrap(),
+                stale_contents,
+                "shadowing user entry must not be rewritten"
+            );
+        }
+
+        #[test]
+        fn spaced_wmclass_entry_suppresses_handler_wmclass() {
+            let (_root, user, system, data) = test_dirs();
+            let exe = "/opt/Blockfield-2.0.1.AppImage";
+            std::fs::write(
+                user.join("blockfieldlauncher.desktop"),
+                "[Desktop Entry]\nType = Application\nStartupWMClass = blockfield-launcher\n",
+            )
+            .unwrap();
+            let registration =
+                apply_linux_registration(&user, &system, &data, exe, Some(OsStr::new(exe)), None)
+                    .unwrap();
+            let handler = std::fs::read_to_string(user.join(registration.mime_file)).unwrap();
+            assert!(!handler.contains("StartupWMClass"));
+            assert!(!handler.contains("Icon="));
         }
     }
 
