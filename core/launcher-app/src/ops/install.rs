@@ -14,56 +14,91 @@ use launcher_net::download::Downloader;
 use launcher_net::pack::{JavaInfo, PackMeta};
 use launcher_net::pack_sync::{MirrorSink, PackStatusSink, PackSyncOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 const BRANCH_JAVA: u8 = 1 << 0;
 const BRANCH_MODPACK: u8 = 1 << 1;
 const BRANCH_RUNTIME: u8 = 1 << 2;
 
+fn branch_slot(branch: u8) -> Option<usize> {
+    match branch {
+        BRANCH_JAVA => Some(0),
+        BRANCH_MODPACK => Some(1),
+        BRANCH_RUNTIME => Some(2),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct CancelState {
+    active_mask: u8,
+    cancelable_mask: u8,
+    branch_status: [Option<(&'static str, String)>; 3],
+}
+
 /// Tracks per-branch cancellability during concurrent install phases so a
 /// non-cancellable notice from one branch (e.g. frozen pack or Java unpacking)
 /// never clears cancellation availability while another branch is still
-/// running cancellable work.
+/// running cancellable work, and finishing the last cancellable branch
+/// immediately updates UI cancelability if a non-cancellable branch remains active.
 #[derive(Clone)]
 struct ParallelCancelTracker {
-    mask: Arc<AtomicU8>,
+    state: Arc<Mutex<CancelState>>,
     events: EventSink,
 }
 
 impl ParallelCancelTracker {
     fn new(events: EventSink) -> Self {
         Self {
-            mask: Arc::new(AtomicU8::new(0)),
+            state: Arc::new(Mutex::new(CancelState::default())),
             events,
         }
     }
 
-    fn update_branch(&self, branch: u8, cancelable: bool) -> bool {
-        let mut cur = self.mask.load(Ordering::Acquire);
-        loop {
-            let next = if cancelable {
-                cur | branch
-            } else {
-                cur & !branch
-            };
-            match self
-                .mask
-                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return next != 0,
-                Err(actual) => cur = actual,
-            }
-        }
-    }
-
-    fn clear_branch(&self, branch: u8) {
-        self.mask.fetch_and(!branch, Ordering::AcqRel);
-    }
-
     fn emit(&self, branch: u8, phase: &'static str, message: impl Into<String>, cancelable: bool) {
-        let any_cancelable = self.update_branch(branch, cancelable);
+        let message = message.into();
+        let any_cancelable = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if cancelable {
+                st.cancelable_mask |= branch;
+            } else {
+                st.cancelable_mask &= !branch;
+            }
+            if let Some(slot) = branch_slot(branch) {
+                st.branch_status[slot] = Some((phase, message.clone()));
+            }
+            st.cancelable_mask != 0
+        };
         emit_status(&self.events, phase, message, any_cancelable);
+    }
+
+    fn finish_branch(&self, branch: u8) {
+        let followup = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let was_cancelable = st.cancelable_mask != 0;
+            st.active_mask &= !branch;
+            st.cancelable_mask &= !branch;
+            if let Some(slot) = branch_slot(branch) {
+                st.branch_status[slot] = None;
+            }
+            if was_cancelable && st.cancelable_mask == 0 && st.active_mask != 0 {
+                // Re-emit an active non-cancellable branch's status with `cancelable: false`
+                // so the UI disables Cancel immediately without waiting for another event.
+                [BRANCH_JAVA, BRANCH_MODPACK, BRANCH_RUNTIME]
+                    .into_iter()
+                    .find_map(|b| {
+                        (st.active_mask & b != 0)
+                            .then(|| branch_slot(b).and_then(|s| st.branch_status[s].clone()))
+                            .flatten()
+                    })
+            } else {
+                None
+            }
+        };
+        if let Some((phase, message)) = followup {
+            emit_status(&self.events, phase, message, false);
+        }
     }
 
     fn status_sink(&self, branch: u8) -> PackStatusSink {
@@ -76,6 +111,10 @@ impl ParallelCancelTracker {
     }
 
     fn guard(&self, branch: u8) -> BranchCancelGuard {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_mask |= branch;
         BranchCancelGuard {
             tracker: self.clone(),
             branch,
@@ -90,7 +129,7 @@ struct BranchCancelGuard {
 
 impl Drop for BranchCancelGuard {
     fn drop(&mut self) {
-        self.tracker.clear_branch(self.branch);
+        self.tracker.finish_branch(self.branch);
     }
 }
 
@@ -963,23 +1002,25 @@ mod tests {
             }
         });
         let tracker = ParallelCancelTracker::new(events);
-
-        // Runtime starts downloading -> cancellable.
-        tracker.emit(BRANCH_RUNTIME, "runtime", "Загрузка Minecraft", true);
-        // Modpack hits frozen-pack (cancelable=false) while runtime is still downloading -> MUST stay true.
-        tracker.emit(
-            BRANCH_MODPACK,
-            "modpack",
-            "Dev: пак заморожен, файлы не трогаем",
-            false,
-        );
-        // Java enters non-cancellable extraction while runtime is still downloading -> MUST stay true.
-        tracker.emit(BRANCH_JAVA, "java", "Распаковка Java", false);
-        // Once runtime finishes (guard dropped), a non-cancellable emit sees false.
+        let _java_guard = tracker.guard(BRANCH_JAVA);
+        let runtime_guard = tracker.guard(BRANCH_RUNTIME);
         {
-            let _runtime_guard = tracker.guard(BRANCH_RUNTIME);
+            let _modpack_guard = tracker.guard(BRANCH_MODPACK);
+            // Runtime starts downloading -> cancellable.
+            tracker.emit(BRANCH_RUNTIME, "runtime", "Загрузка Minecraft", true);
+            // Modpack hits frozen-pack (cancelable=false) while runtime is downloading -> stays true.
+            tracker.emit(
+                BRANCH_MODPACK,
+                "modpack",
+                "Dev: пак заморожен, файлы не трогаем",
+                false,
+            );
         }
-        tracker.emit(BRANCH_JAVA, "java", "Java установлена", false);
+        // Java enters non-cancellable extraction while runtime is still downloading -> stays true.
+        tracker.emit(BRANCH_JAVA, "java", "Распаковка Java", false);
+        // Runtime finishes (guard dropped) with NO subsequent status event -> tracker automatically
+        // re-emits the active Java extraction status with cancelable=false!
+        drop(runtime_guard);
 
         let log = recorded.lock().unwrap().clone();
         assert_eq!(
