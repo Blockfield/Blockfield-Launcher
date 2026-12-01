@@ -185,6 +185,7 @@ jobs:
           ls -la "$out"
           [ -s "$out/blockfield-launcher_${version}_x64_en-US.msi" ]
           [ -s "$out/blockfield-launcher_${version}_x64-setup.exe" ]
+          python scripts/test-windows-upgrade.py --output "$out" --version "$version"
       - name: Capture main and settings-skin
         timeout-minutes: 15
         env:

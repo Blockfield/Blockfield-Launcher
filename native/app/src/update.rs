@@ -1827,11 +1827,16 @@ pub mod self_update {
     fn windows_installer_command(staged: &Path, msi: bool) -> std::process::Command {
         if msi {
             let mut command = std::process::Command::new("msiexec");
-            command.arg("/i").arg(staged).arg("/passive");
+            command
+                .arg("/i")
+                .arg(staged)
+                .arg("/passive")
+                .arg("/promptrestart")
+                .arg("AUTOLAUNCHAPP=True");
             command
         } else {
             let mut command = std::process::Command::new(staged);
-            command.args(["/P", "/UPDATE"]);
+            command.args(["/P", "/UPDATE", "/R"]);
             command
         }
     }
@@ -2186,12 +2191,15 @@ pub mod self_update {
             let command = windows_installer_command(staged, true);
             assert_eq!(command.get_program(), "msiexec");
             let args: Vec<_> = command.get_args().collect();
-            assert_eq!(args.len(), 3);
+            assert_eq!(args.len(), 5);
+            assert_eq!(args[2], "/passive");
+            assert_eq!(args[3], "/promptrestart");
+            assert_eq!(args[4], "AUTOLAUNCHAPP=True");
             let setup = Path::new("/tmp/blockfield-launcher-update.exe");
             let command = windows_installer_command(setup, false);
             assert_eq!(command.get_program(), setup.as_os_str());
             let setup_args: Vec<_> = command.get_args().collect();
-            assert_eq!(setup_args, ["/P", "/UPDATE"]);
+            assert_eq!(setup_args, ["/P", "/UPDATE", "/R"]);
             // A launch failure surfaces as an error, never as "installed".
             assert!(
                 std::process::Command::new("/nonexistent/blockfield-installer")
