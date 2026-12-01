@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -168,8 +170,15 @@ def download(name, url, checksum):
     if target.is_file():
         data = target.read_bytes()
     else:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = response.read()
+        for attempt in range(1, 4):
+            try:
+                with urllib.request.urlopen(url, timeout=60) as response:
+                    data = response.read()
+                break
+            except urllib.error.URLError:
+                if attempt == 3:
+                    raise
+                time.sleep(attempt * 2)
     if hashlib.sha256(data).hexdigest() != checksum:
         raise RuntimeError(f"Tool checksum mismatch: {name}")
     if not target.is_file():

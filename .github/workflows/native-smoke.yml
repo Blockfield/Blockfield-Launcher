@@ -13,7 +13,7 @@ on:
       - 'scripts/install-linux-deps.sh'
       - '.github/workflows/native-smoke.yml'
   push:
-    branches: [native/parity-fix]
+    branches: [main, native/parity-fix]
     paths:
       - 'native/**'
       - 'scripts/install-linux-deps.sh'
@@ -48,9 +48,17 @@ jobs:
           toolchain: 1.99.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: native-smoke-ubuntu-24.04
+          shared-key: native-e2e-ubuntu-24.04
           workspaces: native/app -> target
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/native/parity-fix' }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native/parity-fix') && matrix.scale == '1' }}
+      - name: Cache apt .deb archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-smoke-${{ hashFiles('scripts/install-linux-deps.sh') }}
+          restore-keys: |
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-smoke-
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-native-smoke-
       - name: Linux display and capture tools
         timeout-minutes: 8
         run: scripts/install-linux-deps.sh xvfb x11-utils xdotool imagemagick libfontconfig-dev libxkbcommon-x11-0
