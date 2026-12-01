@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use blockfield_native::{
     AppWindow, backend, deep_link, fixtures, idle_self_check, runtime, single_instance, skin,
 };

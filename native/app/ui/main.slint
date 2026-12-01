@@ -196,8 +196,9 @@ export component MainScreen inherits Rectangle {
                     x: 254px; y: 13px; width: 390px; height: 38px;
                     for stat[index] in ["МОДПАК", "ВХОД"]: Rectangle { x: 0px;
                         y: index * 23px; height: 15px;
-                        SmallLabel { x: 0px; y: 0px;text: stat; width: 80px; height: 15px; font-size: 9px; letter-spacing: 1.44px; }
-                        SmallLabel { y: 0px;x: 92px; text: "▸ " + (index == 0 ? root.state-text : "ПО АККАУНТУ"); color: index == 0 ? root.state-color : Tokens.success; height: 15px; letter-spacing: 1.6px; }
+                        SmallLabel { x: 0px; y: 0px; text: stat; width: 80px; height: 15px; font-size: 9px; letter-spacing: 1.44px; }
+                        Path { x: 92px; y: 5px; width: 5px; height: 5px; viewbox-width: 7; viewbox-height: 7; fill: index == 0 ? root.state-color : Tokens.success; commands: "M 0 0 L 7 3.5 L 0 7 Z"; }
+                        SmallLabel { y: 0px; x: 102px; text: index == 0 ? root.state-text : "ПО АККАУНТУ"; color: index == 0 ? root.state-color : Tokens.success; height: 15px; letter-spacing: 1.6px; }
                     }
                 }
                 HorizontalLayout { y: 0px;

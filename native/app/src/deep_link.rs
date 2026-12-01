@@ -245,11 +245,18 @@ fn register_linux() -> std::io::Result<()> {
 
 #[cfg(target_os = "windows")]
 fn register_windows() -> std::io::Result<()> {
+    use std::process::Stdio;
     let exe = std::env::current_exe()?
         .to_string_lossy()
         .replace('/', "\\");
     for args in reg_commands(&exe) {
-        if let Err(error) = std::process::Command::new("reg").args(&args).status() {
+        if let Err(error) = launcher_core::host_env::command("reg")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
             eprintln!("Cannot register deep-link handler ({}): {error}", args[1]);
         }
     }

@@ -140,6 +140,8 @@ def build_windows_installers(
 
     nsis_args = [
         str(makensis),
+        "/INPUTCHARSET",
+        "UTF8",
         "/V2",
         f"/DVERSION={version}",
         f"/DVERSION_QUAD={nsis_quad}",

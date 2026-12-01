@@ -287,6 +287,10 @@ class PackageNativeWindowsTests(unittest.TestCase):
         self.assertIn("LangString BlockfieldCleanupFailed ${LANG_RUSSIAN}", nsis)
         self.assertIn('!define PRODUCTNAME "blockfield-launcher"', nsis)
         self.assertIn('!define PRODUCTNAME "blockfield-launcher-dev"', nsis)
+        win_script = (ROOT / "scripts" / "package-native-windows.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertRegex(win_script, r'"/INPUTCHARSET",\s*"UTF8"')
 
         self.assertIn('InstallScope="perUser"', wxs)
         self.assertNotIn("InstallPrivileges=", wxs)
