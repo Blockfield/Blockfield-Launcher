@@ -231,6 +231,11 @@ impl RuntimeDownloadPlan {
             || !self.missing_natives.is_empty()
             || !self.missing_assets.is_empty()
     }
+
+    /// True if any download OR native library extraction is required.
+    pub fn needs_work(&self) -> bool {
+        self.needs_downloads() || !self.all_natives.is_empty()
+    }
 }
 
 pub async fn plan_launch_dependencies(
@@ -394,12 +399,14 @@ pub async fn execute_download_plan(
     let _ = std::fs::create_dir_all(&dest_natives_dir);
 
     // Client jar, libraries (+ natives), and assets are completely independent — run concurrently.
+    let cas_root = crate::cas::cas_root_for(&plan.game_dir);
     let (client_result, lib_result, asset_result) = tokio::join!(
         async {
             if !plan.missing_client.is_empty() {
                 download_missing_artifacts(
                     downloader,
                     &version_root,
+                    &cas_root,
                     "minecraft client",
                     &plan.missing_client,
                 )
@@ -412,6 +419,7 @@ pub async fn execute_download_plan(
                 download_missing_artifacts(
                     downloader,
                     &libs_dir,
+                    &cas_root,
                     "libraries",
                     &plan.missing_libraries,
                 )
@@ -421,6 +429,7 @@ pub async fn execute_download_plan(
                 download_missing_artifacts(
                     downloader,
                     &libs_dir,
+                    &cas_root,
                     "native libraries",
                     &plan.missing_natives,
                 )
@@ -440,8 +449,14 @@ pub async fn execute_download_plan(
         },
         async {
             if !plan.missing_assets.is_empty() {
-                download_missing_artifacts(downloader, &asset_root, "assets", &plan.missing_assets)
-                    .await?;
+                download_missing_artifacts(
+                    downloader,
+                    &asset_root,
+                    &cas_root,
+                    "assets",
+                    &plan.missing_assets,
+                )
+                .await?;
             }
             Ok::<_, String>(())
         },
@@ -757,9 +772,16 @@ pub fn heal_corrupt_runtime_files(
     minecraft_version: &str,
     loader_version_id: Option<&str>,
 ) -> Result<Vec<PathBuf>, String> {
-    let corrupt = find_corrupt_runtime_files(game_dir, minecraft_version, loader_version_id)?;
+    let corrupt =
+        find_corrupt_runtime_files_with_hashes(game_dir, minecraft_version, loader_version_id)?;
+    let cas_root = crate::cas::cas_root_for(game_dir);
     let mut removed = Vec::new();
-    for path in &corrupt {
+    for (path, expected_sha1) in &corrupt {
+        // Check and evict the corresponding SHA-1 CAS object ONLY if the CAS copy itself
+        // is corrupt; retain healthy CAS objects when only the installed copy was damaged.
+        if let Some(sha1) = expected_sha1.as_deref() {
+            let _ = crate::cas::verify_or_evict_sha1(&cas_root, sha1);
+        }
         removed.push(remove_corrupt_file(game_dir, path)?);
     }
     Ok(removed)
@@ -812,6 +834,7 @@ fn metadata_client() -> Result<&'static reqwest::Client, String> {
 async fn download_missing_artifacts(
     downloader: &Downloader,
     root: &Path,
+    cas_root: &Path,
     label: &str,
     missing: &[Artifact],
 ) -> Result<(), String> {
@@ -822,6 +845,7 @@ async fn download_missing_artifacts(
     let total_bytes: u64 = missing.iter().map(|a| a.size).sum();
     let file_count = missing.len();
     let root = root.to_path_buf();
+    let cas_root = cas_root.to_path_buf();
     let label = label.to_string();
     let track_sha256 = crate::installed_files::is_active();
 
@@ -845,17 +869,57 @@ async fn download_missing_artifacts(
         prepared.push((index, artifact.clone(), dest));
     }
 
-    // Mostly tiny asset objects from Mojang's CDN: throughput is latency-bound, so fan out wide.
+    // Mostly tiny asset objects from Mojang's CDN; global semaphore in Downloader bounds sockets.
     const PARALLEL: usize = 32;
 
     let results: Vec<Result<Option<(String, RuntimeVerifiedEntry)>, String>> =
         futures_util::stream::iter(prepared)
             .map(|(index, artifact, dest)| {
                 let label = label.clone();
+                let cas_root = cas_root.clone();
                 async move {
+                    let file_label = format!("{}/{}", label, artifact.path);
+                    // Try shared SHA-1 CAS first (instant hardlink when switching Game <-> Workshop),
+                    // verifying the cached object's SHA-1 before promoting it into the profile.
+                    if let Some(expected_sha1) = artifact.sha1.as_deref() {
+                        if crate::cas::has_sha1_object(&cas_root, expected_sha1, artifact.size)
+                            && crate::cas::verify_or_evict_sha1(&cas_root, expected_sha1)
+                        {
+                            let materialized = crate::cas::materialize_sha1_immutable(
+                                &cas_root,
+                                expected_sha1,
+                                &dest,
+                                None,
+                            );
+                            if matches!(materialized, Ok(true)) {
+                                if artifact.size > 0 {
+                                    downloader.record_progress_bytes(
+                                        artifact.size,
+                                        &file_label,
+                                        index + 1,
+                                        file_count,
+                                        artifact.size,
+                                        artifact.size,
+                                    );
+                                }
+                                let marker = file_identity(&dest).map(|(mtime_ns, size)| {
+                                    (
+                                        artifact.path.clone(),
+                                        RuntimeVerifiedEntry {
+                                            mtime_ns,
+                                            size,
+                                            sha1: expected_sha1.to_string(),
+                                            ok: true,
+                                        },
+                                    )
+                                });
+                                return Ok(marker);
+                            }
+                        }
+                    }
+
                     let mut downloaded: u64 = 0;
                     let partial = crate::download::partial_path(&dest);
-                    let file_label = format!("{}/{}", label, artifact.path);
                     let digests = downloader
                         .download_partial_with_hashes(
                             &artifact.url,
@@ -891,12 +955,17 @@ async fn download_missing_artifacts(
                         digests.sha1.as_deref(),
                         &file_label,
                     )?;
+                    // Activate verified download directly into profile first so a CAS I/O hiccup
+                    // can never fail an already-verified download, then populate CAS best-effort.
                     crate::download::activate_partial_with_sha256(
                         &partial,
                         &dest,
                         digests.sha256.as_deref(),
                     )
                     .map_err(|e| format!("Failed to activate {}: {}", dest.display(), e))?;
+                    if let Some(expected_sha1) = artifact.sha1.as_deref() {
+                        let _ = crate::cas::ingest_sha1_existing(&cas_root, &dest, expected_sha1);
+                    }
                     let marker = artifact.sha1.as_deref().and_then(|expected| {
                         file_identity(&dest).map(|(mtime_ns, size)| {
                             (
@@ -1688,7 +1757,16 @@ pub fn find_corrupt_runtime_files(
     minecraft_version: &str,
     loader_version_id: Option<&str>,
 ) -> Result<Vec<PathBuf>, String> {
-    let mut corrupt = Vec::new();
+    find_corrupt_runtime_files_with_hashes(game_dir, minecraft_version, loader_version_id)
+        .map(|items| items.into_iter().map(|(path, _)| path).collect())
+}
+
+fn find_corrupt_runtime_files_with_hashes(
+    game_dir: &Path,
+    minecraft_version: &str,
+    loader_version_id: Option<&str>,
+) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+    let mut corrupt: Vec<(PathBuf, Option<String>)> = Vec::new();
     let vanilla_json = read_json_file(&version_json_path(game_dir, minecraft_version))?;
 
     struct VerifyTask {
@@ -1716,7 +1794,7 @@ pub fn find_corrupt_runtime_files(
             if let Ok(meta) = std::fs::metadata(&jar) {
                 if meta.is_file() {
                     if expected_size > 0 && meta.len() != expected_size {
-                        corrupt.push(jar);
+                        corrupt.push((jar, Some(expected.to_string())));
                     } else if let Some((mtime_ns, size)) = metadata_identity(&meta) {
                         tasks.push(VerifyTask {
                             root_kind: 0,
@@ -1760,14 +1838,14 @@ pub fn find_corrupt_runtime_files(
             // A symlink is never verified content: remove the link itself,
             // never follow it.
             if lmeta.file_type().is_symlink() {
-                corrupt.push(path);
+                corrupt.push((path, None));
                 continue;
             }
             if !lmeta.is_file() {
                 continue;
             }
             if artifact.size > 0 && lmeta.len() != artifact.size {
-                corrupt.push(path);
+                corrupt.push((path, Some(expected)));
                 continue;
             }
             if let Some((mtime_ns, size)) = metadata_identity(&lmeta) {
@@ -1802,14 +1880,14 @@ pub fn find_corrupt_runtime_files(
                 // A symlink is never verified content: remove the link itself,
                 // never follow it.
                 if lmeta.file_type().is_symlink() {
-                    corrupt.push(path);
+                    corrupt.push((path, None));
                     continue;
                 }
                 if !lmeta.is_file() {
                     continue;
                 }
                 if expected_size > 0 && lmeta.len() != expected_size {
-                    corrupt.push(path);
+                    corrupt.push((path, Some(expected_sha1)));
                     continue;
                 }
                 if let Some((mtime_ns, size)) = metadata_identity(&lmeta) {
@@ -1877,7 +1955,7 @@ pub fn find_corrupt_runtime_files(
                     _ => verified_assets.push(entry),
                 }
             } else {
-                corrupt.push(task.path.clone());
+                corrupt.push((task.path.clone(), Some(task.expected_sha1.clone())));
             }
         }
         store_runtime_entries(&version_root, verified_version);

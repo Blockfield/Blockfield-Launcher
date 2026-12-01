@@ -611,26 +611,65 @@ fn file_stat(path: &Path) -> Option<PackStat> {
     stat_from_metadata(&metadata)
 }
 
-/// Real hash check of the installed pack files against the installer's index
-/// (packwiz.json): a same-size corruption is detected, while unchanged files
-/// (mtime+size+expected-hash match the cache) are not re-hashed. Game-mutable
-/// files are skipped (see `game_mutable`). False when there is nothing to verify
-/// (fresh dir) or a checked file is missing or mismatched.
+/// Record already-verified `(relative, sha256)` pairs into the active install session
+/// without re-hashing files on disk.
+///
+/// `newly_written` are files materialized/written by the launcher in this sync (always owned).
+/// `existing_matched` are pre-existing files that already satisfied the manifest: their hash is
+/// refreshed ONLY if the launcher already owned them, so manually placed user files are never claimed.
+pub fn record_prehashed_files(
+    root: &Path,
+    newly_written: Vec<(String, String)>,
+    existing_matched: Vec<(String, String)>,
+) {
+    if newly_written.is_empty() && existing_matched.is_empty() {
+        return;
+    }
+    let Ok(canonical) = root.canonicalize() else {
+        return;
+    };
+    if let Some(tracking) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if tracking.root == canonical {
+            let map = tracking.record.directories.entry(canonical).or_default();
+            for (rel, sha) in newly_written {
+                if valid_relative(&rel) && !sha.is_empty() {
+                    map.insert(rel, sha);
+                }
+            }
+            for (rel, sha) in existing_matched {
+                if valid_relative(&rel) && !sha.is_empty() && map.contains_key(&rel) {
+                    map.insert(rel, sha);
+                }
+            }
+        }
+    }
+}
+
+/// Real hash check of the installed pack files against `.blockfield-pack-state.json`
+/// (or legacy `packwiz.json` prior to the first native sync): a same-size corruption is
+/// detected, while unchanged files (mtime+size match) are not re-hashed. Game-mutable
+/// files are skipped.
 pub fn pack_files_valid(root: &Path, app_data: &Path) -> bool {
-    let (checked, bad) = pack_check(root, app_data);
+    let (checked, bad) = pack_check_status(root, app_data);
     checked && bad.is_empty()
 }
 
-/// Checked entries that are missing or hash-mismatched, as game-dir-relative
-/// paths. Powers the update-path heal; `pack_files_valid` is this list
-/// being empty.
+/// Checked entries that are missing or hash-mismatched, as game-dir-relative paths.
 pub fn pack_files_bad(root: &Path, app_data: &Path) -> Vec<String> {
-    pack_check(root, app_data).1
+    pack_check_status(root, app_data).1
+}
+
+/// Legacy `packwiz.json`-only check (never dispatches back into native state).
+pub(crate) fn legacy_pack_check_status(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
+    pack_check(root, app_data)
 }
 
 /// Single-pass check returning `(has_manifest, bad_files)`.
 pub fn pack_check_status(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
-    pack_check(root, app_data)
+    if root.join(crate::pack_sync::PACK_STATE_FILE).exists() {
+        return crate::pack_sync::check_installed_pack(root, app_data, false);
+    }
+    legacy_pack_check_status(root, app_data)
 }
 
 fn load_pack_cache(cache_path: &Path) -> PackHashCache {
@@ -933,6 +972,10 @@ pub fn cleanup_partials(root: &Path) {
 /// start, the client saves options and the server list. packwiz keeps their
 /// index hash and reports "up to date", so checking them would block every
 /// launch after the first one.
+pub(crate) fn is_game_mutable(relative: &str) -> bool {
+    game_mutable(relative)
+}
+
 fn game_mutable(relative: &str) -> bool {
     relative.starts_with("config/") || matches!(relative, "options.txt" | "servers.dat")
 }
@@ -1201,6 +1244,7 @@ fn save(path: &Path, record: &Record) -> Result<(), String> {
 }
 
 fn clean_downloads(record: &Record) -> Result<(), String> {
+    let mut cas_roots_to_clean = BTreeSet::new();
     for (root, files) in &record.directories {
         if !root.is_absolute() || root.parent().is_none() || !root.exists() {
             continue;
@@ -1231,6 +1275,15 @@ fn clean_downloads(record: &Record) -> Result<(), String> {
         for directory in directories.into_iter().rev() {
             // Nonempty directories contain retained files and must remain.
             let _ = fs::remove_dir(directory);
+        }
+        cas_roots_to_clean.insert(crate::cas::cas_root_for(root));
+    }
+    for cas_root in cas_roots_to_clean {
+        if !cas_root
+            .ancestors()
+            .any(|path| fs::symlink_metadata(path).is_ok_and(|meta| is_link(&meta)))
+        {
+            let _ = crate::cas::remove_all(&cas_root);
         }
     }
     Ok(())

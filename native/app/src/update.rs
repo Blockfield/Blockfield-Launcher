@@ -235,9 +235,9 @@ pub(crate) fn apply_status(app: &AppWindow, status: &LauncherStatusPayload) {
     let tone = if status.phase == "ready" { 0 } else { 1 };
     let ts = stamp();
     append_log(&mut data, &ts, &status.message, tone);
-    // The panel names the pack's download source only while packwiz-installer runs
-    // (`UpdateScreen.tsx:205`).
-    if status.phase != "modpack" {
+    // Keep the active download mirror visible while parallel install phases run
+    // (`java`, `loader`, `modpack`, `runtime`); only restore the manifest host on `ready`/`launch`.
+    if matches!(status.phase, "ready" | "launch") {
         let manifest = {
             let mut state = mirror_state().lock().unwrap_or_else(|e| e.into_inner());
             state.installer_mirror = None;
@@ -251,7 +251,14 @@ pub(crate) fn apply_status(app: &AppWindow, status: &LauncherStatusPayload) {
     match status.phase {
         "setup" | "java" | "loader" | "prune" | "modpack" => {
             data.phase = "downloading".into();
-            data.step1 = 1;
+            if status.phase == "modpack"
+                && (status.message == "Файлы модпака готовы"
+                    || status.message == "Файлы модпака уже установлены")
+            {
+                data.step1 = 2;
+            } else if data.step1 == 0 {
+                data.step1 = 1;
+            }
         }
         "runtime" => {
             data.phase = "downloading".into();
@@ -317,22 +324,20 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
         ProgressUnit::Files => "files",
     }
     .into();
-    data.file_index = progress.file_index.min(i32::MAX as usize) as i32;
-    data.file_count = progress.file_count.min(i32::MAX as usize) as i32;
+    if progress.file_count > 0 {
+        data.file_index = progress.file_index.min(i32::MAX as usize) as i32;
+        data.file_count = progress.file_count.min(i32::MAX as usize) as i32;
+        data.remaining = progress
+            .file_count
+            .saturating_sub(progress.file_index)
+            .to_string()
+            .into();
+    }
     if !progress.file_path.is_empty() {
         data.current_file = progress.file_path.clone().into();
     }
     data.downloaded = format_bytes(progress.total_bytes_downloaded).into();
     data.total = format_bytes(progress.total_bytes_all).into();
-    data.remaining = if progress.file_count > 0 {
-        progress
-            .file_count
-            .saturating_sub(progress.file_index)
-            .to_string()
-            .into()
-    } else {
-        "—".into()
-    };
     if matches!(progress.unit, ProgressUnit::Files) {
         data.progress = if progress.file_count > 0 {
             ((progress.file_index as f64 / progress.file_count as f64) * 100.0).min(100.0) as f32
@@ -1330,7 +1335,7 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             append_log(
                 &mut data,
                 &ts,
-                "File integrity checked by packwiz-installer during sync.",
+                "File integrity verified during native sync.",
                 0,
             );
             append_log(&mut data, &ts, &done, 0);
@@ -2885,13 +2890,25 @@ mod tests {
         let runtime = LauncherStatusPayload {
             phase: "runtime",
             message: "Подготовка Minecraft".into(),
-            cancelable: false,
+            cancelable: true,
         };
         super::apply_status(&app, &runtime);
         let data = app.get_update_data();
         assert_eq!(
+            data.mirror_name, "Gcore CDN",
+            "parallel runtime status keeps active pack mirror visible while downloading"
+        );
+
+        let ready = LauncherStatusPayload {
+            phase: "ready",
+            message: "Игра готова к запуску".into(),
+            cancelable: false,
+        };
+        super::apply_status(&app, &ready);
+        let data = app.get_update_data();
+        assert_eq!(
             data.mirror_name, "mirror.blockfield.pro",
-            "non-modpack status must revert mirror_name to manifest host"
+            "ready status must revert mirror_name to manifest host"
         );
         assert_eq!(data.mirror_speed, "");
     }
