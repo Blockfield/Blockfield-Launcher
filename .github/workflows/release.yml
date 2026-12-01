@@ -31,6 +31,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Best-effort: never fails when Defender is unavailable.
+      - name: Exclude build dirs from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
+          if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
+          try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.21.0'
@@ -45,6 +54,8 @@ jobs:
             .cache/quality
             .dev/jdk
           key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       - name: Tag must match native/app/Cargo.toml version
         if: github.ref_type == 'tag'
@@ -56,6 +67,24 @@ jobs:
         with:
           toolchain: 1.99.0
           components: rustfmt, clippy
+      - name: Use lld-link on Windows when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = $null
+          foreach ($candidate in @((Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source), 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
+          }
+          if ($lld) {
+            try {
+              & $lld /help *>$null
+              if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            } catch {
+              Write-Host "lld-link probe failed: $_"
+            } finally {
+              $global:LASTEXITCODE = 0
+            }
+          }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: core-quality-${{ matrix.os }}
@@ -148,6 +177,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Best-effort: never fails when Defender is unavailable.
+      - name: Exclude build dirs from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
+          if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
+          try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
@@ -157,7 +195,9 @@ jobs:
           path: |
             .cache/quality
             .dev/jdk
-          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py', 'scripts/package-native-appimage.py') }}
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       # Builds validate tags independently while quality checks run in parallel.
       - name: Tag must match native/app/Cargo.toml version
@@ -169,6 +209,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
           toolchain: 1.99.0
+      - name: Use lld-link on Windows when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = $null
+          foreach ($candidate in @((Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source), 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
+          }
+          if ($lld) {
+            try {
+              & $lld /help *>$null
+              if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            } catch {
+              Write-Host "lld-link probe failed: $_"
+            } finally {
+              $global:LASTEXITCODE = 0
+            }
+          }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: native-release-${{ matrix.os }}
@@ -176,6 +234,15 @@ jobs:
             native/app -> target
             . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache apt .deb archives
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-${{ hashFiles('scripts/install-linux-deps.sh') }}
+          restore-keys: |
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-native-release-
       - name: Linux build deps
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -315,6 +382,8 @@ jobs:
             .cache/quality
             .dev/jdk
           key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       - name: Release text
         uses: ./.github/actions/release-text
@@ -392,6 +461,8 @@ jobs:
             .cache/quality
             .dev/jdk
           key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       - name: Publish the rolling native-channel manifest
         env:

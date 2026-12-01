@@ -29,13 +29,11 @@ concurrency:
 
 jobs:
   smoke:
-    name: smoke (scale ${{ matrix.scale }})
+    # One build, both scales sequentially: the matrix used to compile the
+    # binary twice for the same tree.
+    name: smoke (scale 1 & 1.5)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        scale: ['1', '1.5']
     defaults:
       run:
         shell: bash
@@ -50,7 +48,7 @@ jobs:
         with:
           shared-key: native-e2e-ubuntu-24.04
           workspaces: native/app -> target
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native/parity-fix') && matrix.scale == '1' }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native/parity-fix') }}
       - name: Cache apt .deb archives
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -75,19 +73,36 @@ jobs:
           set -euo pipefail
           cd native/app
           version=$(python3 ../../scripts/check-version.py --print)
-          out="$RUNNER_TEMP/smoke-${{ matrix.scale }}"
-          rm -rf "$out"
-          sh scripts/smoke_real.sh "$out" "${{ matrix.scale }}" ./target/ci-test/blockfield-native
-          python3 scripts/verify_smoke.py "$out" "${{ matrix.scale }}" "$version"
+          failed=0
+          for scale in 1 1.5; do
+            out="$RUNNER_TEMP/smoke-$scale"
+            rm -rf "$out"
+            if ! (sh "scripts/smoke_real.sh" "$out" "$scale" ./target/ci-test/blockfield-native && python3 scripts/verify_smoke.py "$out" "$scale" "$version"); then
+              failed=1
+            fi
+          done
+          exit "$failed"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: native-smoke-scale-${{ matrix.scale }}
-          path: ${{ runner.temp }}/smoke-${{ matrix.scale }}/screen-*.png
+          name: native-smoke-scale-1
+          path: ${{ runner.temp }}/smoke-1/screen-*.png
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: native-smoke-scale-1.5
+          path: ${{ runner.temp }}/smoke-1.5/screen-*.png
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: native-smoke-logs-scale-${{ matrix.scale }}
-          path: ${{ runner.temp }}/smoke-${{ matrix.scale }}
+          name: native-smoke-logs-scale-1
+          path: ${{ runner.temp }}/smoke-1
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: native-smoke-logs-scale-1.5
+          path: ${{ runner.temp }}/smoke-1.5
           retention-days: 7

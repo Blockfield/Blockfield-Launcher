@@ -42,6 +42,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Best-effort: never fails when Defender is unavailable.
+      - name: Exclude build dirs from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
+          if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
+          try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
@@ -51,17 +60,46 @@ jobs:
           path: |
             .cache/quality
             .dev/jdk
-          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'scripts/package-native-appimage.py') }}
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
           toolchain: 1.99.0
+      - name: Use lld-link on Windows when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = $null
+          foreach ($candidate in @((Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source), 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
+          }
+          if ($lld) {
+            try {
+              & $lld /help *>$null
+              if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            } catch {
+              Write-Host "lld-link probe failed: $_"
+            } finally {
+              $global:LASTEXITCODE = 0
+            }
+          }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           # Reuse the release dependency cache; Cargo rebuilds the DEV launcher itself.
           shared-key: native-release-${{ matrix.os }}
           workspaces: native/app -> target
           cache-on-failure: true
+      - name: Cache apt .deb archives
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-${{ hashFiles('scripts/install-linux-deps.sh') }}
+          restore-keys: |
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-native-release-
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 8

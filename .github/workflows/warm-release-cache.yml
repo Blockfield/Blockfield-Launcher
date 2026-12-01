@@ -1,0 +1,158 @@
+name: Warm release cache
+
+# Keeps the release `rust-cache` warm on refs/heads/main so tag releases get a
+# full cache hit. A separate workflow because `on.push` rejects combining
+# `tags:` and `paths:` in one trigger, and this avoids running release.yml's
+# quality/secret-scan on every main push. Settings mirror release.yml's
+# `native-release` job EXACTLY (os, toolchain, shared-key, workspaces, build
+# env) so the cache key matches on tags cut from main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'native/app/Cargo.toml'
+      - 'native/app/Cargo.lock'
+      - 'core/**/Cargo.toml'
+      - 'tools/**/Cargo.toml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/warm-release-cache.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: warm-release-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    name: Warm release cache (${{ matrix.name }})
+    timeout-minutes: 60
+    environment: dev
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keep Ubuntu 22.04 as the Linux glibc baseline.
+          - name: linux-x86_64
+            os: ubuntu-22.04
+          - name: windows-x86_64
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Best-effort: never fails when Defender is unavailable.
+      - name: Exclude build dirs from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
+          if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
+          try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Cache pinned project tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/quality
+            .dev/jdk
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
+      - run: python -I -X utf8 scripts/toolchain.py --ci
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: 1.99.0
+      - name: Use lld-link on Windows when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = $null
+          foreach ($candidate in @((Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source), 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
+          }
+          if ($lld) {
+            try {
+              & $lld /help *>$null
+              if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            } catch {
+              Write-Host "lld-link probe failed: $_"
+            } finally {
+              $global:LASTEXITCODE = 0
+            }
+          }
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: native-release-${{ matrix.os }}
+          workspaces: |
+            native/app -> target
+            . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache apt .deb archives
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-${{ hashFiles('scripts/install-linux-deps.sh') }}
+          restore-keys: |
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-native-release-
+      - name: Linux build deps
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: scripts/install-linux-deps.sh libfontconfig-dev libxkbcommon-x11-0 squashfs-tools
+      - name: Cache NSIS on Windows
+        if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\Program Files (x86)\NSIS
+          key: nsis-v1-${{ runner.os }}-${{ runner.arch }}
+      - name: Ensure NSIS on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsis = 'C:\Program Files (x86)\NSIS'
+          if ((Get-Command makensis -ErrorAction SilentlyContinue) -or (Test-Path "$nsis\makensis.exe")) {
+            if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+              Add-Content -Path $env:GITHUB_PATH -Value $nsis
+            }
+          } else {
+            choco install nsis --no-progress -y
+          }
+      - run: just version-check
+      - run: just config-check
+        env:
+          VITE_BLOCKFIELD_PACK_URL: ${{ vars.VITE_BLOCKFIELD_PACK_URL }}
+          VITE_BLOCKFIELD_WORKSHOP_PACK_URL: ${{ vars.VITE_BLOCKFIELD_WORKSHOP_PACK_URL }}
+      - name: Warm release build cache
+        shell: bash
+        env:
+          BLOCKFIELD_DISCORD_APPLICATION_ID: ${{ vars.BLOCKFIELD_DISCORD_APPLICATION_ID }}
+          VITE_BLOCKFIELD_PACK_URL: ${{ vars.VITE_BLOCKFIELD_PACK_URL }}
+          VITE_BLOCKFIELD_WORKSHOP_PACK_URL: ${{ vars.VITE_BLOCKFIELD_WORKSHOP_PACK_URL }}
+          BLOCKFIELD_MOJANG_MANIFEST_URL: ${{ vars.BLOCKFIELD_MOJANG_MANIFEST_URL || 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json' }}
+          BLOCKFIELD_MOJANG_ASSET_BASE_URL: ${{ vars.BLOCKFIELD_MOJANG_ASSET_BASE_URL || 'https://resources.download.minecraft.net' }}
+          BLOCKFIELD_FABRIC_META_URL: ${{ vars.BLOCKFIELD_FABRIC_META_URL || 'https://meta.fabricmc.net' }}
+          BLOCKFIELD_LAUNCHER_NAME: ${{ vars.BLOCKFIELD_LAUNCHER_NAME || 'BlockfieldLauncher' }}
+          BLOCKFIELD_MINECRAFT_VERSION: ${{ vars.BLOCKFIELD_MINECRAFT_VERSION || '1.21.1' }}
+          BLOCKFIELD_DEFAULT_RAM_MB: ${{ vars.BLOCKFIELD_DEFAULT_RAM_MB || '4096' }}
+          BLOCKFIELD_AUTO_UPDATE: ${{ vars.BLOCKFIELD_AUTO_UPDATE || 'true' }}
+          BLOCKFIELD_DEFAULT_LANG: ${{ vars.BLOCKFIELD_DEFAULT_LANG || 'en' }}
+        run: |
+          set -euo pipefail
+          cd native/app
+          cargo build --locked --release --bin blockfield-native
+          cd ../..
+          # Pre-warm the release signer in `. -> target` so tags reuse it too.
+          cargo build --locked --release -p blockfield-sign
