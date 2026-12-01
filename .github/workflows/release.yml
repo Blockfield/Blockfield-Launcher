@@ -76,8 +76,14 @@ jobs:
             if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
           }
           if ($lld) {
-            & $lld /help | Out-Null
-            if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            try {
+              & $lld /help *>$null
+              if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            } catch {
+              Write-Host "lld-link probe failed: $_"
+            } finally {
+              $global:LASTEXITCODE = 0
+            }
           }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -212,8 +218,14 @@ jobs:
             if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
           }
           if ($lld) {
-            & $lld /help | Out-Null
-            if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            try {
+              & $lld /help *>$null
+              if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+            } catch {
+              Write-Host "lld-link probe failed: $_"
+            } finally {
+              $global:LASTEXITCODE = 0
+            }
           }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
