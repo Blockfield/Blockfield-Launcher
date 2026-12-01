@@ -355,9 +355,14 @@ class PackageNativeWindowsTests(unittest.TestCase):
         )
         self.assertIn('<Directory Id="ProgramFiles64Folder">', wxs)
         self.assertNotIn("LocalAppDataFolder", wxs)
-        self.assertNotIn('Root="HKCU"', wxs)
-        self.assertIn('Root="HKLM"', wxs)
-        self.assertIn('<Property Id="REINSTALLMODE" Value="amus" />', wxs)
+        self.assertIn('Root="HKLM" Key="Software\\Classes\\blockfield"', wxs)
+        self.assertIn(
+            'Root="HKLM" Key="Software\\Classes\\discord-$(var.DiscordAppId)"', wxs
+        )
+        self.assertRegex(
+            wxs,
+            r'StartMenuShortcutComponent[\s\S]*Root="HKCU"[\s\S]*Name="StartMenuShortcut"',
+        )
         self.assertIn('<Property Id="AUTOLAUNCHAPP" Secure="yes" />', wxs)
         self.assertIn('<Property Id="LAUNCHAPPARGS" Secure="yes" />', wxs)
         self.assertRegex(
