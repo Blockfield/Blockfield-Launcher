@@ -20,9 +20,6 @@ jobs:
     name: Quality gates (${{ matrix.os }})
     timeout-minutes: 20
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      actions: read # same-tree lookup reads standards.yml runs and artifacts
     strategy:
       fail-fast: false
       matrix:
@@ -43,23 +40,6 @@ jobs:
           if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
           if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
           try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
-      # Reuse the standards.yml verdict for the same tree: trust only green push
-      # runs on main (never PR artifacts) before skipping duplicate heavy checks.
-      - name: Check for green standards run of the same tree
-        id: same
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tree=$(git rev-parse "HEAD^{tree}")
-          tested=false
-          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/standards.yml/runs?event=push&branch=main&status=success&per_page=30" --jq '.workflow_runs[].head_sha' 2>/dev/null || true)
-          for sha in $runs; do
-            t=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${sha}" --jq '.tree.sha' 2>/dev/null || true)
-            if [ -n "$t" ] && [ "$t" = "$tree" ]; then tested=true; break; fi
-          done
-          echo "Same tree $tree already tested on main: $tested."
-          echo "tested=$tested" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.21.0'
@@ -100,7 +80,6 @@ jobs:
             if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
           }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: steps.same.outputs.tested != 'true'
         with:
           shared-key: core-quality-${{ matrix.os }}
           workspaces: . -> target
@@ -110,9 +89,7 @@ jobs:
           tool: cargo-audit
           fallback: none
       - run: just setup
-        if: steps.same.outputs.tested != 'true'
       - run: just check
-        if: steps.same.outputs.tested != 'true'
       - run: just version-check
       - run: just config-test
       - run: just cargo-audit
