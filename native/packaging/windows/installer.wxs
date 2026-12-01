@@ -9,7 +9,7 @@
   <?else?>
     <?define ProductDisplayName = "Blockfield Launcher" ?>
     <?define ProductSlug = "blockfield-launcher" ?>
-    <?define UpgradeCodeGuid = "7B2C4A91-6D1E-4F3A-9C82-E5A14B0F3D89" ?>
+    <?define UpgradeCodeGuid = "01DB3BDD-CD8F-5CAA-A3D1-A6C6760CF502" ?>
     <?define MainExecCompGuid = "4D8F1E22-9A5C-4B73-8E16-2C9F0A6D4E11" ?>
     <?define ShortcutCompGuid = "C17A5D90-3E4B-48F2-A915-7D2E4B8C6A33" ?>
   <?endif?>
@@ -22,7 +22,7 @@
            UpgradeCode="$(var.UpgradeCodeGuid)">
     <Package InstallerVersion="500"
              Compressed="yes"
-             InstallScope="perUser"
+             InstallScope="perMachine"
              Description="$(var.ProductDisplayName)" />
 
     <MajorUpgrade AllowSameVersionUpgrades="yes"
@@ -30,12 +30,15 @@
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
+    <Property Id="AUTOLAUNCHAPP" Secure="yes" />
+    <Property Id="LAUNCHAPPARGS" Secure="yes" />
+
     <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://blockfield.pro" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
-      <Directory Id="LocalAppDataFolder">
+      <Directory Id="ProgramFiles64Folder">
         <Directory Id="INSTALLFOLDER" Name="$(var.ProductSlug)" />
       </Directory>
       <Directory Id="ProgramMenuFolder">
@@ -47,7 +50,7 @@
       <Component Id="MainExecutableComponent" Guid="$(var.MainExecCompGuid)">
         <File Id="MainExecutable" Name="$(var.ProductSlug).exe" Source="$(var.BinaryPath)" />
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
-        <RegistryValue Root="HKCU"
+        <RegistryValue Root="HKLM"
                        Key="Software\Blockfield\$(var.ProductSlug)"
                        Name="InstallDir"
                        Type="string"
@@ -57,19 +60,19 @@
 
       <?if $(var.DevBuild) != "1" ?>
       <Component Id="UriSchemesComponent" Guid="9E3B6C14-2F8A-4D51-B740-6A1E8D3C5F22">
-        <RegistryKey Root="HKCU" Key="Software\Classes\blockfield">
+        <RegistryKey Root="HKLM" Key="Software\Classes\blockfield">
           <RegistryValue Type="string" Value="URL:com.blockfield.launcher protocol" />
           <RegistryValue Name="URL Protocol" Type="string" Value="" />
           <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]$(var.ProductSlug).exe&quot;,0" />
           <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]$(var.ProductSlug).exe&quot; &quot;%1&quot;" />
         </RegistryKey>
-        <RegistryKey Root="HKCU" Key="Software\Classes\discord-$(var.DiscordAppId)">
+        <RegistryKey Root="HKLM" Key="Software\Classes\discord-$(var.DiscordAppId)">
           <RegistryValue Type="string" Value="URL:com.blockfield.launcher protocol" />
           <RegistryValue Name="URL Protocol" Type="string" Value="" />
           <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]$(var.ProductSlug).exe&quot;,0" />
           <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]$(var.ProductSlug).exe&quot; &quot;%1&quot;" />
         </RegistryKey>
-        <RegistryValue Root="HKCU"
+        <RegistryValue Root="HKLM"
                        Key="Software\Blockfield\$(var.ProductSlug)"
                        Name="UriSchemes"
                        Type="integer"
@@ -88,6 +91,7 @@
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="AppIcon.ico" />
         <RemoveFolder Id="RemoveProgramMenuDir" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <!-- WiX ICE38/ICE43/ICE57 require an HKCU KeyPath for non-advertised shortcuts under ProgramMenuFolder. -->
         <RegistryValue Root="HKCU"
                        Key="Software\Blockfield\$(var.ProductSlug)"
                        Name="StartMenuShortcut"
@@ -112,9 +116,16 @@
                   Execute="deferred"
                   Impersonate="yes"
                   Return="check" />
+    <CustomAction Id="LaunchApplication"
+                  FileKey="MainExecutable"
+                  ExeCommand="[LAUNCHAPPARGS]"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
 
     <InstallExecuteSequence>
       <Custom Action="RunUninstallCleanup" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="LaunchApplication" After="InstallFinalize">AUTOLAUNCHAPP AND AUTOLAUNCHAPP &lt;&gt; "0" AND AUTOLAUNCHAPP &lt;&gt; "false" AND AUTOLAUNCHAPP &lt;&gt; "False" AND NOT Installed</Custom>
     </InstallExecuteSequence>
   </Product>
 </Wix>

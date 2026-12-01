@@ -181,6 +181,31 @@ Function un.onInit
   ${EndIf}
 FunctionEnd
 
+Function .onInstSuccess
+  ; The Tauri updater runs passive/silent updates as
+  ; `<setup> /P /UPDATE /R /ARGS <args...>` and exits at once, so the Finish
+  ; page never shows: relaunch the new binary here with the passed args.
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    ClearErrors
+    ${GetOptions} $CMDLINE "/R" $R0
+    ${IfNot} ${Errors}
+      ClearErrors
+      ${GetOptions} $CMDLINE "/ARGS" $R1
+      ${If} ${Errors}
+        StrCpy $R1 ""
+      ${EndIf}
+      ; The installer runs as the current user (RequestExecutionLevel user),
+      ; so Exec already relaunches as that user.
+      ${If} $R1 != ""
+        Exec '"$INSTDIR\${MAINBINARYNAME}.exe" $R1'
+      ${Else}
+        Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 !macro RegisterScheme SCHEME
   WriteRegStr HKCU "Software\Classes\${SCHEME}" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\${SCHEME}" "" "URL:${BUNDLEID} protocol"
@@ -203,7 +228,7 @@ FunctionEnd
     ${If} $R0 != ""
       !insertmacro RestartManager_RegisterFile $R0 "${executablePath}"
       ${If} $0 = 0
-        System::Call 'RSTRTMGR::RmGetList(i R0, *i .r1, *i .r2, p 0, *i .r3) i .r0'
+        System::Call 'RSTRTMGR::RmGetList(i $R0, *i .r1, *i .r2, p 0, *i .r3) i .r0'
         ; ERROR_SUCCESS means no locking processes; ERROR_MORE_DATA means at least one.
         ${If} $0 = ${ERROR_MORE_DATA}
           IfSilent kill_${UniqueID} 0
@@ -211,7 +236,7 @@ FunctionEnd
             MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(AppRunningOkKill)" IDOK kill_${UniqueID} IDCANCEL cancel_${UniqueID}
           ${EndIf}
           kill_${UniqueID}:
-            System::Call 'RSTRTMGR::RmShutdown(i R0, i ${RmForceShutdown}, p 0) i .r0'
+            System::Call 'RSTRTMGR::RmShutdown(i $R0, i ${RmForceShutdown}, p 0) i .r0'
             ${If} $0 = 0
               Goto app_check_done_${UniqueID}
             ${Else}
@@ -234,6 +259,25 @@ FunctionEnd
 Section Install
   SetOutPath "$INSTDIR"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe"
+  ; The Tauri updater kills the running app via RestartManager and exits at
+  ; once, so the old exe can still be locked for a moment: retry the delete
+  ; briefly before writing the new binary.
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $R9 0
+    delete_retry:
+      ClearErrors
+      Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+      ${IfNot} ${Errors}
+        Goto delete_done
+      ${EndIf}
+      IntOp $R9 $R9 + 1
+      ${If} $R9 >= 20
+        Goto delete_done
+      ${EndIf}
+      Sleep 250
+      Goto delete_retry
+    delete_done:
+  ${EndIf}
   File "/oname=${MAINBINARYNAME}.exe" "${BINARY_PATH}"
 
   !ifndef DEV_BUILD
@@ -267,6 +311,7 @@ Section Install
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
+  WriteRegStr HKCU "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
   WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
@@ -330,6 +375,19 @@ Section Uninstall
     Delete "$DESKTOP\${DISPLAYNAME}.lnk"
     Delete "$SMPROGRAMS\${DISPLAYNAME}\${DISPLAYNAME}.lnk"
     RMDir "$SMPROGRAMS\${DISPLAYNAME}"
+    ; Legacy Tauri 1.0.31 shortcuts used PRODUCTNAME instead of DISPLAYNAME.
+    ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}"
+      RMDir "$SMPROGRAMS\${PRODUCTNAME}"
+    ${EndIf}
   ${EndIf}
 
   DeleteRegKey HKCU "${UNINSTKEY}"

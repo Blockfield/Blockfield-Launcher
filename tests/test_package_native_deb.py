@@ -292,7 +292,8 @@ class PackageNativeWindowsTests(unittest.TestCase):
         )
         self.assertRegex(win_script, r'"/INPUTCHARSET",\s*"UTF8"')
 
-        self.assertIn('InstallScope="perUser"', wxs)
+        self.assertIn('InstallScope="perMachine"', wxs)
+        self.assertNotIn('InstallScope="perUser"', wxs)
         self.assertNotIn("InstallPrivileges=", wxs)
         self.assertRegex(wxs, r'<MajorUpgrade\b[\s\S]*AllowSameVersionUpgrades="yes"')
         self.assertRegex(wxs, r'<MediaTemplate\s+EmbedCab="yes"\s*/>')
@@ -305,6 +306,72 @@ class PackageNativeWindowsTests(unittest.TestCase):
         self.assertRegex(
             wxs,
             r'<Custom\s+Action="RunUninstallCleanup"\s+Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>',
+        )
+
+    def test_windows_self_update_relaunch_and_upgrade(self):
+        pkg = ROOT / "native" / "packaging" / "windows"
+        nsis = (pkg / "installer.nsi").read_text(encoding="utf-8")
+        wxs = (pkg / "installer.wxs").read_text(encoding="utf-8")
+
+        # NSIS: passive/silent self-updates (`/P /UPDATE /R /ARGS ...`) relaunch.
+        self.assertRegex(nsis, r"(?m)^Function \.onInstSuccess$")
+        self.assertRegex(
+            nsis,
+            r"Function \.onInstSuccess[\s\S]*\$PassiveMode = 1[\s\S]*\$\{Silent\}",
+        )
+        self.assertRegex(
+            nsis, r'Function \.onInstSuccess[\s\S]*\$\{GetOptions\} \$CMDLINE "/R"'
+        )
+        self.assertRegex(
+            nsis, r'Function \.onInstSuccess[\s\S]*\$\{GetOptions\} \$CMDLINE "/ARGS"'
+        )
+        self.assertRegex(
+            nsis,
+            r'Function \.onInstSuccess[\s\S]*Exec \'"\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"',
+        )
+        # RestartManager handle passes the live variable, and the locked exe
+        # is retried briefly before the new binary is written.
+        self.assertIn("RmGetList(i $R0,", nsis)
+        self.assertIn("RmShutdown(i $R0,", nsis)
+        self.assertRegex(
+            nsis,
+            r'Delete "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"[\s\S]*Sleep 250[\s\S]*File "/oname=',
+        )
+        self.assertIn('"MainBinaryName" "${MAINBINARYNAME}.exe"', nsis)
+        # True uninstall also drops legacy Tauri 1.0.31 PRODUCTNAME shortcuts.
+        self.assertIn('"$DESKTOP\\${PRODUCTNAME}.lnk"', nsis)
+        self.assertIn('"$SMPROGRAMS\\${PRODUCTNAME}.lnk"', nsis)
+        self.assertIn('"$SMPROGRAMS\\${PRODUCTNAME}\\${PRODUCTNAME}.lnk"', nsis)
+
+        # WiX: same per-machine UpgradeCode as the Tauri 1.0.31 MSI so the
+        # MajorUpgrade replaces it instead of installing side-by-side.
+        self.assertIn(
+            '<?define UpgradeCodeGuid = "01DB3BDD-CD8F-5CAA-A3D1-A6C6760CF502" ?>',
+            wxs,
+        )
+        self.assertIn(
+            '<?define UpgradeCodeGuid = "A8F3D192-4C7B-4E15-9A63-1D2E5F8A7B40" ?>',
+            wxs,
+        )
+        self.assertIn('<Directory Id="ProgramFiles64Folder">', wxs)
+        self.assertNotIn("LocalAppDataFolder", wxs)
+        self.assertIn('Root="HKLM" Key="Software\\Classes\\blockfield"', wxs)
+        self.assertIn(
+            'Root="HKLM" Key="Software\\Classes\\discord-$(var.DiscordAppId)"', wxs
+        )
+        self.assertRegex(
+            wxs,
+            r'StartMenuShortcutComponent[\s\S]*Root="HKCU"[\s\S]*Name="StartMenuShortcut"',
+        )
+        self.assertIn('<Property Id="AUTOLAUNCHAPP" Secure="yes" />', wxs)
+        self.assertIn('<Property Id="LAUNCHAPPARGS" Secure="yes" />', wxs)
+        self.assertRegex(
+            wxs,
+            r'<CustomAction\s+Id="LaunchApplication"[\s\S]*FileKey="MainExecutable"[\s\S]*ExeCommand="\[LAUNCHAPPARGS\]"[\s\S]*Execute="immediate"[\s\S]*Impersonate="yes"[\s\S]*Return="asyncNoWait"',
+        )
+        self.assertRegex(
+            wxs,
+            r'<Custom\s+Action="LaunchApplication"\s+After="InstallFinalize">AUTOLAUNCHAPP AND AUTOLAUNCHAPP &lt;&gt; "0"',
         )
 
 
