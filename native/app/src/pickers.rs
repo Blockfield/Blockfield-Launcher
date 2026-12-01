@@ -122,11 +122,8 @@ mod tests {
     use super::*;
 
     fn init() {
-        use std::sync::Once;
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            i_slint_backend_testing::init_no_event_loop();
-        });
+        // Testing backend is thread-local; call per test thread instead of Once.
+        i_slint_backend_testing::init_no_event_loop();
     }
 
     #[test]

@@ -383,6 +383,9 @@ mod tests {
     fn window_identity_defaults_and_app_ids_match_desktop_entries() {
         assert_eq!(xdg_app_id(false), "blockfield-launcher");
         assert_eq!(xdg_app_id(true), "blockfield-launcher-dev");
+        let desktop = include_str!("../assets/blockfield-launcher.desktop");
+        assert!(desktop.contains(&format!("StartupWMClass={}\n", xdg_app_id(false))));
+        assert!(desktop.contains(&format!("Icon={}\n", xdg_app_id(false))));
         i_slint_backend_testing::init_no_event_loop();
         let app = AppWindow::new().expect("window");
         assert_eq!(app.get_chrome_title(), "BLOCKFIELD LAUNCHER");
