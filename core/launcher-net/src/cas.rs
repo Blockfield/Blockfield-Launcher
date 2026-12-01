@@ -118,6 +118,14 @@ pub fn put_sha1_from_partial(cas_root: &Path, partial: &Path, sha1: &str) -> io:
     store_partial_at(partial, &dest, sha1, true)
 }
 
+/// Best-effort ingest of an already-activated verified SHA-1 runtime artifact into CAS,
+/// leaving `source` untouched.
+pub fn ingest_sha1_existing(cas_root: &Path, source: &Path, sha1: &str) -> io::Result<PathBuf> {
+    let dest = sha1_object_path(cas_root, sha1)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid sha1"))?;
+    ingest_existing_at(source, &dest, sha1, true)
+}
+
 pub fn materialize_sha1_immutable(
     cas_root: &Path,
     sha1: &str,
@@ -251,38 +259,47 @@ pub fn put_from_partial(cas_root: &Path, partial: &Path, sha256: &str) -> io::Re
 pub fn ingest_existing(cas_root: &Path, source: &Path, sha256: &str) -> io::Result<PathBuf> {
     let dest = object_path(cas_root, sha256)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid sha256"))?;
-    if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
-        if verify_object_file(&dest, sha256, false) {
-            return Ok(dest);
+    ingest_existing_at(source, &dest, sha256, false)
+}
+
+fn ingest_existing_at(
+    source: &Path,
+    dest: &Path,
+    expected_hash: &str,
+    is_sha1: bool,
+) -> io::Result<PathBuf> {
+    if dest.exists() || fs::symlink_metadata(dest).is_ok() {
+        if verify_object_file(dest, expected_hash, is_sha1) {
+            return Ok(dest.to_path_buf());
         }
-        let _ = fs::remove_file(&dest);
+        let _ = fs::remove_file(dest);
     }
     if let Some(parent) = dest.parent() {
         if !parent.is_dir() {
             fs::create_dir_all(parent)?;
         }
     }
-    if fs::hard_link(source, &dest).is_ok() {
-        return Ok(dest);
+    if fs::hard_link(source, dest).is_ok() {
+        return Ok(dest.to_path_buf());
     }
-    if verify_object_file(&dest, sha256, false) {
-        return Ok(dest);
+    if verify_object_file(dest, expected_hash, is_sha1) {
+        return Ok(dest.to_path_buf());
     }
-    let _ = fs::remove_file(&dest);
+    let _ = fs::remove_file(dest);
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dest.with_extension(format!("ingest-{}-{seq}", std::process::id()));
     if let Err(err) = fs::copy(source, &tmp) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    if let Err(err) = fs::rename(&tmp, &dest) {
+    if let Err(err) = fs::rename(&tmp, dest) {
         let _ = fs::remove_file(&tmp);
-        if verify_object_file(&dest, sha256, false) {
-            return Ok(dest);
+        if verify_object_file(dest, expected_hash, is_sha1) {
+            return Ok(dest.to_path_buf());
         }
         return Err(err);
     }
-    Ok(dest)
+    Ok(dest.to_path_buf())
 }
 
 /// Materialize an immutable CAS object at `dest` via hardlink (falling back to copy
@@ -355,47 +372,54 @@ pub fn gc_unreferenced(
     referenced: &HashSet<String>,
     max_orphan_bytes: u64,
 ) -> GcStats {
-    let sha_dir = cas_root.join("sha256");
-    let Ok(buckets) = fs::read_dir(&sha_dir) else {
-        return GcStats::default();
-    };
     let mut orphans: Vec<(u128, u64, PathBuf)> = Vec::new();
-    for bucket in buckets.flatten() {
-        let bucket_path = bucket.path();
-        if !fs::symlink_metadata(&bucket_path)
-            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-        {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&bucket_path) else {
+    for (subdir, is_sha1) in [("sha256", false), ("sha1", true)] {
+        let store_dir = cas_root.join(subdir);
+        let Ok(buckets) = fs::read_dir(&store_dir) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+        for bucket in buckets.flatten() {
+            let bucket_path = bucket.path();
+            if !fs::symlink_metadata(&bucket_path)
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&bucket_path) else {
                 continue;
             };
-            if !valid_sha256_hex(&name) {
-                continue;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                let valid_name = if is_sha1 {
+                    valid_sha1_hex(&name)
+                } else {
+                    valid_sha256_hex(&name)
+                };
+                if !valid_name {
+                    continue;
+                }
+                if referenced.contains(&name) {
+                    continue;
+                }
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.file_type().is_symlink() {
+                    continue;
+                }
+                if is_hardlinked_elsewhere(&meta) {
+                    continue;
+                }
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                orphans.push((mtime_ns, meta.len(), path));
             }
-            if referenced.contains(&name) {
-                continue;
-            }
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                continue;
-            }
-            if is_hardlinked_elsewhere(&meta) {
-                continue;
-            }
-            let mtime_ns = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            orphans.push((mtime_ns, meta.len(), path));
         }
     }
     let total_orphan: u64 = orphans.iter().map(|(_, sz, _)| *sz).sum();

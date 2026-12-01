@@ -320,7 +320,7 @@ fn build_fixture() -> PackFixture {
             let sha256 = hex_digest(&sha2::Sha256::digest(bytes));
             let sha512 = hex_digest(&sha2::Sha512::digest(bytes));
             let pw = format!(
-                "name = \"{fname}\"\nfilename = \"{fname}\"\nside = \"both\"\n\n[download]\nurl = \"https://blockfield.pro/files/mods/{fname}\"\nhash-format = \"sha512\"\nhash = \"{sha512}\"\n"
+                "name = \"{fname}\"\nfilename = \"{fname}\"\nside = \"both\"\n\n[download]\nurl = \"files/mods/{fname}\"\nhash-format = \"sha512\"\nhash = \"{sha512}\"\n"
             );
             let pw_sha = hex_digest(&sha2::Sha256::digest(pw.as_bytes()));
             index_toml.push_str(&format!(

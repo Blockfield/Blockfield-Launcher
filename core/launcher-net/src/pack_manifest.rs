@@ -454,7 +454,10 @@ fn parse_index_toml(text: &str) -> Result<(String, Vec<IndexEntry>), String> {
         if line.is_empty() {
             continue;
         }
-        if line == "[[files]]" {
+        if line.starts_with("[[")
+            && line.ends_with("]]")
+            && line[2..line.len() - 2].trim() == "files"
+        {
             if let Some(entry) = current.take() {
                 if !entry.file.is_empty() {
                     entries.push(entry);
@@ -488,6 +491,9 @@ fn parse_index_toml(text: &str) -> Result<(String, Vec<IndexEntry>), String> {
         if !entry.file.is_empty() {
             entries.push(entry);
         }
+    }
+    if entries.is_empty() {
+        return Err("Malformed or empty legacy index.toml".to_string());
     }
     Ok((default_fmt, entries))
 }
@@ -694,7 +700,7 @@ async fn load_legacy_packwiz_manifest(
                         hash: pw.hash,
                         fallback_path,
                         side: pw.side,
-                        preserve: false,
+                        preserve: entry.preserve,
                         in_small_bundle: false,
                         chunked: false,
                     }))
@@ -735,10 +741,17 @@ pub fn candidate_urls_for_file(
             out.push((mirror.name.clone(), url));
         }
     }
-    let fallback_url = if entry.fallback_path.starts_with("https://")
-        || (cfg!(debug_assertions) && entry.fallback_path.starts_with("http://"))
-    {
+    let fallback_url = if entry.fallback_path.starts_with("https://") {
         Ok(entry.fallback_path.clone())
+    } else if entry.fallback_path.starts_with("http://") {
+        if cfg!(debug_assertions) {
+            Ok(entry.fallback_path.clone())
+        } else {
+            Err(format!(
+                "Refused insecure HTTP fallback URL in release build: {}",
+                entry.fallback_path
+            ))
+        }
     } else {
         join_pack_url(base_dir, &entry.fallback_path)
     };

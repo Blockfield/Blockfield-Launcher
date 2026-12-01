@@ -681,7 +681,9 @@ impl Downloader {
                 }
             };
             let status = response.status();
-            if status == reqwest::StatusCode::OK {
+            if status == reqwest::StatusCode::OK
+                || status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+            {
                 return Err(DownloadError::Other("RANGE_UNSUPPORTED".into()));
             }
             if status != reqwest::StatusCode::PARTIAL_CONTENT {

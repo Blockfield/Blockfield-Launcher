@@ -59,6 +59,9 @@ pub struct PackLocalState {
     pub version: String,
     pub index_hash: String,
     pub files: BTreeMap<String, LocalFileEntry>,
+    /// Obsolete files whose deletion failed on a previous sync and must be retried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_removals: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -274,7 +277,42 @@ pub fn check_installed_pack(
             bad.push(rel);
         }
     }
+    for stale in &state.pending_removals {
+        if valid_relative(stale) && game_dir.join(stale).exists() {
+            bad.push(stale.clone());
+        }
+    }
     (true, bad)
+}
+
+#[cfg(unix)]
+fn detach_hardlink_if_shared(path: &Path) -> Option<(u128, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.nlink() <= 1 {
+        return None;
+    }
+    static DETACH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = DETACH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(format!(".detach-{}-{seq}", std::process::id()));
+    let tmp = PathBuf::from(tmp_name);
+    let mut reader = fs::File::open(path).ok()?;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .ok()?;
+    if std::io::copy(&mut reader, &mut writer).is_err() || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return None;
+    }
+    file_stat_basic(path)
+}
+
+#[cfg(not(unix))]
+fn detach_hardlink_if_shared(_path: &Path) -> Option<(u128, u64)> {
+    None
 }
 
 /// Check if an entry on disk already matches the target manifest entry without re-downloading.
@@ -285,8 +323,14 @@ fn disk_entry_matches(
     force_verify: bool,
 ) -> Option<(u128, u64, String)> {
     let path = safe_pack_path(game_dir, &entry.path).ok()?;
-    let (mtime_ns, size) = file_stat_basic(&path)?;
+    let (mut mtime_ns, mut size) = file_stat_basic(&path)?;
     if entry.preserve {
+        // If a previously immutable hardlinked file transitioned to preserve=true,
+        // detach it into a private copy so player edits never mutate CAS or sibling profiles.
+        if let Some((new_mtime, new_size)) = detach_hardlink_if_shared(&path) {
+            mtime_ns = new_mtime;
+            size = new_size;
+        }
         // Preserved user configs stay untouched whenever the file already exists on disk.
         let sha = prev_state
             .and_then(|s| s.files.get(&entry.path))
@@ -350,6 +394,9 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         opts.downloader.client(),
     )
     .await?;
+    if opts.downloader.cancel_flag.load(Ordering::SeqCst) {
+        return Err("Download cancelled".to_string());
+    }
 
     if let Some(primary) = mirrors.first() {
         (opts.on_mirror)(primary.name.clone(), primary.speed_mb_s.clone());
@@ -369,6 +416,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     let prev_clone = prev_state.clone();
     let manifest_files = manifest.files.clone();
     let force_verify = opts.force_verify;
+    let cancel_for_scan = opts.downloader.cancel_flag.clone();
 
     struct ScanResult {
         satisfied: BTreeMap<String, LocalFileEntry>,
@@ -388,6 +436,9 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         let mut corrupt_found = Vec::new();
 
         for entry in manifest_files {
+            if cancel_for_scan.load(Ordering::SeqCst) {
+                return Err("Download cancelled".to_string());
+            }
             if entry.side == "server" {
                 continue;
             }
@@ -672,10 +723,26 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         Ok::<_, String>((results, bytes_dl, bytes_delta_saved, delta_count))
     };
 
-    let (
-        (bundle_entries, bundle_bytes, bundle_fell_back),
-        (large_entries, large_bytes, delta_saved, delta_count),
-    ) = tokio::try_join!(bundle_fut, large_fut)?;
+    // Await both branches to quiesce before returning on error so the blocking bundle
+    // extractor never outlives sync_pack or overlaps a subsequent retry.
+    let (bundle_res, large_res) = tokio::join!(
+        async {
+            let res = bundle_fut.await;
+            if res.is_err() {
+                opts.downloader.cancel();
+            }
+            res
+        },
+        async {
+            let res = large_fut.await;
+            if res.is_err() {
+                opts.downloader.cancel();
+            }
+            res
+        },
+    );
+    let (bundle_entries, bundle_bytes, bundle_fell_back) = bundle_res?;
+    let (large_entries, large_bytes, delta_saved, delta_count) = large_res?;
 
     if use_small_bundle && !bundle_fell_back {
         report.used_small_bundle = true;
@@ -743,7 +810,11 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         }
     }
 
-    // 6. Prune obsolete files from previous state (or legacy packwiz.json on first migration).
+    if opts.downloader.cancel_flag.load(Ordering::SeqCst) {
+        return Err("Download cancelled".to_string());
+    }
+
+    // 6. Prune obsolete files from previous state (including any pending removals or legacy packwiz.json).
     let active_paths: HashSet<String> = new_state_files.keys().cloned().collect();
     let mut old_entries: Vec<(String, bool)> = prev_state
         .as_ref()
@@ -751,6 +822,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             s.files
                 .iter()
                 .map(|(k, v)| (k.clone(), v.preserve))
+                .chain(s.pending_removals.iter().map(|p| (p.clone(), false)))
                 .collect()
         })
         .unwrap_or_default();
@@ -762,9 +834,10 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                 .map(|p| (p, false)),
         );
     }
-    let mut failed_prunes: Vec<(String, LocalFileEntry)> = Vec::new();
+    let mut pending_removals: Vec<String> = Vec::new();
+    let mut seen_old: HashSet<String> = HashSet::new();
     for (old, was_preserved) in old_entries {
-        if active_paths.contains(&old) || !valid_relative(&old) {
+        if !seen_old.insert(old.clone()) || active_paths.contains(&old) || !valid_relative(&old) {
             continue;
         }
         if was_preserved || installed_files::is_game_mutable(&old) {
@@ -788,33 +861,28 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                     cur = dir.parent();
                 }
             } else if target.exists() {
-                // Retain unpruned obsolete file in state so the next sync retries deleting it.
-                failed_prunes.push((
-                    old,
-                    LocalFileEntry {
-                        size: 0,
-                        mtime_ns: 0,
-                        sha256: String::new(),
-                        preserve: false,
-                    },
-                ));
+                pending_removals.push(old);
             }
         }
     }
 
     // 7. Persist unified state FIRST (before deleting legacy packwiz.json), then clean up
     // legacy artifacts, record launcher-owned files in installed-files.json, and run CAS GC.
-    let mut persisted_files = new_state_files.clone();
-    for (rel, entry) in failed_prunes {
-        persisted_files.entry(rel).or_insert(entry);
-    }
     let final_state = PackLocalState {
         schema: 1,
         version: manifest.version.clone(),
         index_hash: manifest.index_hash.clone(),
-        files: persisted_files,
+        files: new_state_files.clone(),
+        pending_removals: pending_removals.clone(),
     };
     save_local_state(opts.game_dir, &final_state)?;
+
+    if !pending_removals.is_empty() {
+        return Err(format!(
+            "Не удалось удалить устаревшие файлы модпака ({}): закройте игру и повторите обновление",
+            pending_removals.join(", ")
+        ));
+    }
 
     // Remove legacy packwiz artifacts only AFTER the replacement native state is committed.
     for obsolete in [
@@ -943,6 +1011,7 @@ async fn fetch_and_extract_small_bundle(
     // Extract only the needed entries on a blocking worker thread.
     let game_dir_owned = game_dir.to_path_buf();
     let cas_root_owned = cas_root.to_path_buf();
+    let cancel_flag = downloader.cancel_flag.clone();
     let needed_map: HashMap<String, PackManifestFile> = needed_files
         .iter()
         .map(|f| (f.path.clone(), f.clone()))
@@ -961,8 +1030,13 @@ async fn fetch_and_extract_small_bundle(
         let mut pending: HashSet<String> = needed_map.keys().cloned().collect();
         let mut total_extracted = 0u64;
         let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+        static BUNDLE_STAGE_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
 
         for entry in entries {
+            if cancel_flag.load(Ordering::SeqCst) {
+                return Err("Download cancelled".to_string());
+            }
             let mut entry = entry.map_err(|e| format!("Bundle entry error: {e}"))?;
             if !entry.header().entry_type().is_file() {
                 continue;
@@ -1012,8 +1086,14 @@ async fn fetch_and_extract_small_bundle(
                         .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
                 }
             }
-            let partial = crate::download::partial_path(&dest);
-            let out = fs::File::create(&partial)
+            let seq = BUNDLE_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let mut stage_name = dest.as_os_str().to_os_string();
+            stage_name.push(format!(".bundle-{}-{seq}.part", std::process::id()));
+            let partial = PathBuf::from(stage_name);
+            let out = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&partial)
                 .map_err(|e| format!("Failed to create {}: {e}", partial.display()))?;
             let mut writer = BufWriter::with_capacity(64 * 1024, out);
             let mut hasher = <sha2::Sha256 as sha2::Digest>::new();

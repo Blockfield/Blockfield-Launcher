@@ -955,43 +955,16 @@ async fn download_missing_artifacts(
                         digests.sha1.as_deref(),
                         &file_label,
                     )?;
-                    let activated_via_cas = if let Some(expected_sha1) = artifact.sha1.as_deref() {
-                        if crate::cas::put_sha1_from_partial(&cas_root, &partial, expected_sha1)
-                            .is_ok()
-                        {
-                            match crate::cas::materialize_sha1_immutable(
-                                &cas_root,
-                                expected_sha1,
-                                &dest,
-                                digests.sha256.as_deref(),
-                            ) {
-                                Ok(true) => true,
-                                Ok(false) => {
-                                    return Err(format!(
-                                        "Failed to materialize {} from CAS: object missing",
-                                        dest.display()
-                                    ));
-                                }
-                                Err(e) => {
-                                    return Err(format!(
-                                        "Failed to materialize {} from CAS: {e}",
-                                        dest.display()
-                                    ));
-                                }
-                            }
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    if !activated_via_cas {
-                        crate::download::activate_partial_with_sha256(
-                            &partial,
-                            &dest,
-                            digests.sha256.as_deref(),
-                        )
-                        .map_err(|e| format!("Failed to activate {}: {}", dest.display(), e))?;
+                    // Activate verified download directly into profile first so a CAS I/O hiccup
+                    // can never fail an already-verified download, then populate CAS best-effort.
+                    crate::download::activate_partial_with_sha256(
+                        &partial,
+                        &dest,
+                        digests.sha256.as_deref(),
+                    )
+                    .map_err(|e| format!("Failed to activate {}: {}", dest.display(), e))?;
+                    if let Some(expected_sha1) = artifact.sha1.as_deref() {
+                        let _ = crate::cas::ingest_sha1_existing(&cas_root, &dest, expected_sha1);
                     }
                     let marker = artifact.sha1.as_deref().and_then(|expected| {
                         file_identity(&dest).map(|(mtime_ns, size)| {
