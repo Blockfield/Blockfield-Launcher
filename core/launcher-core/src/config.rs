@@ -442,6 +442,28 @@ pub fn valid_username(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+fn java_file_stamp(path: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((mtime_ns, meta.len()))
+}
+
+fn verified_java_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (u128, u64)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, (u128, u64)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn validate_runtime(config: &LauncherConfig) -> Result<(), String> {
     validate_ram(config.ram_mb, total_memory_mb())?;
 
@@ -454,6 +476,17 @@ fn validate_runtime(config: &LauncherConfig) -> Result<(), String> {
         if !path.is_file() {
             return Err("Selected Java executable does not exist".to_string());
         }
+        let stamp = java_file_stamp(path);
+        if let Some(stamp) = stamp {
+            if verified_java_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(path)
+                == Some(&stamp)
+            {
+                return Ok(());
+            }
+        }
         let output = crate::host_env::command(path)
             .arg("-version")
             .output()
@@ -461,6 +494,12 @@ fn validate_runtime(config: &LauncherConfig) -> Result<(), String> {
         let version = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() || !(version.contains("\"17") || version.contains("\"21")) {
             return Err("Selected Java must be a working Java 17 or 21 runtime".to_string());
+        }
+        if let Some(stamp) = stamp {
+            verified_java_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(path.to_path_buf(), stamp);
         }
     }
     Ok(())
@@ -909,5 +948,47 @@ mod tests {
         };
         validate_config(&config).unwrap();
         assert!((2048..=max_ram_mb()).contains(&config.ram_mb));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_runtime_caches_java_check_and_invalidates_on_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let count_file = dir.path().join("invocations");
+        let java_bin = dir.path().join("fake-java");
+        let write_script = |version_line: &str| {
+            let script = format!(
+                "#!/bin/sh\nprintf x >> \"{}\"\necho '{}' >&2\n",
+                count_file.display(),
+                version_line
+            );
+            std::fs::write(&java_bin, script).unwrap();
+            std::fs::set_permissions(&java_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        write_script("openjdk version \"21.0.5\" 2024-10-15");
+        let config = LauncherConfig {
+            java_path: java_bin.to_string_lossy().into_owned(),
+            ..LauncherConfig::default()
+        };
+        validate_runtime(&config).unwrap();
+        validate_runtime(&config).unwrap();
+        assert_eq!(
+            std::fs::read(&count_file).unwrap().len(),
+            1,
+            "second validation of unchanged Java binary must hit cache"
+        );
+
+        // Replacing the binary with an unsupported version invalidates the cache.
+        write_script("java version \"1.8.0_401\"");
+        std::fs::File::options()
+            .write(true)
+            .open(&java_bin)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        assert!(validate_runtime(&config).is_err());
+        assert_eq!(std::fs::read(&count_file).unwrap().len(), 2);
     }
 }

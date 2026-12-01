@@ -138,16 +138,18 @@ fn is_skippable_legal_symlink(entry_name: &str, link_target: Option<&Path>) -> b
     !resolved.is_empty()
 }
 
-/// In-process tar.gz extraction applying the same entry guards as the zip path.
-/// Replaces the former system `tar -xzf` call, which extracted absolute paths,
-/// `..` and symlinks without checks.
+/// In-process single-pass tar.gz extraction applying the same entry guards as
+/// the zip path. Decompresses the gzip stream once instead of twice; any
+/// failure mid-archive removes every path created under `dest_dir` so partial
+/// extractions never survive.
 fn extract_tar_gz_with_limits(
     archive_path: &Path,
     dest_dir: &Path,
     limits: &blockfield_shared::ArchiveLimits,
 ) -> Result<(), String> {
     use flate2::read::GzDecoder;
-    use std::io::Read;
+    use std::collections::HashSet;
+    use std::io::{BufReader, BufWriter, Read, Write};
 
     let compressed_bytes = std::fs::metadata(archive_path)
         .map_err(|e| format!("Failed to inspect archive: {e}"))?
@@ -155,19 +157,32 @@ fn extract_tar_gz_with_limits(
     if compressed_bytes == 0 || compressed_bytes > limits.max_compressed_bytes {
         return Err("Java archive is empty or exceeds the compressed-size limit".to_string());
     }
+    let avail_space =
+        fs2::available_space(dest_dir).map_err(|e| format!("Failed to inspect free space: {e}"))?;
+    if avail_space < limits.min_free_space_bytes {
+        return Err("Not enough free space to extract the Java archive safely".to_string());
+    }
 
-    // First pass: validate every entry before writing anything.
-    let mut count = 0usize;
-    let mut declared_total = 0u64;
-    {
+    let mut created_top: Vec<PathBuf> = Vec::new();
+    let mut created_top_seen: HashSet<PathBuf> = HashSet::new();
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    created_dirs.insert(dest_dir.to_path_buf());
+
+    let extract_result = (|| -> Result<usize, String> {
         let file = std::fs::File::open(archive_path)
             .map_err(|e| format!("Failed to open archive: {e}"))?;
-        let mut archive = tar::Archive::new(GzDecoder::new(file));
+        let reader = BufReader::with_capacity(256 * 1024, file);
+        let mut archive = tar::Archive::new(GzDecoder::new(reader));
         let entries = archive
             .entries()
             .map_err(|e| format!("Failed to read archive: {e}"))?;
+
+        let mut count = 0usize;
+        let mut declared_total = 0u64;
+        let mut actual_total = 0u64;
+
         for entry in entries {
-            let entry = entry.map_err(|e| format!("Archive entry error: {e}"))?;
+            let mut entry = entry.map_err(|e| format!("Archive entry error: {e}"))?;
             let header = entry.header().clone();
             let entry_type = header.entry_type();
             let name = entry
@@ -201,66 +216,26 @@ fn extract_tar_gz_with_limits(
                 }
                 return Err(format!("Unsupported archive entry: {name}"));
             }
-            let size = header
+            let expected = header
                 .size()
                 .map_err(|e| format!("Archive entry {name} error: {e}"))?;
-            if size > limits.max_entry_bytes {
+            if expected > limits.max_entry_bytes {
                 return Err(format!("Archive entry is too large: {name}"));
             }
             declared_total = declared_total
-                .checked_add(size)
+                .checked_add(expected)
                 .filter(|total| *total <= limits.max_uncompressed_bytes)
                 .ok_or_else(|| "Java archive exceeds the uncompressed-size limit".to_string())?;
             // tar.gz compresses the whole stream, so the ratio guard is global.
             if declared_total > compressed_bytes.saturating_mul(limits.max_compression_ratio) {
                 return Err(format!("Suspicious compression ratio: {name}"));
             }
+            if declared_total.saturating_add(limits.min_free_space_bytes) > avail_space {
+                return Err("Not enough free space to extract the Java archive safely".to_string());
+            }
             count += 1;
             if count > limits.max_entries {
                 return Err("Java archive contains too many entries".to_string());
-            }
-        }
-    }
-    let required_space = declared_total.saturating_add(limits.min_free_space_bytes);
-    if fs2::available_space(dest_dir).map_err(|e| format!("Failed to inspect free space: {e}"))?
-        < required_space
-    {
-        return Err("Not enough free space to extract the Java archive safely".to_string());
-    }
-
-    // Second pass: extract, re-checking paths and links.
-    let mut actual_total = 0u64;
-    {
-        let file = std::fs::File::open(archive_path)
-            .map_err(|e| format!("Failed to open archive: {e}"))?;
-        let mut archive = tar::Archive::new(GzDecoder::new(file));
-        let entries = archive
-            .entries()
-            .map_err(|e| format!("Failed to read archive: {e}"))?;
-        for entry in entries {
-            let mut entry = entry.map_err(|e| format!("Archive entry error: {e}"))?;
-            let entry_type = entry.header().entry_type();
-            let name = entry
-                .path()
-                .map_err(|e| format!("Archive entry name error: {e}"))?
-                .to_string_lossy()
-                .into_owned();
-            if !(entry_type.is_file() || entry_type.is_dir()) {
-                if entry_type.is_symlink() {
-                    let link_name = entry
-                        .link_name()
-                        .map_err(|e| format!("Archive symlink target error: {e}"))?;
-                    if entry.header().size().ok() == Some(0)
-                        && is_skippable_legal_symlink(&name, link_name.as_deref())
-                    {
-                        continue;
-                    }
-                    return Err(format!("Archive symlink rejected: {name}"));
-                }
-                if entry_type == tar::EntryType::Link {
-                    return Err(format!("Archive symlink rejected: {name}"));
-                }
-                return Err(format!("Unsupported archive entry: {name}"));
             }
             if entry_type.is_dir() {
                 continue;
@@ -279,23 +254,31 @@ fn extract_tar_gz_with_limits(
             if !dest.starts_with(dest_dir) {
                 return Err(format!("Unsafe archive entry rejected: {name}"));
             }
+            if let Some(first) = relative.components().next() {
+                let top = dest_dir.join(first.as_os_str());
+                if !top.exists() && created_top_seen.insert(top.clone()) {
+                    created_top.push(top);
+                }
+            }
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+                if created_dirs.insert(parent.to_path_buf()) {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+                }
             }
 
-            let expected = entry
-                .header()
-                .size()
-                .map_err(|e| format!("Archive entry {name} error: {e}"))?;
             // Only Unix applies permission bits; Windows has no mode to set.
             #[cfg(unix)]
-            let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
-            let mut out = std::fs::File::create(&dest)
+            let mode = header.mode().unwrap_or(0o644) & 0o777;
+            let out = std::fs::File::create(&dest)
                 .map_err(|e| format!("Failed to create {}: {e}", dest.display()))?;
+            let mut writer = BufWriter::with_capacity(64 * 1024, out);
             let mut take = (&mut entry as &mut dyn Read).take(expected.saturating_add(1));
-            let copied = std::io::copy(&mut take, &mut out)
+            let copied = std::io::copy(&mut take, &mut writer)
                 .map_err(|e| format!("Failed to extract {name}: {e}"))?;
+            writer
+                .flush()
+                .map_err(|e| format!("Failed to flush {name}: {e}"))?;
             actual_total = actual_total
                 .checked_add(copied)
                 .filter(|total| *total <= declared_total)
@@ -311,10 +294,21 @@ fn extract_tar_gz_with_limits(
                     .map_err(|e| format!("Failed to set mode {}: {e}", dest.display()))?;
             }
         }
-    }
+        Ok(count)
+    })();
 
-    log::info!("Extracted {count} entries to {}", dest_dir.display());
-    Ok(())
+    match extract_result {
+        Ok(count) => {
+            log::info!("Extracted {count} entries to {}", dest_dir.display());
+            Ok(())
+        }
+        Err(err) => {
+            for path in created_top {
+                let _ = remove_path(&path);
+            }
+            Err(err)
+        }
+    }
 }
 
 fn extract_archive_with_limits(
@@ -322,6 +316,9 @@ fn extract_archive_with_limits(
     dest_dir: &Path,
     limits: &blockfield_shared::ArchiveLimits,
 ) -> Result<(), String> {
+    use std::collections::HashSet;
+    use std::io::{BufReader, BufWriter, Write};
+
     let compressed_bytes = std::fs::metadata(archive_path)
         .map_err(|e| format!("Failed to inspect archive: {e}"))?
         .len();
@@ -330,8 +327,8 @@ fn extract_archive_with_limits(
     }
     let file =
         std::fs::File::open(archive_path).map_err(|e| format!("Failed to open archive: {e}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Failed to read archive: {e}"))?;
+    let mut archive = zip::ZipArchive::new(BufReader::with_capacity(256 * 1024, file))
+        .map_err(|e| format!("Failed to read archive: {e}"))?;
 
     if archive.len() > limits.max_entries {
         return Err("Java archive contains too many entries".to_string());
@@ -379,6 +376,8 @@ fn extract_archive_with_limits(
         return Err("Not enough free space to extract the Java archive safely".to_string());
     }
 
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+    created_dirs.insert(dest_dir.to_path_buf());
     let mut actual_total = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive
@@ -415,15 +414,21 @@ fn extract_archive_with_limits(
             .map_err(|_| format!("Unsafe archive entry rejected: {name}"))?;
         let dest = dest_dir.join(relative);
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+            if created_dirs.insert(parent.to_path_buf()) {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+            }
         }
 
-        let mut out = std::fs::File::create(&dest)
+        let out = std::fs::File::create(&dest)
             .map_err(|e| format!("Failed to create {}: {e}", dest.display()))?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, out);
         let expected = entry.size();
-        let copied = std::io::copy(&mut entry, &mut out)
+        let copied = std::io::copy(&mut entry, &mut writer)
             .map_err(|e| format!("Failed to extract {}: {e}", name))?;
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush {}: {e}", name))?;
         actual_total = actual_total
             .checked_add(copied)
             .filter(|total| *total <= declared_total)
@@ -933,5 +938,40 @@ mod tests {
             safe_relative_path("mods/a.jar").unwrap(),
             PathBuf::from("mods/a.jar")
         );
+    }
+
+    #[test]
+    fn tar_gz_single_pass_rolls_back_earlier_entries_on_mid_archive_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "blockfield-tar-rollback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let archive = root.join("broken.tar.gz");
+        let dest = root.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        write_tar_gz(
+            &archive,
+            &[
+                ("jdk-21/bin/java", b'0', 0o755, b"valid-first-entry", ""),
+                ("jdk-21/bin/escape", b'2', 0o777, b"", "/etc/passwd"),
+            ],
+        );
+        let limits = blockfield_shared::ArchiveLimits {
+            min_free_space_bytes: 0,
+            ..Default::default()
+        };
+        assert!(extract_tar_gz_with_limits(&archive, &dest, &limits)
+            .unwrap_err()
+            .contains("symlink"));
+        assert_eq!(
+            std::fs::read_dir(&dest).unwrap().count(),
+            0,
+            "earlier extracted entries must be cleaned up when a later entry fails"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

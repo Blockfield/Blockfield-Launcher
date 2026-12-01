@@ -322,11 +322,17 @@ async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, Str
 }
 
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("valid HTTP client")
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
+                .tcp_nodelay(true)
+                .build()
+                .expect("valid HTTP client")
+        })
+        .clone()
 }
 
 fn checked_username(username: &str) -> Result<&str, String> {

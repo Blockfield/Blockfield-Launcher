@@ -286,6 +286,7 @@ pub fn primary_failover_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .connect_timeout(PRIMARY_CONNECT_TIMEOUT)
             .timeout(PRIMARY_TOTAL_TIMEOUT)
+            .tcp_nodelay(true)
             .redirect(pack_redirect_policy(!cfg!(debug_assertions)))
             .build()
             .expect("valid HTTP client")
@@ -298,6 +299,7 @@ pub fn fallback_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .connect_timeout(FALLBACK_CONNECT_TIMEOUT)
             .timeout(FALLBACK_TOTAL_TIMEOUT)
+            .tcp_nodelay(true)
             .redirect(pack_redirect_policy(!cfg!(debug_assertions)))
             .build()
             .expect("valid HTTP client")
@@ -554,6 +556,77 @@ pub async fn fetch_launcher_info_with(
     )
     .await
     .map(|(_, info)| info)
+}
+
+/// Fetch `launcher.json` and `pack.toml` together. When `base` is healthy,
+/// speculatively fetches `{base}/pack.toml` concurrently with `{base}/launcher.json`
+/// to save a full network round-trip in the common case where `info.pack` lives
+/// next to `launcher.json`. Returns `(info, meta, resolved_pack_source)` where
+/// `resolved_pack_source` is `Some(url)` only when `url` is a real pack source
+/// (never the flat GitHub manifest fallback).
+pub async fn fetch_launcher_and_pack(
+    base: &str,
+) -> Result<(LauncherInfo, PackMeta, Option<String>), String> {
+    fetch_launcher_and_pack_with(
+        base,
+        default_health(),
+        primary_failover_client(),
+        fallback_client(),
+    )
+    .await
+}
+
+pub async fn fetch_launcher_and_pack_with(
+    base: &str,
+    health: &HostHealth,
+    primary_client: &reqwest::Client,
+    fallback_client: &reqwest::Client,
+) -> Result<(LauncherInfo, PackMeta, Option<String>), String> {
+    let speculative_pack_url = format!("{base}/pack.toml");
+    let speculate = !health.is_cooled_down(&speculative_pack_url);
+    let (info, speculative_meta) = if speculate {
+        let info_fut = fetch_launcher_info_with(base, health, primary_client, fallback_client);
+        let pack_fut = async {
+            fetch_once(primary_client, &speculative_pack_url)
+                .await
+                .and_then(|text| parse_pack_toml(&text))
+        };
+        let (info_res, pack_res) = tokio::join!(info_fut, pack_fut);
+        (info_res?, pack_res.ok())
+    } else {
+        let info = fetch_launcher_info_with(base, health, primary_client, fallback_client).await?;
+        (info, None)
+    };
+
+    let sources = info.pack_sources();
+    if let Some(meta) = speculative_meta {
+        if sources.first().copied() == Some(speculative_pack_url.as_str()) {
+            health.mark_healthy(&speculative_pack_url);
+            return Ok((info, meta, Some(speculative_pack_url)));
+        }
+    }
+
+    let github = sources
+        .first()
+        .and_then(|first| github_manifest_fallback(first));
+    let mut candidates: Vec<&str> = sources.clone();
+    if let Some(github) = github.as_deref() {
+        if !candidates.contains(&github) {
+            candidates.push(github);
+        }
+    }
+    let (answered_url, meta) = fetch_parsed_with_candidates(
+        &candidates,
+        health,
+        primary_client,
+        fallback_client,
+        parse_pack_toml,
+    )
+    .await?;
+    let resolved_pack_source = sources
+        .contains(&answered_url.as_str())
+        .then_some(answered_url);
+    Ok((info, meta, resolved_pack_source))
 }
 
 /// Fetch `pack.toml` metadata for a `LauncherInfo` using the shared
@@ -1472,5 +1545,141 @@ mod tests {
         let err = block_on(async { client.get(format!("http://{addr}/start")).send().await })
             .unwrap_err();
         assert!(err.is_redirect(), "{err:?}");
+    }
+
+    #[test]
+    fn fetch_launcher_and_pack_speculates_when_healthy_and_skips_when_cooled_down() {
+        let primary_pack_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let primary_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let primary_addr = primary_listener.local_addr().unwrap();
+        let primary_base = format!("http://{primary_addr}");
+
+        let mirror_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mirror_addr = mirror_listener.local_addr().unwrap();
+        let mirror_pack = format!("http://{mirror_addr}/pack.toml");
+
+        let launcher_body = serde_json::json!({
+            "pack": format!("{primary_base}/pack.toml"),
+            "packMirrors": [mirror_pack],
+            "server": "raknet;play.example:25566",
+            "installer": { "url": "https://example.invalid/a.jar", "sha256": "a" },
+            "bootstrap": { "url": "https://example.invalid/b.jar", "sha256": "b" },
+            "java": {}
+        })
+        .to_string();
+        let pack_body = concat!(
+            "name = \"Blockfield\"\n",
+            "version = \"2.0.0\"\n",
+            "[index]\n",
+            "hash = \"speculative-hash\"\n",
+            "[versions]\n",
+            "minecraft = \"1.21.1\"\n",
+            "fabric = \"0.16.0\"\n",
+        );
+
+        let hits_clone = primary_pack_hits.clone();
+        let launcher_for_primary = launcher_body.clone();
+        let _primary = std::thread::spawn(move || {
+            for stream in primary_listener.incoming().take(6).flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.starts_with("GET /pack.toml") {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    pack_body
+                } else {
+                    launcher_for_primary.as_str()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let _mirror = std::thread::spawn(move || {
+            for stream in mirror_listener.incoming().take(4).flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    pack_body.len(),
+                    pack_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let health = HostHealth::new();
+        let (info, meta, resolved) = block_on(fetch_launcher_and_pack_with(
+            &primary_base,
+            &health,
+            &client,
+            &client,
+        ))
+        .unwrap();
+        assert_eq!(info.pack, format!("{primary_base}/pack.toml"));
+        assert_eq!(meta.index_hash, "speculative-hash");
+        assert_eq!(resolved.as_deref(), Some(info.pack.as_str()));
+        assert_eq!(primary_pack_hits.load(Ordering::SeqCst), 1);
+
+        // When primary host is cooled down and launcher.json points to a mirror,
+        // speculative GET /pack.toml on the cooled-down base must be skipped.
+        let cooled_pack_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let cooled_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let cooled_addr = cooled_listener.local_addr().unwrap();
+        let cooled_base = format!("http://{cooled_addr}");
+        let cooled_launcher_body = serde_json::json!({
+            "pack": mirror_pack,
+            "server": "raknet;play.example:25566",
+            "installer": { "url": "https://example.invalid/a.jar", "sha256": "a" },
+            "bootstrap": { "url": "https://example.invalid/b.jar", "sha256": "b" },
+            "java": {}
+        })
+        .to_string();
+        let cooled_hits_clone = cooled_pack_hits.clone();
+        let _cooled = std::thread::spawn(move || {
+            for stream in cooled_listener.incoming().take(4).flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 1024];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.starts_with("GET /pack.toml") {
+                    cooled_hits_clone.fetch_add(1, Ordering::SeqCst);
+                    pack_body
+                } else {
+                    cooled_launcher_body.as_str()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        health.mark_unhealthy(&format!("{cooled_base}/pack.toml"));
+        let (_, meta2, resolved2) = block_on(fetch_launcher_and_pack_with(
+            &cooled_base,
+            &health,
+            &client,
+            &client,
+        ))
+        .unwrap();
+        assert_eq!(meta2.index_hash, "speculative-hash");
+        assert_eq!(resolved2.as_deref(), Some(mirror_pack.as_str()));
+        assert_eq!(
+            cooled_pack_hits.load(Ordering::SeqCst),
+            0,
+            "cooled-down base must not receive a speculative /pack.toml request"
+        );
     }
 }

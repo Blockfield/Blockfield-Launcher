@@ -21,6 +21,20 @@ const MOJANG_PROFILES: &str = "https://api.mojang.com";
 const MOJANG_SESSIONS: &str = "https://sessionserver.mojang.com";
 static MOJANG_SKIN_CHECKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+fn upload_client() -> reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(60))
+                .tcp_nodelay(true)
+                .build()
+                .expect("valid HTTP client")
+        })
+        .clone()
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkinUploadResult {
@@ -63,11 +77,7 @@ pub async fn upload_skin(
     }
 
     let base = super::account::drasl_base(skins_base.as_deref())?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = upload_client();
 
     let mut body = json!({ "skinModel": if slim { "slim" } else { "classic" } });
     if let Some(skin) = skin {
@@ -102,11 +112,7 @@ pub async fn preview_skin(
 ) -> Result<SkinPreview, String> {
     let username = username.trim().to_string();
     let base = super::account::drasl_base(skins_base.as_deref())?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = client();
 
     let mut preview = SkinPreview {
         skin: Some(format!(

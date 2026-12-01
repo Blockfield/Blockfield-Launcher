@@ -182,37 +182,82 @@ pub fn raknet_reachable(host: &str, port: u16) -> bool {
     }
 }
 
-/// Probe each resolved address in turn, binding the socket to that address's
-/// family (an IPv4 socket cannot send to an IPv6 address and vice versa).
-/// True on the first valid pong.
+/// Async wrapper running [`raknet_reachable`] off the Tokio worker thread.
+pub async fn raknet_reachable_async(host: String, port: u16) -> bool {
+    tokio::task::spawn_blocking(move || raknet_reachable(&host, port))
+        .await
+        .unwrap_or(false)
+}
+
+/// Probe all resolved addresses concurrently (happy-eyeballs style) within a
+/// single `PROBE_TIMEOUT` budget, binding each socket to that address's family.
+/// True as soon as the first valid pong arrives, so a dead IPv6 entry never
+/// stalls a live IPv4 listener by a full timeout.
 fn probe_addrs(addrs: impl Iterator<Item = std::net::SocketAddr>) -> bool {
+    let addrs: Vec<std::net::SocketAddr> = addrs.collect();
+    if addrs.is_empty() {
+        return false;
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as i64);
     let packet = build_ping(nanos, nanos ^ 0x5f3759df);
+    if addrs.len() == 1 {
+        let addr = addrs[0];
+        let bind = if addr.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        };
+        let Ok(socket) = UdpSocket::bind(bind) else {
+            return false;
+        };
+        if socket.set_read_timeout(Some(PROBE_TIMEOUT)).is_err() {
+            return false;
+        }
+        if socket.send_to(&packet, addr).is_err() {
+            return false;
+        }
+        let mut buf = [0u8; 1500];
+        return matches!(socket.recv_from(&mut buf), Ok((n, _)) if is_valid_pong(&buf[..n], nanos));
+    }
+
+    let mut sockets = Vec::with_capacity(addrs.len());
     for addr in addrs {
         let bind = if addr.is_ipv6() {
             "[::]:0"
         } else {
             "0.0.0.0:0"
         };
-        let socket = match UdpSocket::bind(bind) {
-            Ok(socket) => socket,
-            Err(_) => continue,
+        let Ok(socket) = UdpSocket::bind(bind) else {
+            continue;
         };
-        if socket.set_read_timeout(Some(PROBE_TIMEOUT)).is_err() {
+        if socket.set_nonblocking(true).is_err() {
             continue;
         }
-        if socket.send_to(&packet, addr).is_err() {
-            continue;
-        }
-        let mut buf = [0u8; 1500];
-        match socket.recv_from(&mut buf) {
-            Ok((n, _)) if is_valid_pong(&buf[..n], nanos) => return true,
-            _ => continue,
+        if socket.send_to(&packet, addr).is_ok() {
+            sockets.push(socket);
         }
     }
-    false
+    if sockets.is_empty() {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
+    let mut buf = [0u8; 1500];
+    loop {
+        for socket in &sockets {
+            if let Ok((n, _)) = socket.recv_from(&mut buf) {
+                if is_valid_pong(&buf[..n], nanos) {
+                    return true;
+                }
+            }
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
 }
 
 #[cfg(test)]

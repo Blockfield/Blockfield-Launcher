@@ -11,8 +11,79 @@ use crate::{LauncherAppState, PackState, VersionCheckResult};
 use launcher_core::config::ClientProfile;
 use launcher_net::pack::{LauncherInfo, PackMeta};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 pub const INSTALLED_VERSION_FILE: &str = ".blockfield-pack-version";
+
+/// Short TTL for reusing a freshly-fetched manifest across back-to-back steps
+/// (e.g. `check_modpack_version` -> `launch_game` or `download_modpack`).
+const RECENT_PACK_LAUNCH_TTL: Duration = Duration::from_secs(5);
+const RECENT_PACK_URL_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
+struct RecentPackFetch {
+    base_url: String,
+    state: PackState,
+    resolved_pack_url: Option<String>,
+    fetched_at: Instant,
+}
+
+fn profile_slot(profile: ClientProfile) -> usize {
+    match profile {
+        ClientProfile::Game => 0,
+        ClientProfile::Workshop => 1,
+    }
+}
+
+static RECENT_PACKS: LazyLock<Mutex<[Option<RecentPackFetch>; 2]>> =
+    LazyLock::new(|| Mutex::new([None, None]));
+
+pub(crate) fn record_recent_pack(
+    profile: ClientProfile,
+    base_url: String,
+    state: PackState,
+    resolved_pack_url: Option<String>,
+) {
+    RECENT_PACKS.lock().unwrap_or_else(|e| e.into_inner())[profile_slot(profile)] =
+        Some(RecentPackFetch {
+            base_url,
+            state,
+            resolved_pack_url,
+            fetched_at: Instant::now(),
+        });
+}
+
+/// Reuse a manifest fetched moments ago for the same profile and base URL
+/// (e.g. `main_ops` check immediately followed by `launch_game`).
+pub(crate) fn recent_pack_for_launch(profile: ClientProfile, base_url: &str) -> Option<PackState> {
+    let guard = RECENT_PACKS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard[profile_slot(profile)].as_ref()?;
+    if entry.base_url == base_url && entry.fetched_at.elapsed() < RECENT_PACK_LAUNCH_TTL {
+        Some(entry.state.clone())
+    } else {
+        None
+    }
+}
+
+/// Reuse the live pack-source URL already proven reachable during `check_modpack_version`
+/// so `download_modpack` / `verify_files` skips a redundant `pack.toml` probe.
+pub(crate) fn recent_resolved_pack_url(pack: &PackState) -> Option<(String, PackMeta)> {
+    let guard = RECENT_PACKS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = guard[profile_slot(pack.profile)].as_ref()?;
+    if entry.fetched_at.elapsed() >= RECENT_PACK_URL_TTL {
+        return None;
+    }
+    let url = entry.resolved_pack_url.as_ref()?;
+    if entry.state.meta == pack.meta
+        && pack.info.pack_sources().contains(&url.as_str())
+        && !launcher_net::pack::default_health().is_cooled_down(url)
+    {
+        Some((url.clone(), entry.state.meta.clone()))
+    } else {
+        None
+    }
+}
 
 /// The marker holds the installed `[index] hash`, then the pack version for display.
 /// Older markers hold only the version, so they mismatch once and trigger one update.
@@ -90,9 +161,16 @@ pub async fn check_modpack_version(
 ) -> Result<VersionCheckResult, String> {
     let profile = state.config.read().await.active_profile;
     let base = pack_base_url_for(profile)?;
-    let info = launcher_net::pack::fetch_launcher_info(&base).await?;
-    let meta = launcher_net::pack::fetch_pack_meta_for(&info).await?;
-    resolve_check(state, profile, base, info, meta, loader_ok).await
+    let (info, meta, resolved_pack_url) =
+        launcher_net::pack::fetch_launcher_and_pack(&base).await?;
+    let pack_snapshot = PackState {
+        profile,
+        info: info.clone(),
+        meta: meta.clone(),
+    };
+    let result = resolve_check(state, profile, base.clone(), info, meta, loader_ok).await?;
+    record_recent_pack(profile, base, pack_snapshot, resolved_pack_url);
+    Ok(result)
 }
 
 async fn resolve_check(
@@ -117,12 +195,13 @@ async fn resolve_check(
         (PathBuf::from(&config.game_dir), state.app_data_dir.clone())
     };
     let (installed_hash, installed) = installed_pack(&game_dir);
-    // A frozen dev pack must not turn "Играть" into "Обновить": the developer manages these files.
-    // A same-size-corrupted pack must not look current either: the hash check
-    // (cached, stats only for unchanged files) forces the update screen.
-    let pack_done = pack_phase_done(app_data, game_dir.clone(), meta.index_hash.clone()).await;
-    let needs_update =
-        (installed_hash != meta.index_hash || !pack_done) && !launcher_core::dev::freeze_pack();
+    // Start the blocking pack hash check on a worker thread so it overlaps with
+    // the Java and Minecraft runtime readiness checks below.
+    let pack_done_task = tokio::task::spawn(pack_phase_done(
+        app_data,
+        game_dir.clone(),
+        meta.index_hash.clone(),
+    ));
 
     let java = info.java_for_this_platform();
     let java_ok = java
@@ -130,6 +209,12 @@ async fn resolve_check(
         .is_none_or(|java| java_runtime_ready(&game_dir, &java.version));
 
     let loader_ok = loader_ok(&game_dir, &meta);
+    let pack_done = pack_done_task.await.unwrap_or(false);
+    // A frozen dev pack must not turn "Играть" into "Обновить": the developer manages these files.
+    // A same-size-corrupted pack must not look current either: the hash check
+    // (cached, stats only for unchanged files) forces the update screen.
+    let needs_update =
+        (installed_hash != meta.index_hash || !pack_done) && !launcher_core::dev::freeze_pack();
 
     let _operation = state
         .operation

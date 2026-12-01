@@ -17,7 +17,9 @@
 
 use super::install::pack_phase_complete;
 use super::java::{resolved_java_path, system_java_available};
-use super::pack_check::{installed_pack, pack_base_url_for};
+use super::pack_check::{
+    installed_pack, pack_base_url_for, recent_pack_for_launch, record_recent_pack,
+};
 use crate::rooms::PendingRoom;
 use crate::{EventSink, GameIdentity, LauncherAppState, LauncherEvent, PackState};
 use launcher_core::config::{ClientProfile, LauncherConfig};
@@ -89,13 +91,18 @@ pub fn stale_pack_message(installed_hash: &str, meta: &PackMeta) -> Option<Strin
 
 async fn fresh_pack_state(profile: ClientProfile) -> Result<PackState, String> {
     let base = pack_base_url_for(profile)?;
-    let info = launcher_net::pack::fetch_launcher_info(&base).await?;
-    let meta = launcher_net::pack::fetch_pack_meta_for(&info).await?;
-    Ok(PackState {
+    if let Some(recent) = recent_pack_for_launch(profile, &base) {
+        return Ok(recent);
+    }
+    let (info, meta, resolved_pack_url) =
+        launcher_net::pack::fetch_launcher_and_pack(&base).await?;
+    let pack = PackState {
         profile,
         info,
         meta,
-    })
+    };
+    record_recent_pack(profile, base, pack.clone(), resolved_pack_url);
+    Ok(pack)
 }
 
 /// Offline fallback after a failed manifest fetch: a cached pack checked for
@@ -233,36 +240,46 @@ pub async fn launch_game(
     let events = state.events.clone();
     let on_expired: launcher_net::account::SessionExpiredSink =
         Arc::new(move || events(LauncherEvent::AccountExpired));
-    let identity = launcher_net::account::game_identity(
+    let cached_pack = state.pack.read().await.clone();
+    let frozen = launcher_core::dev::freeze_pack();
+
+    // Validate account session and check published pack manifest concurrently
+    // so launch pays one network RTT instead of three.
+    let identity_fut = launcher_net::account::game_identity(
         &state.config,
         &state.app_data_dir,
         skins_base,
         &on_expired,
-    )
-    .await?;
-    let pack = state.pack.read().await.clone();
+    );
+    let fresh_pack_fut = async {
+        if frozen {
+            None
+        } else {
+            Some(fresh_pack_state(config.active_profile).await)
+        }
+    };
+    let (identity, fresh_pack_res) = tokio::try_join!(identity_fut, async {
+        Ok::<_, String>(fresh_pack_fut.await)
+    })?;
     // A cached (or missing) version check may predate a release: launching the
     // stale pack would only die at the server gate with a manual close-the-game
     // and-update step. Re-check the published manifest here so the UI routes to
     // the update screen instead. An unreachable manifest is fail-open (offline
     // launch keeps working); a positive mismatch fails closed.
-    let pack = if !launcher_core::dev::freeze_pack() {
-        match fresh_pack_state(config.active_profile).await {
-            Ok(fresh) => {
-                let installed_hash = installed_pack(&PathBuf::from(&config.game_dir)).0;
-                if let Some(stale) = stale_pack_message(&installed_hash, &fresh.meta) {
-                    return Err(stale);
-                }
-                *state.pack.write().await = Some(fresh.clone());
-                Some(fresh)
+    let pack = match fresh_pack_res {
+        Some(Ok(fresh)) => {
+            let installed_hash = installed_pack(&PathBuf::from(&config.game_dir)).0;
+            if let Some(stale) = stale_pack_message(&installed_hash, &fresh.meta) {
+                return Err(stale);
             }
-            Err(error) => {
-                log::warn!("launch: pack manifest unreachable, using cached state: {error}");
-                offline_pack_for_launch(pack, config.active_profile)
-            }
+            *state.pack.write().await = Some(fresh.clone());
+            Some(fresh)
         }
-    } else {
-        pack
+        Some(Err(error)) => {
+            log::warn!("launch: pack manifest unreachable, using cached state: {error}");
+            offline_pack_for_launch(cached_pack, config.active_profile)
+        }
+        None => cached_pack,
     };
     launch_with_identity(
         state,
@@ -308,9 +325,34 @@ pub(crate) async fn launch_with_identity(
     // A same-size-corrupted pack must not survive a launch: refuse with a
     // stable prefix so the UI routes into the sync (which heals) instead of
     // showing a dead-end error. Skipped for frozen dev packs.
-    if !launcher_core::dev::freeze_pack() {
-        refuse_unverifiable_pack(&state.app_data_dir, &game_dir_path, &pack).await?;
-    }
+    // Overlap the Workshop Game-leg manifest fetch with the local pack check.
+    let verify_fut = async {
+        if !launcher_core::dev::freeze_pack() {
+            refuse_unverifiable_pack(&state.app_data_dir, &game_dir_path, &pack).await?;
+        }
+        Ok::<_, String>(())
+    };
+    let game_leg_fut = async {
+        match config.active_profile {
+            ClientProfile::Game => String::new(),
+            ClientProfile::Workshop => {
+                if pack.is_some() {
+                    game_leg_server().await
+                } else {
+                    state
+                        .pack
+                        .read()
+                        .await
+                        .as_ref()
+                        .filter(|cached| cached.profile == ClientProfile::Game)
+                        .map(|cached| cached.info.server.clone())
+                        .unwrap_or_default()
+                }
+            }
+        }
+    };
+    let ((), game_leg) =
+        tokio::try_join!(verify_fut, async { Ok::<_, String>(game_leg_fut.await) })?;
 
     let loader_version_id =
         pack.as_ref()
@@ -337,29 +379,6 @@ pub(crate) async fn launch_with_identity(
                 .or_else(|| option_env!("BLOCKFIELD_MINECRAFT_VERSION").map(String::from))
                 .unwrap_or_else(|| "1.21.1".to_string())
         });
-    // The launch guard in target() compares against the GAME leg address, not
-    // the active pack's server: the Workshop pack carries its own server on
-    // the Workshop host by design, so feeding it in refuses every online
-    // Workshop launch (#57). When offline (pack=None), reuse a cached Game
-    // pack's server if present, else empty (target() trusts only the built-in
-    // default Workshop address without a network request).
-    let game_leg = match config.active_profile {
-        ClientProfile::Game => String::new(),
-        ClientProfile::Workshop => {
-            if pack.is_some() {
-                game_leg_server().await
-            } else {
-                state
-                    .pack
-                    .read()
-                    .await
-                    .as_ref()
-                    .filter(|cached| cached.profile == ClientProfile::Game)
-                    .map(|cached| cached.info.server.clone())
-                    .unwrap_or_default()
-            }
-        }
-    };
     let game_server = launch_cross_check_server(
         config.active_profile,
         pack.as_ref().map(|pack| pack.info.server.as_str()),
@@ -369,12 +388,18 @@ pub(crate) async fn launch_with_identity(
     // Dev build: another server, or none at all so the game opens on the title screen.
     let dev_override = launcher_core::dev::server_override();
     let from_dev_override = dev_override.is_some();
-    let quick_play = dev_override.unwrap_or(quick_play);
+    let mut quick_play = dev_override.unwrap_or(quick_play);
     // TCP fallback (proxy#74 U3): the proxy routes TCP 25565 logins to the Game.
     // A remembered RakNet failure (<24 h) skips the probe; otherwise one
-    // unconnected ping decides whether the RakNet path is usable from here.
-    let mut quick_play = quick_play;
+    // unconnected ping runs concurrently with the runtime dependency check below.
     let mut via_tcp_fallback = false;
+    let mut pending_raknet_probe: Option<(
+        String,
+        String,
+        u16,
+        launcher_net::tcp_fallback::FallbackState,
+        u64,
+    )> = None;
     if let Some(target) = quick_play.clone() {
         if tcp_fallback_allowed(
             config.active_profile,
@@ -392,16 +417,7 @@ pub(crate) async fn launch_with_identity(
                 via_tcp_fallback = true;
             } else if let Some((host, port)) = launcher_net::tcp_fallback::raknet_endpoint(&target)
             {
-                if !launcher_net::tcp_fallback::raknet_reachable(&host, port) {
-                    log::warn!("RakNet path to {host}:{port} unreachable, using TCP fallback");
-                    let mut updated = fallback_state;
-                    updated.record(&host, now);
-                    if let Err(error) = updated.save(&state.app_data_dir, now) {
-                        log::warn!("Cannot persist TCP fallback state: {error}");
-                    }
-                    quick_play = launcher_net::tcp_fallback::tcp_target_for(&target).or(quick_play);
-                    via_tcp_fallback = true;
-                }
+                pending_raknet_probe = Some((target, host, port, fallback_state, now));
             }
         }
     }
@@ -411,43 +427,74 @@ pub(crate) async fn launch_with_identity(
         identity.username
     );
 
-    {
+    let runtime_plan = {
         state.downloader.reset_cancel();
         // Floor so the frontend always has a non-zero denominator for progress.
         state.downloader.set_grand_total(16 * 1024 * 1024);
         emit_status(&state.events, "launch", "Проверка компонентов игры", false);
-        // A profile truncated by a killed update must heal here, not die in
-        // build_launch_args with a parse error (#68).
-        if let Some((minecraft, loader)) = pack.as_ref().and_then(|pack| {
-            pack.meta
-                .loader
-                .as_deref()
-                .map(|loader| (pack.meta.minecraft.as_str(), loader))
-        }) {
-            launcher_net::minecraft::ensure_loader_profile(&game_dir_path, minecraft, loader)
-                .await?;
+
+        let deps_fut = async {
+            // A profile truncated by a killed update must heal here, not die in
+            // build_launch_args with a parse error (#68).
+            if let Some((minecraft, loader)) = pack.as_ref().and_then(|pack| {
+                pack.meta
+                    .loader
+                    .as_deref()
+                    .map(|loader| (pack.meta.minecraft.as_str(), loader))
+            }) {
+                launcher_net::minecraft::ensure_loader_profile(&game_dir_path, minecraft, loader)
+                    .await?;
+            }
+            let plan = launcher_net::minecraft::plan_launch_dependencies(
+                &game_dir_path,
+                &minecraft_version,
+                loader_version_id.as_deref(),
+            )
+            .await?;
+            let launch_status = minecraft_status_sink(&state.events);
+            launcher_net::minecraft::execute_download_plan(
+                &state.downloader,
+                &launch_status,
+                &plan,
+            )
+            .await?;
+            Ok::<_, String>(plan)
+        };
+
+        let raknet_fut = async {
+            if let Some((target, host, port, fallback_state, now)) = pending_raknet_probe {
+                let reachable =
+                    launcher_net::tcp_fallback::raknet_reachable_async(host.clone(), port).await;
+                Some((target, host, port, fallback_state, now, reachable))
+            } else {
+                None
+            }
+        };
+
+        let (plan, raknet_res) =
+            tokio::try_join!(deps_fut, async { Ok::<_, String>(raknet_fut.await) })?;
+        if let Some((target, host, port, mut fallback_state, now, reachable)) = raknet_res {
+            if !reachable {
+                log::warn!("RakNet path to {host}:{port} unreachable, using TCP fallback");
+                fallback_state.record(&host, now);
+                if let Err(error) = fallback_state.save(&state.app_data_dir, now) {
+                    log::warn!("Cannot persist TCP fallback state: {error}");
+                }
+                quick_play = launcher_net::tcp_fallback::tcp_target_for(&target).or(quick_play);
+                via_tcp_fallback = true;
+            }
         }
-        let launch_status = minecraft_status_sink(&state.events);
-        launcher_net::minecraft::ensure_launch_dependencies(
-            &state.downloader,
-            &launch_status,
-            &game_dir_path,
-            &minecraft_version,
-            loader_version_id.as_deref(),
-        )
-        .await?;
-    }
+        plan
+    };
 
     if let Err(error) = seed_game_options(&game_dir_path) {
         log::warn!("Cannot write default game options: {error}");
     }
 
     emit_status(&state.events, "launch", "Подготовка запуска", false);
-    let args = launcher_net::minecraft::build_launch_args(
-        &game_dir_path,
+    let args = launcher_net::minecraft::build_launch_args_from_plan(
+        &runtime_plan,
         ram_mb,
-        &minecraft_version,
-        loader_version_id.as_deref(),
         &identity,
         quick_play.as_deref(),
         // Launcher crate version, passed in from the shell (core crates are 0.0.0).
