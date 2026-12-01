@@ -96,7 +96,7 @@ pub fn desktop_entry(exec: &str) -> String {
          Icon={icon}\n\
          Terminal=false\n\
          Categories=Game;\n\
-         StartupWMClass=blockfield-native\n\
+         StartupWMClass=blockfield-launcher\n\
          MimeType={mime};\n"
     )
 }
@@ -270,7 +270,7 @@ mod tests {
         let entry = desktop_entry("/opt/blockfield/blockfield-launcher");
         assert!(entry.contains("Exec=\"/opt/blockfield/blockfield-launcher\" %U\n"));
         assert!(entry.contains("Icon=blockfield-launcher\n"));
-        assert!(entry.contains("StartupWMClass=blockfield-native\n"));
+        assert!(entry.contains("StartupWMClass=blockfield-launcher\n"));
         for scheme in schemes() {
             assert!(entry.contains(&format!("x-scheme-handler/{scheme}")));
         }
@@ -297,7 +297,7 @@ mod tests {
             "Icon={}\n",
             escape_desktop_value(&icon.to_string_lossy())
         )));
-        assert!(entry.contains("StartupWMClass=blockfield-native\n"));
+        assert!(entry.contains("StartupWMClass=blockfield-launcher\n"));
 
         let packaged = dir.path().join("blockfield-launcher.desktop");
         let mime = schemes()

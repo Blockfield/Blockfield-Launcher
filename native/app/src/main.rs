@@ -131,6 +131,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         selector = selector.renderer_name(if software { "skia-software" } else { "skia" }.into());
     }
     selector.select()?;
+    // Set Wayland app_id / X11 WM_CLASS before creating the window so taskbars
+    // and docks match the `.desktop` entry (icon + display name).
+    if let Err(error) = slint::set_xdg_app_id(blockfield_native::xdg_app_id(
+        launcher_core::dev::is_dev_build(),
+    )) {
+        eprintln!("Cannot set XDG app id: {error}");
+    }
     // Single instance (Tauri plugin parity): the owner keeps the window, a
     // second launch forwards its invite links and exits. Probe children exit
     // above, fixture/capture/e2e runs bypass the lock like parallel harnesses.

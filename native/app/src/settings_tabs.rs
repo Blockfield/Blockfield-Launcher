@@ -144,16 +144,17 @@ pub fn wire(app: &AppWindow, core: Core) {
     if core.is_some() {
         let weak = app.as_weak();
         app.global::<SettingsForm>().on_browse(move |field| {
-            if let Some(app) = weak.upgrade() {
-                let picked = if field == "dir" {
-                    crate::pickers::pick_game_dir()
-                } else if field == "java" {
-                    crate::pickers::pick_java()
-                } else {
-                    return;
-                };
-                crate::pickers::apply_settings_browse(&app, &field, picked);
-            }
+            let field = field.to_string();
+            let pick: fn() -> Option<String> = if field == "dir" {
+                crate::pickers::pick_game_dir
+            } else if field == "java" {
+                crate::pickers::pick_java
+            } else {
+                return;
+            };
+            crate::pickers::spawn_picker(weak.clone(), pick, move |app, picked| {
+                crate::pickers::apply_settings_browse(app, &field, picked);
+            });
         });
     } else {
         app.global::<SettingsForm>().on_browse(|_| {});

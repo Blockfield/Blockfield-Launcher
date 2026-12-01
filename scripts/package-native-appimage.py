@@ -52,7 +52,7 @@ def desktop_entry(
         f"Icon={pkg}",
         "Terminal=false",
         "Categories=Game;",
-        "StartupWMClass=blockfield-native",
+        f"StartupWMClass={pkg}",
         f"X-AppImage-Version={version}",
     ]
     if not dev:

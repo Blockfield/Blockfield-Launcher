@@ -199,7 +199,7 @@ class PackageNativeAppImageTests(unittest.TestCase):
         self.assertTrue((captured / "blockfield-launcher.png").is_file())
         desktop = (captured / "blockfield-launcher.desktop").read_text(encoding="utf-8")
         self.assertIn("X-AppImage-Version=2.0.1\n", desktop)
-        self.assertIn("StartupWMClass=blockfield-native\n", desktop)
+        self.assertIn("StartupWMClass=blockfield-launcher\n", desktop)
         self.assertIn(
             "MimeType=x-scheme-handler/blockfield;x-scheme-handler/discord-1548300877125779456;\n",
             desktop,

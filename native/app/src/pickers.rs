@@ -10,8 +10,39 @@
 //! is a silent no-op on both screens, exactly like Tauri's `if (selected)`
 //! guard; only FirstRun dialog *errors* surface in the UI, and `rfd` folds
 //! failures into `None`, so there is no error path to mirror here.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{AppWindow, SettingsForm};
 use slint::ComponentHandle;
+
+static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Run a native file/folder picker off the Slint/winit UI thread so the OS
+/// event loop stays responsive while the dialog is open (blocking the UI thread
+/// triggers Wayland `Broken pipe` disconnects on COSMIC and stalls the Win32
+/// message pump on Windows). Overlapping clicks while a dialog is open are
+/// ignored, and panics inside the picker still release the guard.
+pub fn spawn_picker<F, A>(weak: slint::Weak<AppWindow>, pick: F, apply: A)
+where
+    F: FnOnce() -> Option<String> + Send + 'static,
+    A: FnOnce(&AppWindow, Option<String>) + Send + 'static,
+{
+    if PICKER_OPEN
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick))
+            .ok()
+            .flatten();
+        PICKER_OPEN.store(false, Ordering::SeqCst);
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            apply(&app, picked);
+        });
+    });
+}
 
 /// Tauri FirstRun/Settings error text for a failed browse.
 pub const BROWSE_ERROR: &str =
@@ -158,5 +189,73 @@ mod tests {
         assert_eq!(app.get_firstrun_java_path(), "C:\\java.exe");
         apply_firstrun_browse_dir(&app, None);
         assert_eq!(app.get_firstrun_game_dir(), "D:\\Games\\Blockfield");
+    }
+
+    #[test]
+    fn spawn_picker_runs_off_ui_thread_guards_overlap_and_recovers_from_panic() {
+        use std::sync::{Arc, Barrier};
+        use std::time::{Duration, Instant};
+
+        init();
+        let app = AppWindow::new().expect("test window");
+        let ui_thread = std::thread::current().id();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let worker_off_ui = Arc::new(AtomicBool::new(false));
+        let overlap_ran = Arc::new(AtomicBool::new(false));
+
+        let e = entered.clone();
+        let r = release.clone();
+        let off = worker_off_ui.clone();
+        spawn_picker(
+            app.as_weak(),
+            move || {
+                off.store(std::thread::current().id() != ui_thread, Ordering::SeqCst);
+                e.wait();
+                r.wait();
+                Some("/tmp/picked".into())
+            },
+            |_app, _picked| {},
+        );
+        // Caller returned immediately without blocking; worker is now inside pick().
+        entered.wait();
+        let ov = overlap_ran.clone();
+        spawn_picker(
+            app.as_weak(),
+            move || {
+                ov.store(true, Ordering::SeqCst);
+                None
+            },
+            |_app, _picked| {},
+        );
+        release.wait();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while PICKER_OPEN.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!PICKER_OPEN.load(Ordering::SeqCst));
+        assert!(worker_off_ui.load(Ordering::SeqCst));
+        assert!(!overlap_ran.load(Ordering::SeqCst));
+
+        // A panicking picker must release the guard so later clicks still work.
+        let done = Arc::new(AtomicBool::new(false));
+        let done_flag = done.clone();
+        spawn_picker(
+            app.as_weak(),
+            move || -> Option<String> {
+                done_flag.store(true, Ordering::SeqCst);
+                panic!("simulated dialog backend failure");
+            },
+            |_app, _picked| {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!done.load(Ordering::SeqCst) || PICKER_OPEN.load(Ordering::SeqCst))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(done.load(Ordering::SeqCst));
+        assert!(!PICKER_OPEN.load(Ordering::SeqCst));
     }
 }
