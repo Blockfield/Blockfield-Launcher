@@ -37,6 +37,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Best-effort: never fails when Defender is unavailable.
+      - name: Exclude build dirs from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
+          if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
+          try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
       - name: Check for green run of the same tree
         id: same
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -73,10 +82,28 @@ jobs:
             .cache/quality
             .dev/jdk
           key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.same.outputs.tested != 'true'
         run: python -I -X utf8 scripts/toolchain.py --ci
       - if: steps.same.outputs.tested != 'true'
         run: rustup component add --toolchain 1.99.0 rustfmt clippy
+      - name: Use lld-link on Windows when available
+        if: runner.os == 'Windows' && steps.same.outputs.tested != 'true'
+        shell: pwsh
+        run: |
+          $lld = $null
+          foreach ($candidate in @((Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source), 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
+          }
+          if ($lld) {
+            & $lld /help | Out-Null
+            if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+          } else {
+            $sysroot = (& rustc --print sysroot).Trim()
+            $rustlld = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
+            if (Test-Path $rustlld) { Add-Content -Path $env:GITHUB_ENV -Value 'RUSTFLAGS=-C linker-flavor=msvc-lld' }
+          }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.same.outputs.tested != 'true'
         with:

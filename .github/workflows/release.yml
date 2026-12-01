@@ -20,6 +20,9 @@ jobs:
     name: Quality gates (${{ matrix.os }})
     timeout-minutes: 20
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read # same-tree lookup reads standards.yml runs and artifacts
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +34,37 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Best-effort: never fails when Defender is unavailable.
+      - name: Exclude build dirs from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
+          if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
+          try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
+      # Reuse the standards.yml verdict for the same tree: just check already
+      # compiled/linted/tested this tree, so skip the duplicate heavy steps.
+      - name: Check for green standards run of the same tree
+        id: same
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse "HEAD^{tree}")
+          tested=false
+          for sha in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/standards.yml/runs?status=success&per_page=30" --jq '.workflow_runs[] | select(.event == "push") | .head_sha'); do
+            t=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${sha}" --jq '.tree.sha')
+            if [ "$t" = "$tree" ]; then tested=true; break; fi
+          done
+          if [ "$tested" != true ]; then
+            for id in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/standards.yml/runs?event=pull_request&branch=next&status=success&per_page=20" --jq ".workflow_runs[] | select(.head_repository.full_name == \"${GITHUB_REPOSITORY}\") | .id" || true); do
+              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/artifacts?per_page=100" --jq '.artifacts[].name' 2>/dev/null | grep -qx "tested-tree-${tree}"; then tested=true; break; fi
+            done
+          fi
+          echo "Same tree $tree already tested: $tested."
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.21.0'
@@ -45,6 +79,8 @@ jobs:
             .cache/quality
             .dev/jdk
           key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       - name: Tag must match native/app/Cargo.toml version
         if: github.ref_type == 'tag'
@@ -56,7 +92,24 @@ jobs:
         with:
           toolchain: 1.99.0
           components: rustfmt, clippy
+      - name: Use lld-link on Windows when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = $null
+          foreach ($candidate in @((Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source), 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
+          }
+          if ($lld) {
+            & $lld /help | Out-Null
+            if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+          } else {
+            $sysroot = (& rustc --print sysroot).Trim()
+            $rustlld = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
+            if (Test-Path $rustlld) { Add-Content -Path $env:GITHUB_ENV -Value 'RUSTFLAGS=-C linker-flavor=msvc-lld' }
+          }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: steps.same.outputs.tested != 'true'
         with:
           shared-key: core-quality-${{ matrix.os }}
           workspaces: . -> target
@@ -66,7 +119,9 @@ jobs:
           tool: cargo-audit
           fallback: none
       - run: just setup
+        if: steps.same.outputs.tested != 'true'
       - run: just check
+        if: steps.same.outputs.tested != 'true'
       - run: just version-check
       - run: just config-test
       - run: just cargo-audit
@@ -148,6 +203,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Best-effort: never fails when Defender is unavailable.
+      - name: Exclude build dirs from Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME } else { $paths += "$env:USERPROFILE\.cargo" }
+          if ($env:RUSTUP_HOME) { $paths += $env:RUSTUP_HOME } else { $paths += "$env:USERPROFILE\.rustup" }
+          try { Add-MpPreference -ExclusionPath $paths } catch { Write-Host "Defender exclusions unavailable: $_" }
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
@@ -157,7 +221,9 @@ jobs:
           path: |
             .cache/quality
             .dev/jdk
-          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py', 'scripts/package-native-appimage.py') }}
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       # Builds validate tags independently while quality checks run in parallel.
       - name: Tag must match native/app/Cargo.toml version
@@ -169,6 +235,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
           toolchain: 1.99.0
+      - name: Use lld-link on Windows when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = $null
+          foreach ($candidate in @((Get-Command lld-link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source), 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+            if ($candidate -and (Test-Path $candidate)) { $lld = $candidate; break }
+          }
+          if ($lld) {
+            & $lld /help | Out-Null
+            if ($LASTEXITCODE -eq 0) { Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" }
+          } else {
+            $sysroot = (& rustc --print sysroot).Trim()
+            $rustlld = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
+            if (Test-Path $rustlld) { Add-Content -Path $env:GITHUB_ENV -Value 'RUSTFLAGS=-C linker-flavor=msvc-lld' }
+          }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: native-release-${{ matrix.os }}
@@ -176,6 +258,15 @@ jobs:
             native/app -> target
             . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache apt .deb archives
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-${{ hashFiles('scripts/install-linux-deps.sh') }}
+          restore-keys: |
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-
+            apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-native-release-
       - name: Linux build deps
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -277,8 +368,9 @@ jobs:
             echo "No release artifacts built" >&2
             exit 1
           }
-          cargo build --locked --release -p blockfield-sign
-          signer="target/release/blockfield-sign"
+          # Debug build: the signer never ships, so skip release-profile codegen.
+          cargo build --locked -p blockfield-sign
+          signer="target/debug/blockfield-sign"
           if [ "$RUNNER_OS" = Windows ]; then signer="${signer}.exe"; fi
           uploads=()
           for artifact in "${artifacts[@]}"; do
@@ -315,6 +407,8 @@ jobs:
             .cache/quality
             .dev/jdk
           key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       - name: Release text
         uses: ./.github/actions/release-text
@@ -392,6 +486,8 @@ jobs:
             .cache/quality
             .dev/jdk
           key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          restore-keys: |
+            quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
       - name: Publish the rolling native-channel manifest
         env:
