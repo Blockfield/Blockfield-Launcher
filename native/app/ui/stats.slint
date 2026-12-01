@@ -2,7 +2,7 @@ import { Tokens } from "tokens.slint";
 import { ActionArea } from "controls.slint";
 import { PlayerHead } from "avatars.slint";
 import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
-import { MainMotion } from "main-controls.slint";
+import { MainMotion, Spinner } from "main-controls.slint";
 import { FormError } from "settings-inputs.slint";
 
 export struct StatsRow {
@@ -137,17 +137,12 @@ component StatsSpin inherits Rectangle {
     // e2e hook only: exposes loading state to the Slint testing tree, no pixels change.
     accessible-role: text;
     accessible-label: "Загрузка статистики";
-    property <angle> spin: 0deg;
-    animate spin { duration: MainMotion.enabled ? 1000ms : 0ms; easing: linear; iteration-count: -1; }
-    init => { spin = 360deg; }
-    Image {
+    Spinner {
         x: (parent.width - 20px) / 2;
         y: (parent.height - 20px) / 2;
         width: 20px;
         height: 20px;
-        source: @image-url("../assets/icons/loader-circle.svg");
-        colorize: Tokens.muted-foreground;
-        transform-rotation: root.spin;
+        tint: Tokens.muted-foreground;
     }
 }
 
