@@ -75,19 +75,22 @@ component StatsRefreshButton inherits ActionArea {
     clicked => { root.refresh(); }
     border-width: 1phx;
     border-color: root.hovered && root.enabled ? Tokens.ring : Tokens.border;
-    icon := Image {
+    private property <color> tint: root.hovered && root.enabled ? Tokens.foreground : Tokens.secondary-foreground;
+    if root.loading: Spinner {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        tint: root.tint;
+    }
+    if !root.loading: Image {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: 13px;
         height: 13px;
         source: @image-url("../assets/icons/refresh-cw.svg");
-        colorize: root.hovered && root.enabled ? Tokens.foreground : Tokens.secondary-foreground;
-        transform-rotation: root.spin-turn;
+        colorize: root.tint;
     }
-    property <angle> spin-turn: 0deg;
-    animate spin-turn { duration: (root.loading && MainMotion.enabled) ? 1000ms : 0ms; easing: linear; iteration-count: -1; }
-    init => { spin-turn = 360deg; }
-    changed loading => { spin-turn = root.loading ? 360deg : 0deg; }
 }
 
 component StatsPagerButton inherits ActionArea {
