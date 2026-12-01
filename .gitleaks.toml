@@ -20,3 +20,11 @@ targetRules = ["generic-api-key"]
 paths = ['''\.github/workflows/release\.yml$''']
 regexTarget = "line"
 regexes = ['''^\s*key: blacksmith-2204\s*$''']
+
+[[allowlists]]
+description = "Throwaway test minisign public key ID in native updater unit tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^native/app/src/update\.rs$''']
+regexTarget = "secret"
+regexes = ['''^0123456789ABCDEF$''']
