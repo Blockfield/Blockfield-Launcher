@@ -538,6 +538,9 @@ fn scenario_minimize_probe() {
         println!("SKIP minimize probe: testing backend refuses minimization here");
         return;
     }
+    // Flush retired/dropped-window transitions from earlier scenarios on this thread;
+    // any animation still active on the minimized window stays active after this tick.
+    slint::platform::update_timers_and_animations();
     assert!(
         !app.window().has_active_animations(),
         "minimized window runs no animations"
