@@ -197,12 +197,7 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
     timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         let app = weak.upgrade().expect("capture window");
         let data = app.get_main_data();
-        let offset = if data.can_workshop { 48.0 } else { 0.0 }
-            + if data.profile_error.is_empty() {
-                0.0
-            } else {
-                34.0
-            };
+        let offset = 0.0_f32;
         match frame {
             0 => snapshot(&app, &directory, "main"),
             1 => app.window().dispatch_event(WindowEvent::PointerMoved {

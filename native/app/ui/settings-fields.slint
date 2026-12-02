@@ -1,4 +1,6 @@
 import { Tokens } from "tokens.slint";
+import { FocusControl } from "controls.slint";
+import { MainMotion } from "main-controls.slint";
 export component SettingRow inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -79,6 +81,11 @@ export component SettingsToggle inherits Rectangle {
         width: parent.width;
         height: parent.height;
         mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                FocusControl.clear();
+            }
+        }
         clicked => { root.toggled(!root.on); }
     }
     Rectangle {
@@ -86,16 +93,21 @@ export component SettingsToggle inherits Rectangle {
         y: 0px;
         width: 56px;
         height: 28px;
-        background: root.on ? Tokens.border : Tokens.chrome;
+        background: root.on ? (track.has-hover ? Tokens.toggle-hover-bg : Tokens.border) : (track.has-hover ? Tokens.card : Tokens.chrome);
         border-width: Math.floor(1px / 1phx) * 1phx;
-        border-color: root.on ? Tokens.primary.with-alpha(0.6) : Tokens.border;
+        border-color: root.on ? (track.has-hover ? Tokens.primary : Tokens.primary.with-alpha(0.6)) : (track.has-hover ? Tokens.ring : Tokens.border);
+        animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
+        animate border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
         Rectangle {
             x: root.on ? 31px : 3px;
             y: 4px;
             width: 20px;
             height: 20px;
-            background: root.on ? Tokens.primary : #3a2c1d;
-            animate x { duration: 150ms; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+            background: root.on ? (track.has-hover ? Tokens.toggle-on-hover-thumb : Tokens.primary) : (track.has-hover ? Tokens.toggle-hover-thumb : Tokens.muted-border);
+            drop-shadow-blur: root.on && track.has-hover ? 8px : 0px;
+            drop-shadow-color: root.on && track.has-hover ? Tokens.primary.with-alpha(0.55) : transparent;
+            animate x { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
+            animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
         }
     }
     Text {
@@ -106,7 +118,8 @@ export component SettingsToggle inherits Rectangle {
         text: root.on ? root.on-label : root.off-label;
         font-size: 9px;
         letter-spacing: 1.44px;
-        color: root.on ? Tokens.primary : Tokens.muted-foreground;
+        color: root.on ? Tokens.primary : (track.has-hover ? Tokens.secondary-foreground : Tokens.muted-foreground);
+        animate color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
         horizontal-alignment: right;
     }
 }
@@ -141,6 +154,11 @@ export component SettingsButton inherits Rectangle {
         y: 0px;
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                FocusControl.clear();
+            }
+        }
         clicked => { root.clicked(); }
     }
     if root.icon.width > 0: Image {

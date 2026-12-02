@@ -538,6 +538,10 @@ fn scenario_minimize_probe() {
         println!("SKIP minimize probe: testing backend refuses minimization here");
         return;
     }
+    // Advance mock clock by 1ms so Slint's AnimationDriver recomputes active_animations
+    // after dropped windows from earlier scenarios (any real animation on this minimized
+    // window stays active at 1ms).
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
     assert!(
         !app.window().has_active_animations(),
         "minimized window runs no animations"

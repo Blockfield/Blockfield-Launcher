@@ -1,5 +1,5 @@
 import { Tokens } from "tokens.slint";
-import { ActionArea } from "controls.slint";
+import { ActionArea, FocusControl } from "controls.slint";
 import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
 import { AuthHeader, AuthPathField, FieldRow, FormButton, TextField } from "forms.slint";
 import { FormError } from "settings-inputs.slint";
@@ -78,6 +78,9 @@ component RamSlider inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.apply-x(self.mouse-x); }
         pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                FocusControl.clear();
+            }
             if event.kind == PointerEventKind.move && self.pressed {
                 root.apply-x(self.mouse-x);
             }

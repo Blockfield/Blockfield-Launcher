@@ -52,6 +52,90 @@ const MAX_SMALL_BUNDLE_UNCOMPRESSED: u64 = 256 * 1024 * 1024;
 pub type MirrorSink = Arc<dyn Fn(String, Option<String>) + Send + Sync>;
 pub type PackStatusSink = Arc<dyn Fn(&'static str, &str, bool) + Send + Sync>;
 
+/// Non-network pack sync phase for the unified weighted progress bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncStage {
+    /// Manifest, mirror selection, local disk scan, CAS preparation, chunk index & delta planning.
+    Prepare,
+    /// Local application: bundle extraction, delta assembly, pruning, state save, verification.
+    Apply,
+}
+
+/// Local-stage progress callback `(stage, item, done, total, has_network_bytes)`.
+pub type SyncProgressSink = Arc<dyn Fn(SyncStage, &str, usize, usize, bool) + Send + Sync>;
+
+/// No-op [`SyncProgressSink`] for tests and benchmarks.
+pub fn noop_sync_progress_sink() -> SyncProgressSink {
+    Arc::new(|_, _, _, _, _| {})
+}
+
+/// Throttles high-frequency local file-loop progress callbacks to ~40 ms while always
+/// emitting the first and final item of a loop.
+struct LocalProgressThrottle {
+    sink: SyncProgressSink,
+    last_emit: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl LocalProgressThrottle {
+    fn new(sink: SyncProgressSink) -> Self {
+        Self {
+            sink,
+            last_emit: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn emit_now(
+        &self,
+        stage: SyncStage,
+        item: &str,
+        done: usize,
+        total: usize,
+        has_network_bytes: bool,
+    ) {
+        *self.last_emit.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        (self.sink)(stage, item, done, total, has_network_bytes);
+    }
+
+    fn emit_throttled(
+        &self,
+        stage: SyncStage,
+        item: &str,
+        done: usize,
+        total: usize,
+        has_network_bytes: bool,
+        force: bool,
+    ) {
+        let should = if force {
+            true
+        } else {
+            let mut guard = self.last_emit.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            match *guard {
+                Some(prev)
+                    if now.duration_since(prev)
+                        < std::time::Duration::from_millis(
+                            crate::download::PROGRESS_EMIT_INTERVAL_MS,
+                        ) =>
+                {
+                    false
+                }
+                _ => {
+                    *guard = Some(now);
+                    true
+                }
+            }
+        };
+        if should {
+            if force {
+                *self.last_emit.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(std::time::Instant::now());
+            }
+            (self.sink)(stage, item, done, total, has_network_bytes);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackLocalState {
@@ -98,6 +182,7 @@ pub struct PackSyncOptions<'a> {
     pub downloader: &'a Downloader,
     pub on_mirror: MirrorSink,
     pub on_status: PackStatusSink,
+    pub on_progress: SyncProgressSink,
     /// When true (`verify_files`), force-rehash existing files before syncing and evict corrupt CAS.
     pub force_verify: bool,
 }
@@ -384,6 +469,8 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     fs::create_dir_all(opts.game_dir).map_err(|e| format!("Failed to create game dir: {e}"))?;
     let cas_root = cas::cas_root_for(opts.game_dir);
 
+    let progress = Arc::new(LocalProgressThrottle::new(opts.on_progress.clone()));
+    progress.emit_now(SyncStage::Prepare, "pack-manifest.json", 5, 100, true);
     (opts.on_status)("modpack", "Загрузка манифеста модпака", true);
     let (manifest, mirrors, base_dir) = fetch_manifest_and_mirrors(
         opts.pack_url,
@@ -398,11 +485,14 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         return Err("Download cancelled".to_string());
     }
 
-    if let Some(primary) = mirrors.first() {
+    let primary_mirror = if let Some(primary) = mirrors.first() {
         (opts.on_mirror)(primary.name.clone(), primary.speed_mb_s.clone());
+        primary.name.clone()
     } else {
         (opts.on_mirror)("blockfield.pro".to_string(), None);
-    }
+        "blockfield.pro".to_string()
+    };
+    progress.emit_now(SyncStage::Prepare, &primary_mirror, 15, 100, true);
 
     let prev_state = load_local_state(opts.game_dir);
     let mut report = PackSyncReport {
@@ -410,38 +500,46 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         ..Default::default()
     };
 
-    // 1. Scan local disk & CAS in a blocking pool so we know exact missing bytes before fetching.
+    // 1. Scan local disk & discover CAS candidates (stat-only CAS probe so we know exact
+    // network wire bytes before heavy CAS verify/copy).
     let game_dir_owned = opts.game_dir.to_path_buf();
     let cas_root_owned = cas_root.clone();
     let prev_clone = prev_state.clone();
     let manifest_files = manifest.files.clone();
     let force_verify = opts.force_verify;
     let cancel_for_scan = opts.downloader.cancel_flag.clone();
+    let scan_progress = progress.clone();
 
     struct ScanResult {
         satisfied: BTreeMap<String, LocalFileEntry>,
-        newly_written: HashSet<String>,
+        cas_candidates: Vec<PackManifestFile>,
         missing: Vec<PackManifestFile>,
-        cas_hits: usize,
-        bytes_saved_by_cas: u64,
         corrupt_found: Vec<String>,
     }
 
     let scan = tokio::task::spawn_blocking(move || -> Result<ScanResult, String> {
         let mut satisfied = BTreeMap::new();
-        let mut newly_written = HashSet::new();
+        let mut cas_candidates = Vec::new();
         let mut missing = Vec::new();
-        let mut cas_hits = 0usize;
-        let mut bytes_saved_by_cas = 0u64;
         let mut corrupt_found = Vec::new();
+        let total = manifest_files.len().max(1);
 
-        for entry in manifest_files {
+        for (idx, entry) in manifest_files.into_iter().enumerate() {
             if cancel_for_scan.load(Ordering::SeqCst) {
                 return Err("Download cancelled".to_string());
             }
             if entry.side == "server" {
                 continue;
             }
+            let pct = 15 + (60 * (idx + 1) / total);
+            scan_progress.emit_throttled(
+                SyncStage::Prepare,
+                &entry.path,
+                pct,
+                100,
+                true,
+                idx == 0 || idx + 1 == total,
+            );
             let dest = safe_pack_path(&game_dir_owned, &entry.path)?;
             if let Some((mtime_ns, size, sha256)) =
                 disk_entry_matches(&game_dir_owned, &entry, prev_clone.as_ref(), force_verify)
@@ -473,44 +571,19 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                 }
             }
 
-            // Try materializing from shared CAS before hitting the network (always verify CAS digest).
             if !entry.sha256.is_empty()
                 && cas::has_object(&cas_root_owned, &entry.sha256, entry.size)
-                && cas::verify_or_evict(&cas_root_owned, &entry.sha256)
             {
-                let materialized = if is_mutable_file(&entry.path, entry.preserve) {
-                    cas::materialize_mutable(&cas_root_owned, &entry.sha256, &dest)
-                } else {
-                    cas::materialize_immutable(&cas_root_owned, &entry.sha256, &dest)
-                };
-                if matches!(materialized, Ok(true)) {
-                    cas::touch(&cas_root_owned, &entry.sha256);
-                    if let Some((mtime_ns, size)) = file_stat_basic(&dest) {
-                        cas_hits += 1;
-                        bytes_saved_by_cas += size;
-                        newly_written.insert(entry.path.clone());
-                        satisfied.insert(
-                            entry.path.clone(),
-                            LocalFileEntry {
-                                size,
-                                mtime_ns,
-                                sha256: entry.sha256.clone(),
-                                preserve: entry.preserve,
-                            },
-                        );
-                        continue;
-                    }
-                }
+                cas_candidates.push(entry);
+                continue;
             }
 
             missing.push(entry);
         }
         Ok(ScanResult {
             satisfied,
-            newly_written,
+            cas_candidates,
             missing,
-            cas_hits,
-            bytes_saved_by_cas,
             corrupt_found,
         })
     })
@@ -518,9 +591,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     .map_err(|e| format!("Pack scan task failed: {e}"))??;
 
     let mut new_state_files = scan.satisfied;
-    let mut newly_written_paths = scan.newly_written;
-    report.cas_hits = scan.cas_hits;
-    report.bytes_saved_by_cas = scan.bytes_saved_by_cas;
+    let mut newly_written_paths = HashSet::new();
     if !scan.corrupt_found.is_empty() {
         log::info!(
             "[pack-sync] repairing {} damaged files",
@@ -537,6 +608,28 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     if !use_small_bundle {
         missing_large.extend(missing_small.clone());
     }
+
+    // Check if the small-files bundle archive is already cached in CAS before computing wire bytes
+    // so cached bundles never inflate grand_total with bytes that won't be fetched over the network.
+    let bundle_cached_path = if use_small_bundle {
+        let b = manifest.small_bundle.as_ref().unwrap();
+        let cas_root_check = cas_root.clone();
+        let sha = b.sha256.clone();
+        let size = b.size;
+        tokio::task::spawn_blocking(move || {
+            if cas::has_object(&cas_root_check, &sha, size)
+                && cas::verify_or_evict(&cas_root_check, &sha)
+            {
+                cas::object_path(&cas_root_check, &sha)
+            } else {
+                None
+            }
+        })
+        .await
+        .unwrap_or(None)
+    } else {
+        None
+    };
 
     // Check available disk space before starting heavy downloads.
     let needed_disk_bytes: u64 = missing_large.iter().map(|f| f.size).sum::<u64>()
@@ -565,6 +658,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     let chunk_map: HashMap<String, FileChunkSpec> = if !delta_candidates.is_empty() {
         if let Some(meta) = manifest.chunk_index.as_ref() {
+            progress.emit_now(SyncStage::Prepare, "pack-chunks.bin", 80, 100, true);
             match fetch_chunk_index(&base_dir, meta, opts.downloader.client()).await {
                 Ok(map) => map,
                 Err(err) => {
@@ -591,14 +685,30 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             {
                 // Verify chunk index file_size matches manifest entry size before planning/fetching.
                 if f.size == 0 || spec.file_size == f.size {
-                    plan_inputs.push((f.sha256.clone(), base_path.clone(), spec.clone()));
+                    plan_inputs.push((
+                        f.path.clone(),
+                        f.sha256.clone(),
+                        base_path.clone(),
+                        spec.clone(),
+                    ));
                 }
             }
         }
         if !plan_inputs.is_empty() {
+            let delta_progress = progress.clone();
             let planned = tokio::task::spawn_blocking(move || {
                 let mut out = HashMap::new();
-                for (sha, base, spec) in plan_inputs {
+                let total = plan_inputs.len().max(1);
+                for (i, (path, sha, base, spec)) in plan_inputs.into_iter().enumerate() {
+                    let pct = 82 + (14 * (i + 1) / total);
+                    delta_progress.emit_throttled(
+                        SyncStage::Prepare,
+                        &path,
+                        pct,
+                        100,
+                        true,
+                        i == 0 || i + 1 == total,
+                    );
                     if let Ok(Some(plan)) = plan_delta(
                         &base,
                         &spec,
@@ -616,13 +726,14 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         }
     }
 
-    // Compute exact remaining wire bytes and add to Downloader's unified grand total.
-    let bundle_wire_bytes = if use_small_bundle {
+    // Compute exact remaining wire bytes before CAS materialization so 0-wire updates
+    // scale CAS progress smoothly across 0-65% instead of stalling at 0% or jumping.
+    let bundle_wire_bytes = if use_small_bundle && bundle_cached_path.is_none() {
         manifest.small_bundle.as_ref().map_or(0, |b| b.size)
     } else {
         0
     };
-    let large_wire_bytes: u64 = missing_large
+    let mut large_wire_bytes: u64 = missing_large
         .iter()
         .map(|f| {
             delta_plans
@@ -630,6 +741,107 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                 .map_or(f.size, |plan| plan.bytes_to_fetch)
         })
         .sum();
+    let mut unknown_size_network = missing_large
+        .iter()
+        .any(|f| !delta_plans.contains_key(&f.sha256) && f.size == 0);
+    let mut has_network_bytes = (bundle_wire_bytes + large_wire_bytes) > 0
+        || unknown_size_network
+        || opts.downloader.grand_total() > 0;
+
+    // Materialize verified CAS hits (any corrupt CAS object falls back to missing_large).
+    if !scan.cas_candidates.is_empty() {
+        let cas_candidates = scan.cas_candidates;
+        let game_dir_cas = opts.game_dir.to_path_buf();
+        let cas_root_mat = cas_root.clone();
+        let cancel_for_cas = opts.downloader.cancel_flag.clone();
+        let cas_progress = progress.clone();
+        let cas_has_net = has_network_bytes;
+
+        struct CasMatResult {
+            satisfied: Vec<(String, LocalFileEntry)>,
+            fallback_missing: Vec<PackManifestFile>,
+            bytes_saved: u64,
+        }
+
+        let cas_res = tokio::task::spawn_blocking(move || -> Result<CasMatResult, String> {
+            let mut satisfied = Vec::with_capacity(cas_candidates.len());
+            let mut fallback_missing = Vec::new();
+            let mut bytes_saved = 0u64;
+            let total = cas_candidates.len().max(1);
+            for (idx, entry) in cas_candidates.into_iter().enumerate() {
+                if cancel_for_cas.load(Ordering::SeqCst) {
+                    return Err("Download cancelled".to_string());
+                }
+                let (pct, net_flag) = if cas_has_net {
+                    (97 + (3 * (idx + 1) / total), true)
+                } else {
+                    // 0-wire CAS restore maps 15..65% seamlessly via Prepare(25..100, false).
+                    (25 + (75 * (idx + 1) / total), false)
+                };
+                cas_progress.emit_throttled(
+                    SyncStage::Prepare,
+                    &entry.path,
+                    pct,
+                    100,
+                    net_flag,
+                    idx == 0 || idx + 1 == total,
+                );
+                let dest = safe_pack_path(&game_dir_cas, &entry.path)?;
+                if cas::verify_or_evict(&cas_root_mat, &entry.sha256) {
+                    let materialized = if is_mutable_file(&entry.path, entry.preserve) {
+                        cas::materialize_mutable(&cas_root_mat, &entry.sha256, &dest)
+                    } else {
+                        cas::materialize_immutable(&cas_root_mat, &entry.sha256, &dest)
+                    };
+                    if matches!(materialized, Ok(true)) {
+                        cas::touch(&cas_root_mat, &entry.sha256);
+                        if let Some((mtime_ns, size)) = file_stat_basic(&dest) {
+                            bytes_saved += size;
+                            satisfied.push((
+                                entry.path.clone(),
+                                LocalFileEntry {
+                                    size,
+                                    mtime_ns,
+                                    sha256: entry.sha256.clone(),
+                                    preserve: entry.preserve,
+                                },
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                fallback_missing.push(entry);
+            }
+            Ok(CasMatResult {
+                satisfied,
+                fallback_missing,
+                bytes_saved,
+            })
+        })
+        .await
+        .map_err(|e| format!("CAS materialization task failed: {e}"))??;
+
+        report.cas_hits = cas_res.satisfied.len();
+        report.bytes_saved_by_cas = cas_res.bytes_saved;
+        for (path, entry) in cas_res.satisfied {
+            newly_written_paths.insert(path.clone());
+            new_state_files.insert(path, entry);
+        }
+        if !cas_res.fallback_missing.is_empty() {
+            for f in cas_res.fallback_missing {
+                if f.size == 0 {
+                    unknown_size_network = true;
+                } else {
+                    large_wire_bytes += f.size;
+                }
+                missing_large.push(f);
+            }
+            has_network_bytes = (bundle_wire_bytes + large_wire_bytes) > 0
+                || unknown_size_network
+                || opts.downloader.grand_total() > 0;
+        }
+    }
+
     opts.downloader
         .add_grand_total(bundle_wire_bytes + large_wire_bytes);
 
@@ -644,23 +856,28 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     // 5. Run small-bundle extraction and large/individual file downloads concurrently!
     // If the small bundle fails with a non-cancellation error (e.g. 404 on every mirror),
     // fall back gracefully to downloading any still-missing small files individually.
+    let bundle_progress = progress.clone();
     let bundle_fut = async {
         if !use_small_bundle {
             return Ok::<_, String>((Vec::<(String, LocalFileEntry)>::new(), 0u64, false));
         }
         let bundle = manifest.small_bundle.as_ref().unwrap();
+        let was_cached = bundle_cached_path.is_some();
         match fetch_and_extract_small_bundle(
             opts.downloader,
             opts.game_dir,
             &cas_root,
             bundle,
+            bundle_cached_path,
             &missing_small,
             &mirrors,
             &base_dir,
+            &bundle_progress,
+            has_network_bytes,
         )
         .await
         {
-            Ok(extracted) => Ok((extracted, bundle.size, false)),
+            Ok(extracted) => Ok((extracted, if was_cached { 0 } else { bundle.size }, false)),
             Err(err) => {
                 if opts.downloader.cancel_flag.load(Ordering::SeqCst) {
                     return Err("Download cancelled".to_string());
@@ -674,6 +891,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     };
 
     let completed_counter = Arc::new(AtomicUsize::new(0));
+    let large_progress = progress.clone();
     let large_fut = async {
         let mut results = Vec::with_capacity(missing_large.len());
         let mut bytes_dl = 0u64;
@@ -690,6 +908,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                     let cas_root = cas_root.clone();
                     let game_dir = opts.game_dir.to_path_buf();
                     let completed_counter = completed_counter.clone();
+                    let progress = large_progress.clone();
                     async move {
                         let idx = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
                         let (local_entry, dl_bytes, saved_bytes, used_delta) = sync_single_file(
@@ -702,6 +921,8 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                             &base_dir,
                             idx,
                             total_transfer_files,
+                            &progress,
+                            has_network_bytes,
                         )
                         .await?;
                         Ok((entry.path, local_entry, dl_bytes, saved_bytes, used_delta))
@@ -780,6 +1001,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                         let cas_root = cas_root.clone();
                         let game_dir = opts.game_dir.to_path_buf();
                         let fb_counter = fb_counter.clone();
+                        let progress = progress.clone();
                         async move {
                             let idx = fb_counter.fetch_add(1, Ordering::Relaxed) + 1;
                             let (local_entry, dl_bytes, _, _) = sync_single_file(
@@ -792,6 +1014,8 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                                 &base_dir,
                                 idx,
                                 fallback_total,
+                                &progress,
+                                true,
                             )
                             .await?;
                             Ok((entry.path, local_entry, dl_bytes))
@@ -813,6 +1037,14 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     if opts.downloader.cancel_flag.load(Ordering::SeqCst) {
         return Err("Download cancelled".to_string());
     }
+
+    let apply_has_net = has_network_bytes || report.bytes_downloaded > 0;
+    let emit_apply = |item: &str, done: usize| {
+        if !apply_has_net || opts.downloader.is_network_done() {
+            progress.emit_now(SyncStage::Apply, item, done, 100, apply_has_net);
+        }
+    };
+    emit_apply("Очистка устаревших файлов", 75);
 
     // 6. Prune obsolete files from previous state (including any pending removals or legacy packwiz.json).
     let active_paths: HashSet<String> = new_state_files.keys().cloned().collect();
@@ -868,6 +1100,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     // 7. Persist unified state FIRST (before deleting legacy packwiz.json), then clean up
     // legacy artifacts, record launcher-owned files in installed-files.json, and run CAS GC.
+    emit_apply("Сохранение состояния сборки", 84);
     let final_state = PackLocalState {
         schema: 1,
         version: manifest.version.clone(),
@@ -900,6 +1133,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         let _ = fs::remove_file(legacy_cache);
     }
 
+    emit_apply("Обновление индекса файлов", 90);
     let mut newly_written_pairs = Vec::new();
     let mut existing_matched_pairs = Vec::new();
     for (rel, entry) in &new_state_files {
@@ -919,6 +1153,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     );
 
     // Run CAS LRU GC in background-safe blocking task so unreferenced objects stay <= 2 GiB.
+    emit_apply("Очистка кеша", 95);
     let mut referenced: HashSet<String> = final_state
         .files
         .values()
@@ -943,18 +1178,19 @@ async fn fetch_and_extract_small_bundle(
     game_dir: &Path,
     cas_root: &Path,
     bundle: &SmallBundleMeta,
+    cached_bundle_path: Option<PathBuf>,
     needed_files: &[PackManifestFile],
     mirrors: &[ResolvedMirror],
     base_dir: &str,
+    progress: &Arc<LocalProgressThrottle>,
+    has_network_bytes: bool,
 ) -> Result<Vec<(String, LocalFileEntry)>, String> {
     if bundle.format != "tar.gz" {
         return Err(format!("Unsupported smallBundle format: {}", bundle.format));
     }
-    // Check CAS for the bundle archive itself first (verifying digest).
-    let bundle_path = if cas::has_object(cas_root, &bundle.sha256, bundle.size)
-        && cas::verify_or_evict(cas_root, &bundle.sha256)
-    {
-        cas::object_path(cas_root, &bundle.sha256).unwrap()
+    // Reuse pre-verified CAS bundle if available; otherwise download and store in CAS.
+    let bundle_path = if let Some(cached) = cached_bundle_path {
+        cached
     } else {
         let partial = game_dir.join(".blockfield-small-bundle.tar.gz.part");
         let sources = candidate_urls_for_small_bundle(bundle, mirrors, base_dir);
@@ -1012,6 +1248,8 @@ async fn fetch_and_extract_small_bundle(
     let game_dir_owned = game_dir.to_path_buf();
     let cas_root_owned = cas_root.to_path_buf();
     let cancel_flag = downloader.cancel_flag.clone();
+    let emit_extract_progress = !has_network_bytes || downloader.is_network_done();
+    let extract_progress = progress.clone();
     let needed_map: HashMap<String, PackManifestFile> = needed_files
         .iter()
         .map(|f| (f.path.clone(), f.clone()))
@@ -1026,6 +1264,7 @@ async fn fetch_and_extract_small_bundle(
             .entries()
             .map_err(|e| format!("Failed to read small-files tar: {e}"))?;
 
+        let needed_total = needed_map.len().max(1);
         let mut results = Vec::with_capacity(needed_map.len());
         let mut pending: HashSet<String> = needed_map.keys().cloned().collect();
         let mut total_extracted = 0u64;
@@ -1151,6 +1390,17 @@ async fn fetch_and_extract_small_bundle(
             let (mtime_ns, size) = file_stat_basic(&dest)
                 .ok_or_else(|| format!("Extracted file missing after activation: {rel}"))?;
             pending.remove(&rel);
+            let done_count = results.len() + 1;
+            if emit_extract_progress {
+                extract_progress.emit_throttled(
+                    SyncStage::Apply,
+                    &rel,
+                    70 * done_count / needed_total,
+                    100,
+                    has_network_bytes,
+                    done_count == 1 || done_count == needed_total,
+                );
+            }
             results.push((
                 rel,
                 LocalFileEntry {
@@ -1185,6 +1435,8 @@ async fn sync_single_file(
     base_dir: &str,
     file_index: usize,
     file_count: usize,
+    progress: &Arc<LocalProgressThrottle>,
+    has_network_bytes: bool,
 ) -> Result<(LocalFileEntry, u64, u64, bool), String> {
     let dest = safe_pack_path(game_dir, &entry.path)?;
     let partial = crate::download::partial_path(&dest);
@@ -1195,8 +1447,16 @@ async fn sync_single_file(
 
     // Fast path 1: Range-delta assembly against local old JAR (<= 10 single-range requests).
     if let Some(plan) = delta_plan {
-        if let Some((sha256, bytes_dl)) =
-            try_delta_download(downloader, entry, plan, &sources, &partial).await?
+        if let Some((sha256, bytes_dl)) = try_delta_download(
+            downloader,
+            entry,
+            plan,
+            &sources,
+            &partial,
+            progress,
+            has_network_bytes,
+        )
+        .await?
         {
             return finish_synced_file(
                 cas_root,
@@ -1286,6 +1546,8 @@ async fn try_delta_download(
     plan: &crate::chunk_delta::DeltaPlan,
     sources: &[(String, String)],
     partial: &Path,
+    progress: &Arc<LocalProgressThrottle>,
+    has_network_bytes: bool,
 ) -> Result<Option<(String, u64)>, String> {
     for (src_idx, (_source_name, url)) in sources.iter().enumerate() {
         if downloader.cancel_flag.load(Ordering::SeqCst) {
@@ -1328,6 +1590,9 @@ async fn try_delta_download(
         }
         if !range_ok {
             continue;
+        }
+        if !has_network_bytes || downloader.is_network_done() {
+            progress.emit_now(SyncStage::Apply, &entry.path, 50, 100, has_network_bytes);
         }
         let plan_owned = plan.clone();
         let partial_owned = partial.to_path_buf();
@@ -1766,6 +2031,7 @@ mod tests {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await
@@ -1789,6 +2055,7 @@ mod tests {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await
@@ -1819,6 +2086,7 @@ mod tests {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await

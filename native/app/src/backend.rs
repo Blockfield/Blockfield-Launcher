@@ -488,8 +488,11 @@ pub fn probe_background(app: &AppWindow, state: Arc<LauncherAppState>, handle: H
     trigger_pack_check(app, state, handle, true);
 }
 
+pub const DIRTY_PROFILE_SWITCH_ERROR: &str =
+    "Сохраните или отмените изменения перед сменой профиля.";
+
 /// Switch active profile (`Game` / `Workshop`), resyncing pack check, server status, and footer IP;
-/// on error revert `app.workshop` and surface `main_data.profile_error` (F16).
+/// on error revert `app.workshop` and surface `main_data.profile_error` + `Shell.command-error` (F16).
 pub fn select_profile(
     app: &AppWindow,
     state: Arc<LauncherAppState>,
@@ -508,10 +511,24 @@ pub fn select_profile(
     if form.get_data().workshop == workshop && main.profile_error.is_empty() {
         return;
     }
-    if main.profile_changing || form.get_blocked() {
+    if form.get_dirty() {
+        set_workshop_quietly(app, form.get_data().workshop);
+        app.set_command_error(DIRTY_PROFILE_SWITCH_ERROR.into());
+        return;
+    }
+    if main.profile_changing
+        || form.get_blocked()
+        || app.get_update_busy()
+        || app.get_update_data().launching
+    {
+        set_workshop_quietly(app, form.get_data().workshop);
         return;
     }
     form.set_blocked(true);
+    app.set_command_error("".into());
+    app.set_details_view(0);
+    app.set_room_index(0);
+    app.set_room_message("".into());
     main.profile_changing = true;
     main.profile_blocked = true;
     main.profile_error = "".into();
@@ -535,6 +552,7 @@ pub fn select_profile(
                 let actual_workshop = value["activeProfile"] == "workshop";
                 set_workshop_quietly(&app, actual_workshop);
                 app.global::<SettingsForm>().set_blocked(false);
+                app.set_command_error("".into());
                 *pending_profile_retry()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
@@ -574,6 +592,9 @@ pub fn select_profile(
                 sync_footer_server_label(&app);
                 trigger_pack_check(&app, state.clone(), handle.clone(), false);
                 trigger_server_refresh(&app, state, handle);
+                if app.get_active() == 1 {
+                    app.invoke_update_retry();
+                }
                 crate::bridge::retry_pending_join(&app);
             }
             Err(error) => {
@@ -584,6 +605,7 @@ pub fn select_profile(
                 form.set_raw_error(friendly.raw.into());
                 form.set_blocked(false);
                 set_workshop_quietly(&app, previous_workshop);
+                app.set_command_error(friendly.message.clone().into());
 
                 let mut data = app.get_main_data();
                 data.profile_changing = false;

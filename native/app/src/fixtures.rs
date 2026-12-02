@@ -616,7 +616,6 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
         return Err(format!("Unknown update scenario: {scenario}"));
     }
     apply_main(app, "main", "default")?;
-    app.set_active(1);
     let mut data = crate::UpdateData {
         operation: "BLOCKFIELD".into(),
         patch: "/ ПАТЧ 2.75".into(),
@@ -693,6 +692,7 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
         }
     }
     app.set_update_data(data);
+    app.set_active(1);
     Ok(())
 }
 

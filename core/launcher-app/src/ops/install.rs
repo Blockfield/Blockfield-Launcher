@@ -8,11 +8,16 @@ use super::java::{java_runtime_ready, resolved_java_path, system_java_available}
 use super::pack_check::{
     installed_pack, recent_resolved_pack_url, require_pack_profile, INSTALLED_VERSION_FILE,
 };
-use crate::{DownloadMirrorPayload, EventSink, LauncherAppState, LauncherEvent, PackState};
+use crate::{
+    DownloadMirrorPayload, EventSink, LauncherAppState, LauncherEvent, PackState,
+    SyncProgressPayload,
+};
 use launcher_core::config::ClientProfile;
 use launcher_net::download::Downloader;
 use launcher_net::pack::{JavaInfo, PackMeta};
-use launcher_net::pack_sync::{MirrorSink, PackStatusSink, PackSyncOptions};
+use launcher_net::pack_sync::{
+    MirrorSink, PackStatusSink, PackSyncOptions, SyncProgressSink, SyncStage,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -167,6 +172,21 @@ fn pack_status_sink(events: &EventSink) -> PackStatusSink {
     Arc::new(
         move |phase: &'static str, message: &str, cancelable: bool| {
             events(LauncherAppState::status_event(phase, message, cancelable));
+        },
+    )
+}
+
+fn pack_progress_sink(events: &EventSink) -> SyncProgressSink {
+    let events = events.clone();
+    Arc::new(
+        move |stage: SyncStage, item: &str, done: usize, total: usize, has_network_bytes: bool| {
+            events(LauncherEvent::SyncProgress(SyncProgressPayload {
+                stage,
+                item: item.to_string(),
+                done,
+                total,
+                has_network_bytes,
+            }));
         },
     )
 }
@@ -375,6 +395,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
             downloader: &state.downloader,
             on_mirror: pack_mirror_sink(&state.events),
             on_status: modpack_tracker.status_sink(BRANCH_MODPACK),
+            on_progress: pack_progress_sink(&state.events),
             force_verify: false,
         })
         .await?;
@@ -401,6 +422,16 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         )
         .map_err(|e| format!("Failed to record installed version: {e}"))?;
 
+        let verify_has_net = report.bytes_downloaded > 0 || state.downloader.grand_total() > 0;
+        if !verify_has_net || state.downloader.is_network_done() {
+            (state.events)(LauncherEvent::SyncProgress(SyncProgressPayload {
+                stage: SyncStage::Apply,
+                item: "Финальная проверка файлов".to_string(),
+                done: 98,
+                total: 100,
+                has_network_bytes: verify_has_net,
+            }));
+        }
         if !pack_files_valid_blocking(state.app_data_dir.clone(), game_dir.clone()).await {
             return Err(
                 "Pack files are still damaged after sync. Open Updates to retry, and report the failing files from the log."
@@ -713,6 +744,7 @@ pub async fn verify_files(
             downloader: &state.downloader,
             on_mirror: pack_mirror_sink(&state.events),
             on_status: pack_status_sink(&state.events),
+            on_progress: pack_progress_sink(&state.events),
             force_verify: true,
         })
         .await?;

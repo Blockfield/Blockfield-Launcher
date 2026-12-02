@@ -120,6 +120,7 @@ export component AppWindow inherits Window {
     in property <string> skin-raw-error;
     in-out property <bool> skin-busy: false;
     in property <UpdateData> update-data;
+    in property <bool> update-busy: false;
     in property <LauncherUpdateData> launcher-update-data;
     in property <DevData> dev-data;
     callback browse-skin();
@@ -215,8 +216,19 @@ export component AppWindow inherits Window {
             support-label: root.support-label;
             network-label: root.network-label;
             dev-build: root.dev-build;
+            can-workshop: root.main-data.can-workshop;
+            workshop: root.workshop;
+            profile-enabled: !root.main-data.profile-changing
+                && !root.main-data.checking
+                && !root.main-data.launching
+                && root.main-data.phase == "idle"
+                && !root.update-busy
+                && !root.update-data.launching
+                && !SettingsForm.saving
+                && !SettingsForm.blocked;
             command-error <=> root.command-error;
             navigate(index) => { root.navigate(index); }
+            select-profile(target) => { SettingsForm.profile(target); }
             launcher-update => { root.launcher-update(); }
             support => { root.support(); }
             if root.show-main && root.active == 0: MainScreen {
@@ -275,6 +287,7 @@ export component AppWindow inherits Window {
             }
             if root.show-main && root.active == 1: UpdateScreen {
                 data: root.update-data;
+                workshop: root.workshop;
                 retry => { root.update-retry(); }
                 cancel => { root.update-cancel(); }
                 launch => { root.update-launch(); }

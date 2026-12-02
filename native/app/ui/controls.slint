@@ -132,6 +132,13 @@ export component NavItem inherits ActionArea {
 
 export global WindowActivity { in-out property <bool> live: true; }
 
+export global FocusControl {
+    in-out property <int> blur-seq: 0;
+    public function clear() {
+        self.blur-seq += 1;
+    }
+}
+
 export component StatusDot inherits Rectangle {
     in property <color> tint: Tokens.success;
     in property <bool> pulse: false;

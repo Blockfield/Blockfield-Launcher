@@ -78,6 +78,8 @@ impl From<DownloadError> for String {
 
 /// Global concurrent HTTP transfer cap across Java, Modpack, and Minecraft runtime.
 pub const GLOBAL_MAX_CONCURRENCY: usize = 24;
+/// Progress emission throttle window in milliseconds.
+pub const PROGRESS_EMIT_INTERVAL_MS: u64 = 40;
 
 /// Streaming download engine with progress callbacks (no Tauri dependency).
 pub struct Downloader {
@@ -149,7 +151,7 @@ impl Downloader {
             grand_total: AtomicU64::new(0),
             cumulative_downloaded: AtomicU64::new(0),
             credited_partials: Mutex::new(HashMap::new()),
-            last_emit_ms: AtomicU64::new(0),
+            last_emit_ms: AtomicU64::new(u64::MAX),
             epoch: Instant::now(),
         }
     }
@@ -175,10 +177,27 @@ impl Downloader {
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.cumulative_downloaded.store(0, Ordering::SeqCst);
         self.grand_total.store(0, Ordering::SeqCst);
+        self.last_emit_ms.store(u64::MAX, Ordering::Relaxed);
         self.credited_partials
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+    }
+
+    /// Current total expected network bytes across all parallel phases.
+    pub fn grand_total(&self) -> u64 {
+        self.grand_total.load(Ordering::Relaxed)
+    }
+
+    /// Current cumulative network bytes downloaded across all parallel phases.
+    pub fn cumulative_downloaded(&self) -> u64 {
+        self.cumulative_downloaded.load(Ordering::Relaxed)
+    }
+
+    /// True once all expected network bytes have been transferred (or when none were scheduled).
+    pub fn is_network_done(&self) -> bool {
+        let grand = self.grand_total.load(Ordering::Relaxed);
+        grand == 0 || self.cumulative_downloaded.load(Ordering::Relaxed) >= grand
     }
 
     /// Expected bytes still to come; the grand total becomes what is already downloaded plus this.
@@ -209,26 +228,42 @@ impl Downloader {
             .cumulative_downloaded
             .fetch_add(delta, Ordering::Relaxed)
             + delta;
-        let grand = self.grand_total.load(Ordering::Relaxed);
-        if self.should_emit(cumulative, grand) {
+        let (grand, raised) = self.sync_grand_total(cumulative);
+        if self.should_emit(cumulative, grand, !raised) {
             self.emit_progress(
                 file_path, file_index, file_count, file_bytes, file_total, cumulative, grand, 0,
             );
         }
     }
 
-    /// True at most once per 100ms, or when everything is downloaded.
-    fn should_emit(&self, cumulative: u64, grand: u64) -> bool {
-        if grand > 0 && cumulative >= grand {
+    /// Ensure `grand_total` never lags behind `cumulative_downloaded` once a byte total is active,
+    /// so UI never shows `downloaded > total` (e.g. when a server omits `Content-Length`).
+    /// Returns `(grand, raised)` where `raised` is true when `cumulative` overshot the prior total.
+    fn sync_grand_total(&self, cumulative: u64) -> (u64, bool) {
+        let grand = self.grand_total.load(Ordering::Relaxed);
+        if grand > 0 && cumulative > grand {
+            let synced = self
+                .grand_total
+                .fetch_max(cumulative, Ordering::Relaxed)
+                .max(cumulative);
+            (synced, true)
+        } else {
+            (grand, false)
+        }
+    }
+
+    /// True on the first tick, at most once per `PROGRESS_EMIT_INTERVAL_MS`, or on known-total completion.
+    fn should_emit(&self, cumulative: u64, grand: u64, allow_completion_bypass: bool) -> bool {
+        if allow_completion_bypass && grand > 0 && cumulative >= grand {
             return true;
         }
         let now = self.epoch.elapsed().as_millis() as u64;
         let last = self.last_emit_ms.load(Ordering::Relaxed);
-        now.saturating_sub(last) >= 100
-            && self
-                .last_emit_ms
-                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
+        let due = last == u64::MAX || now.saturating_sub(last) >= PROGRESS_EMIT_INTERVAL_MS;
+        due && self
+            .last_emit_ms
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
     }
 
     /// Check whether cancellation has been requested.
@@ -371,6 +406,7 @@ impl Downloader {
         };
         let max_attempts: u64 = if fast { 1 } else { 3 };
         let mut last_error = "range fetch failed".to_string();
+        let mut credited: usize = 0;
 
         let _permit = self
             .net_semaphore
@@ -429,16 +465,19 @@ impl Downloader {
                             failed = true;
                             break;
                         }
-                        let n = bytes.len() as u64;
                         buf.extend_from_slice(&bytes);
-                        self.record_progress_bytes(
-                            n,
-                            file_path,
-                            0,
-                            0,
-                            buf.len() as u64,
-                            expected_len as u64,
-                        );
+                        if buf.len() > credited {
+                            let delta = (buf.len() - credited) as u64;
+                            credited = buf.len();
+                            self.record_progress_bytes(
+                                delta,
+                                file_path,
+                                0,
+                                0,
+                                buf.len() as u64,
+                                expected_len as u64,
+                            );
+                        }
                     }
                     Err(err) => {
                         last_error = err.to_string();
@@ -542,8 +581,24 @@ impl Downloader {
             }
         }
         if unsupported_range {
-            for (_, _, _, seg_path) in &ranges {
-                let _ = std::fs::remove_file(seg_path);
+            // Transfer bytes already credited by aborted segments onto `dest` so the
+            // single-stream fallback never double-counts them into `cumulative_downloaded`.
+            let mut seg_credited = 0u64;
+            {
+                let mut map = self
+                    .credited_partials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (_, _, _, seg_path) in &ranges {
+                    if let Some(prev) = map.remove(seg_path) {
+                        seg_credited = seg_credited.saturating_add(prev);
+                    }
+                    let _ = std::fs::remove_file(seg_path);
+                }
+                if seg_credited > 0 {
+                    let entry = map.entry(dest.to_path_buf()).or_insert(0);
+                    *entry = (*entry).max(seg_credited);
+                }
             }
             return self
                 .download_partial_resumable(
@@ -640,12 +695,31 @@ impl Downloader {
             let _ = std::fs::remove_file(seg_path);
             have = 0;
         }
+        let mut seg_credited = {
+            let mut map = self
+                .credited_partials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = *map.get(seg_path).unwrap_or(&0);
+            if have > prev {
+                let delta = have - prev;
+                map.insert(seg_path.to_path_buf(), have);
+                drop(map);
+                self.record_progress_bytes(
+                    delta,
+                    file_path,
+                    file_index,
+                    file_count,
+                    have,
+                    expected_len,
+                );
+                have
+            } else {
+                prev
+            }
+        };
         if have == expected_len {
-            self.record_progress_bytes(have, file_path, file_index, file_count, have, expected_len);
             return Ok(());
-        }
-        if have > 0 {
-            self.record_progress_bytes(have, file_path, file_index, file_count, have, expected_len);
         }
 
         let _permit = self
@@ -723,14 +797,22 @@ impl Downloader {
                 };
                 std::io::Write::write_all(&mut writer, &chunk)?;
                 have += chunk.len() as u64;
-                self.record_progress_bytes(
-                    chunk.len() as u64,
-                    file_path,
-                    file_index,
-                    file_count,
-                    have,
-                    expected_len,
-                );
+                if have > seg_credited {
+                    let delta = have - seg_credited;
+                    seg_credited = have;
+                    self.credited_partials
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(seg_path.to_path_buf(), seg_credited);
+                    self.record_progress_bytes(
+                        delta,
+                        file_path,
+                        file_index,
+                        file_count,
+                        have,
+                        expected_len,
+                    );
+                }
             }
             std::io::Write::flush(&mut writer)?;
             if !stream_failed && have == expected_len {
@@ -912,13 +994,18 @@ impl Downloader {
                 *_total_downloaded += delta;
                 self.cumulative_downloaded
                     .fetch_add(delta, Ordering::Relaxed);
+                if file_size == 0 {
+                    self.add_grand_total(delta);
+                }
                 map.insert(dest.to_path_buf(), file_bytes);
                 file_bytes
             } else {
                 prev
             }
         };
+        let mut grand_credited: u64 = if file_size == 0 { credited } else { 0 };
         let start = Instant::now();
+        let mut discovered_total: u64 = 0;
         let mut last_error = "download failed".to_string();
 
         for attempt in 1..=max_attempts.max(1) {
@@ -984,6 +1071,27 @@ impl Downloader {
                 file_bytes = 0;
             }
 
+            if file_size == 0 && discovered_total == 0 {
+                if let Some(cl) = response.content_length().filter(|&n| n > 0) {
+                    let total = if resumed {
+                        resume_from.saturating_add(cl)
+                    } else {
+                        cl
+                    };
+                    discovered_total = total;
+                    let add = total.saturating_sub(grand_credited);
+                    if add > 0 {
+                        self.add_grand_total(add);
+                        grand_credited = grand_credited.saturating_add(add);
+                    }
+                }
+            }
+            let effective_file_size = if file_size > 0 {
+                file_size
+            } else {
+                discovered_total
+            };
+
             let mut options = std::fs::OpenOptions::new();
             options.create(true).write(true);
             if resumed {
@@ -1042,6 +1150,10 @@ impl Downloader {
                     *_total_downloaded += delta;
                     self.cumulative_downloaded
                         .fetch_add(delta, Ordering::Relaxed);
+                    if file_size == 0 && discovered_total == 0 {
+                        self.add_grand_total(delta);
+                        grand_credited = grand_credited.saturating_add(delta);
+                    }
                 }
 
                 let elapsed = start.elapsed().as_secs_f64();
@@ -1051,11 +1163,18 @@ impl Downloader {
                     0
                 };
                 let cumulative = self.cumulative_downloaded.load(Ordering::Relaxed);
-                let grand = self.grand_total.load(Ordering::Relaxed);
-                if self.should_emit(cumulative, grand) {
+                let (grand, raised) = self.sync_grand_total(cumulative);
+                let allow_completion_bypass = !raised && (file_size > 0 || discovered_total > 0);
+                if self.should_emit(cumulative, grand, allow_completion_bypass) {
                     self.emit_progress(
-                        file_path, file_index, file_count, file_bytes, file_size, cumulative,
-                        grand, speed,
+                        file_path,
+                        file_index,
+                        file_count,
+                        file_bytes,
+                        effective_file_size,
+                        cumulative,
+                        grand,
+                        speed,
                     );
                 }
             }
@@ -1063,6 +1182,31 @@ impl Downloader {
             drop(writer);
 
             if !stream_failed && (file_size == 0 || file_bytes == file_size) {
+                if file_size == 0 && discovered_total == 0 && file_bytes > 0 {
+                    discovered_total = file_bytes;
+                    let remaining = file_bytes.saturating_sub(grand_credited);
+                    if remaining > 0 {
+                        self.add_grand_total(remaining);
+                    }
+                    let cumulative = self.cumulative_downloaded.load(Ordering::Relaxed);
+                    let grand = self.grand_total.load(Ordering::Relaxed);
+                    let elapsed = start.elapsed().as_secs_f64();
+                    let speed = if elapsed > 0.0 {
+                        (file_bytes as f64 / elapsed) as u64
+                    } else {
+                        0
+                    };
+                    self.emit_progress(
+                        file_path,
+                        file_index,
+                        file_count,
+                        file_bytes,
+                        discovered_total,
+                        cumulative,
+                        grand,
+                        speed,
+                    );
+                }
                 self.credited_partials
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1149,6 +1293,11 @@ impl Downloader {
         total_bytes_all: u64,
         speed_bytes_per_sec: u64,
     ) {
+        let total_bytes_all = if total_bytes_all > 0 {
+            total_bytes_all.max(total_bytes_downloaded)
+        } else {
+            0
+        };
         let payload = DownloadProgressPayload {
             unit: ProgressUnit::Bytes,
             file_path: file_path.to_string(),
@@ -1298,12 +1447,17 @@ mod tests {
         downloader.set_grand_total(1000);
 
         // First emit after the throttle window passes, then an immediate
-        // re-emit is suppressed — same 100 ms gate as the engine loop.
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(downloader.should_emit(10, 1000));
-        assert!(!downloader.should_emit(11, 1000));
-        // Completion always emits, even inside the throttle window.
-        assert!(downloader.should_emit(1000, 1000));
+        // re-emit is suppressed — same 40 ms gate as the engine loop.
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!(downloader.should_emit(10, 1000, true));
+        assert!(!downloader.should_emit(11, 1000, true));
+        // Overshoot (allow_completion_bypass = false) stays throttled instead of flooding UI.
+        let (synced, raised) = downloader.sync_grand_total(1200);
+        assert_eq!(synced, 1200);
+        assert!(raised);
+        assert!(!downloader.should_emit(1200, synced, !raised));
+        // Known-total completion always emits, even inside the throttle window.
+        assert!(downloader.should_emit(1200, 1200, true));
 
         downloader.emit_progress("mods/a.jar", 1, 2, 3, 4, 5, 6, 7);
         let seen = seen.lock().unwrap();
@@ -1429,5 +1583,192 @@ mod tests {
         assert!(err.to_string().contains("502"), "{err}");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert_eq!(retries.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn zero_size_legacy_download_adds_content_length_and_never_exceeds_total() {
+        use std::io::{Read as _, Write as _};
+
+        let body = vec![b'x'; 8192];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_clone = body.clone();
+        let _server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut head = [0u8; 1024];
+                let _ = stream.read(&mut head);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body_clone.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body_clone);
+            }
+        });
+
+        let seen: Arc<Mutex<Vec<DownloadProgressPayload>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen.clone();
+        let downloader = Downloader::new(
+            Arc::new(move |payload| seen_clone.lock().unwrap().push(payload)),
+            Arc::new(|_, _| {}),
+            noop_guard_sink(),
+        );
+        // Simulate pre-existing Java + MC runtime total (4096 B) plus an unknown-size legacy mod (0 B).
+        downloader.add_grand_total(4096);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("legacy.jar.part");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(downloader.download_partial_resumable(
+                &format!("http://{addr}/legacy.jar"),
+                &dest,
+                "mods/legacy.jar",
+                0,
+                1,
+                1,
+                true,
+                false,
+                false,
+            ))
+            .unwrap();
+
+        assert_eq!(downloader.grand_total(), 4096 + 8192);
+        assert_eq!(downloader.cumulative_downloaded(), 8192);
+        let events = seen.lock().unwrap();
+        assert!(!events.is_empty());
+        for ev in events.iter() {
+            assert!(
+                ev.total_bytes_downloaded <= ev.total_bytes_all,
+                "downloaded {} must never exceed total {}",
+                ev.total_bytes_downloaded,
+                ev.total_bytes_all
+            );
+        }
+    }
+
+    #[test]
+    fn zero_size_download_without_content_length_counts_bytes_once_and_throttles() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = vec![0x7au8; 8192];
+        let body_clone = body.clone();
+        let _server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut head = [0u8; 1024];
+                let _ = stream.read(&mut head);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
+                for chunk in body_clone.chunks(512) {
+                    let _ = stream.write_all(chunk);
+                }
+            }
+        });
+
+        let seen: Arc<Mutex<Vec<DownloadProgressPayload>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen.clone();
+        let downloader = Downloader::new(
+            Arc::new(move |payload| seen_clone.lock().unwrap().push(payload)),
+            Arc::new(|_, _| {}),
+            noop_guard_sink(),
+        );
+        // Pre-existing completed Java download: both grand_total and cumulative_downloaded start at 4096.
+        downloader.add_grand_total(4096);
+        downloader.record_progress_bytes(4096, "java.zip", 1, 2, 4096, 4096);
+
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("legacy-no-cl.jar.part");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(downloader.download_partial_resumable(
+                &format!("http://{addr}/legacy-no-cl.jar"),
+                &dest,
+                "mods/legacy-no-cl.jar",
+                0,
+                2,
+                2,
+                true,
+                false,
+                false,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            downloader.grand_total(),
+            4096 + 8192,
+            "unknown-length bytes must be counted once in grand_total"
+        );
+        assert_eq!(downloader.cumulative_downloaded(), 4096 + 8192);
+        assert!(
+            downloader.is_network_done(),
+            "is_network_done must turn true once the unknown-length file completes"
+        );
+        let events = seen.lock().unwrap();
+        assert!(!events.is_empty());
+        for ev in events.iter() {
+            assert!(
+                ev.total_bytes_downloaded <= ev.total_bytes_all,
+                "downloaded {} must never exceed total {}",
+                ev.total_bytes_downloaded,
+                ev.total_bytes_all
+            );
+        }
+    }
+
+    #[test]
+    fn fetch_single_range_retry_does_not_double_count_progress_bytes() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_clone = attempts.clone();
+        let _server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { break };
+                let mut head = [0u8; 1024];
+                let _ = stream.read(&mut head);
+                let n = attempts_clone.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // First attempt sends only half of the requested 100 bytes then drops.
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-99/200\r\ncontent-length: 100\r\nconnection: close\r\n\r\n",
+                    );
+                    let _ = stream.write_all(&[b'a'; 50]);
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-99/200\r\ncontent-length: 100\r\nconnection: close\r\n\r\n",
+                    );
+                    let _ = stream.write_all(&[b'a'; 100]);
+                }
+            }
+        });
+
+        let downloader = Downloader::new(Arc::new(|_| {}), Arc::new(|_, _| {}), noop_guard_sink());
+        downloader.add_grand_total(100);
+        let data = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(downloader.fetch_single_range(
+                &format!("http://{addr}/mod.jar"),
+                0,
+                99,
+                "mods/mod.jar",
+                false,
+            ))
+            .unwrap();
+        assert_eq!(data.len(), 100);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            downloader.cumulative_downloaded(),
+            100,
+            "range retry must not double-count previously received bytes"
+        );
     }
 }
