@@ -151,7 +151,7 @@ impl Downloader {
             grand_total: AtomicU64::new(0),
             cumulative_downloaded: AtomicU64::new(0),
             credited_partials: Mutex::new(HashMap::new()),
-            last_emit_ms: AtomicU64::new(0),
+            last_emit_ms: AtomicU64::new(u64::MAX),
             epoch: Instant::now(),
         }
     }
@@ -177,7 +177,7 @@ impl Downloader {
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.cumulative_downloaded.store(0, Ordering::SeqCst);
         self.grand_total.store(0, Ordering::SeqCst);
-        self.last_emit_ms.store(0, Ordering::Relaxed);
+        self.last_emit_ms.store(u64::MAX, Ordering::Relaxed);
         self.credited_partials
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -249,18 +249,18 @@ impl Downloader {
         }
     }
 
-    /// True at most once per `PROGRESS_EMIT_INTERVAL_MS`, or when everything is downloaded.
+    /// True on the first tick, at most once per `PROGRESS_EMIT_INTERVAL_MS`, or on completion.
     fn should_emit(&self, cumulative: u64, grand: u64) -> bool {
         if grand > 0 && cumulative >= grand {
             return true;
         }
         let now = self.epoch.elapsed().as_millis() as u64;
         let last = self.last_emit_ms.load(Ordering::Relaxed);
-        now.saturating_sub(last) >= PROGRESS_EMIT_INTERVAL_MS
-            && self
-                .last_emit_ms
-                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
+        let due = last == u64::MAX || now.saturating_sub(last) >= PROGRESS_EMIT_INTERVAL_MS;
+        due && self
+            .last_emit_ms
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
     }
 
     /// Check whether cancellation has been requested.
