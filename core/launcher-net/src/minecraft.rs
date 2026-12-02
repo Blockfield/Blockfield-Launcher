@@ -236,6 +236,47 @@ impl RuntimeDownloadPlan {
     pub fn needs_work(&self) -> bool {
         self.needs_downloads() || !self.all_natives.is_empty()
     }
+
+    /// True when this plan was built for the exact same game directory,
+    /// Minecraft version, and Fabric loader version id.
+    pub fn matches(
+        &self,
+        game_dir: &Path,
+        minecraft_version: &str,
+        loader_version_id: Option<&str>,
+    ) -> bool {
+        self.game_dir == game_dir
+            && self.minecraft_version == minecraft_version
+            && self.loader_version_id.as_deref() == loader_version_id
+    }
+}
+
+/// True when the local version json, loader profile (when requested), and
+/// asset index json already exist on disk, so `plan_launch_dependencies` can
+/// run purely offline without issuing network requests.
+pub fn local_manifests_ready(
+    game_dir: &Path,
+    minecraft_version: &str,
+    loader_version_id: Option<&str>,
+) -> bool {
+    let vanilla_path = version_json_path(game_dir, minecraft_version);
+    let Ok(vanilla_json) = read_json_file(&vanilla_path) else {
+        return false;
+    };
+    if let Some(loader_id) = loader_version_id {
+        if !loader_profile_valid(&version_json_path(game_dir, loader_id)) {
+            return false;
+        }
+    }
+    vanilla_json["assetIndex"]["id"]
+        .as_str()
+        .is_some_and(|asset_id| {
+            game_dir
+                .join("assets")
+                .join("indexes")
+                .join(format!("{asset_id}.json"))
+                .is_file()
+        })
 }
 
 pub async fn plan_launch_dependencies(
@@ -3620,5 +3661,69 @@ mod tests {
         std::fs::remove_file(&extracted).unwrap();
         extract_native_libraries(game_dir, "1.21.1", std::slice::from_ref(&native)).unwrap();
         assert_eq!(std::fs::read(&extracted).unwrap(), b"native-binary-payload");
+    }
+
+    #[test]
+    fn runtime_plan_matches_checks_game_dir_version_and_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let plan = RuntimeDownloadPlan {
+            game_dir: dir.path().to_path_buf(),
+            minecraft_version: "1.21.1".to_string(),
+            loader_version_id: Some("fabric-loader-0.19.3-1.21.1".to_string()),
+            vanilla_json: Value::Null,
+            loader_json: None,
+            missing_client: Vec::new(),
+            missing_libraries: Vec::new(),
+            missing_natives: Vec::new(),
+            missing_assets: Vec::new(),
+            all_natives: Vec::new(),
+            total_libraries_count: 0,
+            total_bytes: 0,
+        };
+        assert!(plan.matches(dir.path(), "1.21.1", Some("fabric-loader-0.19.3-1.21.1")));
+        assert!(!plan.matches(
+            other_dir.path(),
+            "1.21.1",
+            Some("fabric-loader-0.19.3-1.21.1")
+        ));
+        assert!(!plan.matches(dir.path(), "1.21.4", Some("fabric-loader-0.19.3-1.21.1")));
+        assert!(!plan.matches(dir.path(), "1.21.1", Some("fabric-loader-0.18.0-1.21.1")));
+        assert!(!plan.matches(dir.path(), "1.21.1", None));
+    }
+
+    #[test]
+    fn local_manifests_ready_requires_valid_version_loader_and_asset_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path();
+        let loader_id = "fabric-loader-0.19.3-1.21.1";
+
+        assert!(!local_manifests_ready(game_dir, "1.21.1", Some(loader_id)));
+
+        let vanilla_path = version_json_path(game_dir, "1.21.1");
+        std::fs::create_dir_all(vanilla_path.parent().unwrap()).unwrap();
+        std::fs::write(&vanilla_path, r#"{"id":"1.21.1","assetIndex":{"id":"17"}}"#).unwrap();
+        // Still missing asset index and loader profile.
+        assert!(!local_manifests_ready(game_dir, "1.21.1", None));
+        assert!(!local_manifests_ready(game_dir, "1.21.1", Some(loader_id)));
+
+        let asset_index = game_dir.join("assets").join("indexes").join("17.json");
+        std::fs::create_dir_all(asset_index.parent().unwrap()).unwrap();
+        std::fs::write(&asset_index, r#"{"objects":{}}"#).unwrap();
+        assert!(local_manifests_ready(game_dir, "1.21.1", None));
+        assert!(!local_manifests_ready(game_dir, "1.21.1", Some(loader_id)));
+
+        // Corrupt loader profile must be rejected; valid one makes it ready.
+        let loader_path = version_json_path(game_dir, loader_id);
+        std::fs::create_dir_all(loader_path.parent().unwrap()).unwrap();
+        std::fs::write(&loader_path, b"{corrupt").unwrap();
+        assert!(!local_manifests_ready(game_dir, "1.21.1", Some(loader_id)));
+
+        std::fs::write(
+            &loader_path,
+            r#"{"id":"fabric-loader-0.19.3-1.21.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[]}"#,
+        )
+        .unwrap();
+        assert!(local_manifests_ready(game_dir, "1.21.1", Some(loader_id)));
     }
 }

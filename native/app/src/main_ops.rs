@@ -266,20 +266,11 @@ async fn run(
     // (ОБНОВИТЬ / ПОДГОТОВИТЬ) pre-route above via `join_continues`. Only a
     // Play-intent `Deploy` (`!needs_setup`, i.e. button showed ИГРАТЬ) reaches
     // here, matching Tauri `MainScreen.tsx:160,174` (`onPlay()` -> `goUpdate(true)`).
+    // `launch()` performs the manifest freshness, pack integrity, Java, and
+    // runtime checks in a single overlapped wave with Drasl auth and RakNet
+    // probing, returning PACK_STALE / PACK_REPAIR to route to UpdateScreen
+    // without duplicating disk scans or serializing network RTTs.
     let auto_launch = matches!(action, Action::Deploy);
-    if matches!(action, Action::Deploy) && state.config.read().await.auto_update {
-        // Pre-launch check already verifies remote index_hash, pack files
-        // (stat-cached hashes), Java runtime, Fabric profile, and Minecraft
-        // runtime files (stat-cached SHA-1); any mismatch routes to Updates.
-        // Full packwiz JVM + uncached SHA-1 rescan stays on explicit Action::Verify.
-        let version = check(state, false).await?;
-        if version.needs_update || !version.java_ok || !version.loader_ok {
-            return Ok(RunOutcome::RouteToUpdates {
-                version: Some(version),
-                auto_launch,
-            });
-        }
-    }
     match launch(state, pending, weak).await {
         Ok(()) => Ok(RunOutcome::Launched),
         Err(error) if is_pack_recovery_error(&error) => Ok(RunOutcome::RouteToUpdates {
