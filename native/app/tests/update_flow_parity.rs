@@ -478,8 +478,8 @@ fn test_f28_progress_precision_and_cancel_label() {
     );
     fixtures::apply_update(&app, "default").unwrap();
     assert!(
-        has_text(&app, "CANCEL"),
-        "F28: cancel button label matches Tauri CANCEL"
+        has_text(&app, "ОТМЕНА"),
+        "F28: cancel button label is localized to Russian"
     );
 }
 

@@ -96,7 +96,7 @@ component StatsRefreshButton inherits ActionArea {
 component StatsPagerButton inherits ActionArea {
     height: 32px;
     width: Math.max(48px, pager-text.preferred-width + 24px);
-    opacity: root.enabled ? 1 : 0.4;
+    opacity: root.enabled ? 1 : 0.55;
     border-width: 1phx;
     border-color: root.hovered && root.enabled ? Tokens.ring : Tokens.border;
     pager-text := Text {
@@ -285,6 +285,7 @@ export component StatsScreen inherits Rectangle {
                         chosen => { root.set-mode(f.id); }
                     }
                 }
+                Rectangle { width: 1phx; height: 36px; Rectangle { x: 0px; y: 10px; width: 1phx; height: 18px; background: Tokens.border; } }
                 HorizontalLayout {
                     padding-top: 4px;
                     spacing: 12px;
@@ -294,6 +295,7 @@ export component StatsScreen inherits Rectangle {
                         chosen => { root.set-period(f.id); }
                     }
                 }
+                Rectangle { width: 1phx; height: 36px; Rectangle { x: 0px; y: 10px; width: 1phx; height: 18px; background: Tokens.border; } }
                 HorizontalLayout {
                     padding-top: 4px;
                     spacing: 12px;
@@ -513,6 +515,7 @@ export component StatsScreen inherits Rectangle {
                         y: 36px;
                         width: parent.width - 32px;
                         height: Math.max(0px, parent.height - 75px);
+                        interactive: false;
                         content-width: self.width;
                         content-height: self-body.preferred-height;
                         self-body := VerticalLayout {
@@ -629,6 +632,23 @@ export component StatsScreen inherits Rectangle {
                                     }
                                 }
                             }
+                        }
+                    }
+                    if self-body.preferred-height > self-scroll.height: Rectangle {
+                        x: parent.width - 8px;
+                        y: self-scroll.y + 2px;
+                        width: 4px;
+                        height: Math.max(1px, self-scroll.height - 4px);
+                        private property <length> max-scroll: Math.max(1px, self-body.preferred-height - self-scroll.height);
+                        private property <length> thumb-h: Math.max(20px, self.height * (self-scroll.height / Math.max(1px, self-body.preferred-height)));
+                        private property <float> ratio: Math.max(0, Math.min(1, -self-scroll.content-y / self.max-scroll));
+                        Rectangle {
+                            x: 0px;
+                            y: (parent.height - parent.thumb-h) * parent.ratio;
+                            width: 4px;
+                            height: parent.thumb-h;
+                            border-radius: 2px;
+                            background: Tokens.muted-border;
                         }
                     }
                     StatsSiteLink {

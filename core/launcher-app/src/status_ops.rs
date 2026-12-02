@@ -30,7 +30,13 @@ async fn resolve_probe_target(
     let target = match config.active_profile {
         ClientProfile::Workshop => config.workshop_probe_target()?,
         ClientProfile::Game => {
-            let game_target = match state.pack.read().await.as_ref() {
+            let game_target = match state
+                .pack
+                .read()
+                .await
+                .as_ref()
+                .filter(|pack| pack.profile == ClientProfile::Game)
+            {
                 Some(pack) => pack.info.server.clone(),
                 None => pack::fetch_launcher_info(&base).await?.server,
             };
@@ -300,5 +306,76 @@ mod tests {
         query.insert("evil".to_string(), "1".to_string());
         let err = stats_leaderboard(&query).await.unwrap_err();
         assert_eq!(err, "Invalid stats request: leaderboard");
+    }
+
+    #[tokio::test]
+    async fn game_probe_target_ignores_cached_workshop_pack() {
+        let state = test_state();
+        *state.pack.write().await = Some(crate::PackState {
+            profile: ClientProfile::Workshop,
+            info: launcher_net::pack::LauncherInfo {
+                pack: String::new(),
+                server: "workshop.blockfield.pro:25565".into(),
+                installer: launcher_net::pack::Artifact {
+                    url: String::new(),
+                    sha256: String::new(),
+                    source: None,
+                },
+                bootstrap: launcher_net::pack::Artifact {
+                    url: String::new(),
+                    sha256: String::new(),
+                    source: None,
+                },
+                java: Default::default(),
+                skins: None,
+                pack_mirrors: Vec::new(),
+            },
+            meta: launcher_net::pack::PackMeta {
+                version: "1.0".into(),
+                index_hash: "hash".into(),
+                minecraft: "1.21.1".into(),
+                loader: None,
+            },
+        });
+        // With an invalid pack base, falling through the stale Workshop pack
+        // must fail instead of returning `workshop.blockfield.pro:25565`.
+        let err = resolve_probe_target(&state, "http://127.0.0.1:1")
+            .await
+            .unwrap_err();
+        assert!(!err.contains("workshop.blockfield.pro"));
+
+        // Matching Game pack is still reused without network.
+        *state.pack.write().await = Some(crate::PackState {
+            profile: ClientProfile::Game,
+            info: launcher_net::pack::LauncherInfo {
+                pack: String::new(),
+                server: "play.blockfield.pro:25565".into(),
+                installer: launcher_net::pack::Artifact {
+                    url: String::new(),
+                    sha256: String::new(),
+                    source: None,
+                },
+                bootstrap: launcher_net::pack::Artifact {
+                    url: String::new(),
+                    sha256: String::new(),
+                    source: None,
+                },
+                java: Default::default(),
+                skins: None,
+                pack_mirrors: Vec::new(),
+            },
+            meta: launcher_net::pack::PackMeta {
+                version: "1.0".into(),
+                index_hash: "hash".into(),
+                minecraft: "1.21.1".into(),
+                loader: None,
+            },
+        });
+        let (host, port, _, profile) = resolve_probe_target(&state, "http://127.0.0.1:1")
+            .await
+            .unwrap();
+        assert_eq!(host, "play.blockfield.pro");
+        assert_eq!(port, 25565);
+        assert_eq!(profile, ClientProfile::Game);
     }
 }

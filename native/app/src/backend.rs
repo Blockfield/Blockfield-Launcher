@@ -6,7 +6,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use launcher_app::{
@@ -29,6 +29,7 @@ use tokio::runtime::Handle;
 use crate::{AppWindow, BattlePoint, MainData, Room, SettingsForm, bridge, runtime};
 
 const BACKGROUND_PROBE_INTERVAL: Duration = Duration::from_secs(60);
+const FOCUS_PROBE_COOLDOWN: Duration = Duration::from_secs(15);
 const PING_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const FULL_STATUS_EVERY_N_TICKS: u32 = 3;
 
@@ -581,6 +582,8 @@ pub fn select_profile(
     app.set_details_view(0);
     app.set_room_index(0);
     app.set_room_message("".into());
+    // Discard any in-flight poll from the previous profile before awaiting the switch.
+    server_refresh_gen().fetch_add(1, Ordering::AcqRel);
     main.profile_changing = true;
     main.profile_blocked = true;
     main.profile_error = "".into();
@@ -742,12 +745,22 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
     crate::main_ops::attach(app, state.clone(), handle.clone());
     crate::update::attach_core(app, state.clone(), handle.clone());
     crate::stats::wire_live(app, handle.clone(), state.clone());
-    // Window-focus refresh for role + modpack version (F18).
+    // Window-focus refresh for role + modpack version (F18), throttled so rapid
+    // Alt+Tab switching does not burst repeated HTTP + disk checks.
     {
         let weak = app.as_weak();
         let focus_state = state.clone();
         let focus_handle = handle.clone();
+        let last_focus = std::cell::Cell::new(None::<Instant>);
         app.on_window_focused(move || {
+            let now = Instant::now();
+            if last_focus
+                .get()
+                .is_some_and(|prev| now.duration_since(prev) < FOCUS_PROBE_COOLDOWN)
+            {
+                return;
+            }
+            last_focus.set(Some(now));
             if let Some(app) = weak.upgrade() {
                 probe_background(&app, focus_state.clone(), focus_handle.clone());
             }
@@ -844,6 +857,24 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
             let mut tick: u32 = 0;
             loop {
                 timer.tick().await;
+                // Pause network polling while logged out or while the window is
+                // hidden/minimized (e.g. hidden while playing Minecraft).
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                if server_weak
+                    .upgrade_in_event_loop(move |app| {
+                        let active =
+                            app.get_show_main() && app.global::<crate::WindowActivity>().get_live();
+                        let _ = tx.send(active);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                match rx.await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => break,
+                }
                 tick = tick.wrapping_add(1);
                 let full = tick.is_multiple_of(FULL_STATUS_EVERY_N_TICKS);
                 let generation = server_refresh_gen().load(Ordering::Acquire);
@@ -1030,7 +1061,7 @@ pub fn apply_ping(app: &AppWindow, status: Result<ServerStatus, String>) {
         .map_or_else(String::new, |m| format!("/ {m}"))
         .into();
     data.ping = smoothed.map_or("—".into(), |v| v.to_string()).into();
-    if data.server_address.is_empty() && status.online {
+    if status.online {
         data.server_address = format!("{}:{}", status.host, status.port).into();
     }
     app.set_main_data(data);
@@ -1645,5 +1676,13 @@ mod tests {
         assert_eq!(app.get_main_data().region, "UA");
         assert_eq!(app.get_main_data().location, "Kyiv, Ukraine");
         assert_eq!(app.get_rooms().row_count(), 1);
+
+        let mut switched = full;
+        switched.rooms = None;
+        switched.host = "workshop.example".into();
+        switched.port = 25567;
+        switched.server_latency_ms = Some(15);
+        super::apply_ping(&app, Ok(switched));
+        assert_eq!(app.get_main_data().server_address, "workshop.example:25567");
     }
 }
