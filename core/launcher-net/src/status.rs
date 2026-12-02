@@ -293,6 +293,8 @@ fn query(host: &str, port: u16) -> Result<(serde_json::Value, u64), String> {
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| e.to_string())?;
     stream.set_read_timeout(Some(TIMEOUT)).ok();
     stream.set_write_timeout(Some(TIMEOUT)).ok();
+    // Avoid Nagle + Delayed ACK stalls (40–200 ms) between handshake, status and ping packets.
+    stream.set_nodelay(true).ok();
 
     let mut handshake = vec![0x00];
     write_varint(&mut handshake, PROTOCOL_1_20_1);
@@ -305,7 +307,7 @@ fn query(host: &str, port: u16) -> Result<(serde_json::Value, u64), String> {
     let started = Instant::now();
     write_packet(&mut stream, &[0x00])?;
     let response = read_packet(&mut stream)?;
-    let latency = started.elapsed().as_millis() as u64;
+    let status_latency = started.elapsed().as_millis() as u64;
 
     let mut cursor = 0;
     let packet_id = read_varint(&response, &mut cursor)?;
@@ -317,7 +319,29 @@ fn query(host: &str, port: u16) -> Result<(serde_json::Value, u64), String> {
         .get(cursor..cursor + len)
         .ok_or("truncated status json")?;
     let json = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    let latency = slp_ping_rtt(&mut stream).unwrap_or(status_latency);
     Ok((json, latency))
+}
+
+/// Measure pure RTT with the Minecraft SLP Ping/Pong (`0x01`) packet on the warm TCP stream.
+fn slp_ping_rtt(stream: &mut TcpStream) -> Option<u64> {
+    stream.set_read_timeout(Some(Duration::from_secs(1))).ok();
+    let token = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let mut ping = [0u8; 9];
+    ping[0] = 0x01;
+    ping[1..].copy_from_slice(&token.to_be_bytes());
+    let started = Instant::now();
+    write_packet(stream, &ping).ok()?;
+    let pong = read_packet(stream).ok()?;
+    let rtt = started.elapsed().as_millis() as u64;
+    let mut cursor = 0;
+    let packet_id = read_varint(&pong, &mut cursor).ok()?;
+    if packet_id != 1 || pong.get(cursor..cursor + 8) != Some(&ping[1..]) {
+        return None;
+    }
+    Some(rtt)
 }
 
 fn write_packet(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
@@ -832,5 +856,53 @@ mod tests {
         assert_eq!(split_host_port("[::1]"), ("::1".into(), 25565));
         assert_eq!(split_host_port("[::1]:25567"), ("::1".into(), 25567));
         assert_eq!(split_host_port("raknet;[::1]"), ("::1".into(), 25565));
+    }
+
+    #[test]
+    fn slp_ping_uses_ping_pong_rtt_and_falls_back_when_closed_after_status() {
+        use std::net::TcpListener;
+
+        fn serve_once(answer_pong: bool) -> (u16, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _handshake = read_packet(&mut stream).unwrap();
+                let _status_req = read_packet(&mut stream).unwrap();
+                if answer_pong {
+                    // Simulate slow status JSON assembly; Ping/Pong must stay fast.
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                let body = br#"{"players":{"online":5,"max":100},"version":{"name":"1.21.1"},"description":"ok"}"#;
+                let mut payload = vec![0x00];
+                write_varint(&mut payload, body.len() as i32);
+                payload.extend_from_slice(body);
+                write_packet(&mut stream, &payload).unwrap();
+                if answer_pong {
+                    let ping = read_packet(&mut stream).unwrap();
+                    assert_eq!(ping.len(), 9);
+                    assert_eq!(ping[0], 0x01);
+                    write_packet(&mut stream, &ping).unwrap();
+                }
+            });
+            (port, handle)
+        }
+
+        let (port, server) = serve_once(true);
+        let status = ping("127.0.0.1", port);
+        server.join().unwrap();
+        assert!(status.online);
+        assert_eq!(status.players_online, Some(5));
+        assert!(
+            status.server_latency_ms.unwrap() < 50,
+            "ping/pong RTT must ignore slow status response, got {:?}",
+            status.server_latency_ms
+        );
+
+        let (port, server) = serve_once(false);
+        let status = ping("127.0.0.1", port);
+        server.join().unwrap();
+        assert!(status.online);
+        assert!(status.server_latency_ms.is_some());
     }
 }

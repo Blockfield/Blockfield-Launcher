@@ -57,20 +57,21 @@ component ProfileSwitch inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: "Профиль";
     accessible-value: root.workshop ? "Мастерская" : "Игра";
-    height: 36px;
-    width: row.preferred-width + 6px;
+    height: Math.round(36px / 1phx) * 1phx;
+    width: Math.ceil((row.preferred-width + 2 * row.x) / 1phx) * 1phx;
     background: Tokens.card;
     border-width: 1phx;
     border-color: Tokens.border;
     opacity: root.enabled ? 1 : 0.45;
     animate opacity { duration: MainMotion.enabled && WindowActivity.live ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     row := HorizontalLayout {
-        x: 3px;
-        y: 3px;
-        height: 30px;
+        x: Math.round(3px / 1phx) * 1phx;
+        y: Math.round(3px / 1phx) * 1phx;
+        height: parent.height - 2 * self.y;
         spacing: 2px;
         alignment: start;
         ProfileSegment {
+            height: row.height;
             text: "ИГРА";
             selected: !root.workshop;
             show-dot: !root.workshop;
@@ -82,6 +83,7 @@ component ProfileSwitch inherits Rectangle {
             }
         }
         ProfileSegment {
+            height: row.height;
             text: "МАСТЕРСКАЯ";
             selected: root.workshop;
             show-dot: root.workshop;
@@ -275,17 +277,19 @@ export component Shell inherits Rectangle {
             }
         }
         if root.can-workshop: ProfileSwitch {
-            x: player-card.x - self.width - 12px;
-            y: (parent.height - 1phx - self.height) / 2;
+            // Snap to integer physical pixels so toggling the opacity layer on switch
+            // never shifts or thickens the 1phx borders by a pixel.
+            x: Math.round((player-card.x - self.width - 12px) / 1phx) * 1phx;
+            y: Math.floor((parent.height - 1phx - self.height) / 2 / 1phx) * 1phx;
             workshop: root.workshop;
             enabled: root.profile-enabled;
             select(target) => { root.select-profile(target); }
         }
         player-card := Rectangle {
             x: parent.width - self.width - 20px;
-            y: (parent.height - 1phx - self.height) / 2;
+            y: Math.floor((parent.height - 1phx - self.height) / 2 / 1phx) * 1phx;
             width: 60px + 2phx + Math.max(user-text.preferred-width, role-text.preferred-width);
-            height: 36px;
+            height: Math.round(36px / 1phx) * 1phx;
             background: Tokens.card;
             border-width: 1phx;
             border-color: Tokens.border;

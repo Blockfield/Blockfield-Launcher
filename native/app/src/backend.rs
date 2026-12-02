@@ -29,6 +29,58 @@ use tokio::runtime::Handle;
 use crate::{AppWindow, BattlePoint, MainData, Room, SettingsForm, bridge, runtime};
 
 const BACKGROUND_PROBE_INTERVAL: Duration = Duration::from_secs(60);
+const PING_POLL_INTERVAL: Duration = Duration::from_secs(3);
+const FULL_STATUS_EVERY_N_TICKS: u32 = 3;
+
+/// Rolling 3-sample median per target so single-probe spikes during startup,
+/// downloads, or tab switches do not jump the displayed ping.
+#[derive(Default)]
+struct PingSmoother {
+    target: Option<(String, u16)>,
+    samples: Vec<u64>,
+}
+
+impl PingSmoother {
+    fn clear(&mut self) {
+        self.target = None;
+        self.samples.clear();
+    }
+
+    fn record(&mut self, host: &str, port: u16, latency_ms: Option<u64>) -> Option<u64> {
+        let Some(ms) = latency_ms else {
+            self.clear();
+            return None;
+        };
+        if self
+            .target
+            .as_ref()
+            .is_none_or(|(h, p)| h != host || *p != port)
+        {
+            self.target = Some((host.to_owned(), port));
+            self.samples.clear();
+        }
+        if self.samples.len() == 3 {
+            self.samples.remove(0);
+        }
+        self.samples.push(ms);
+        Some(match self.samples.as_slice() {
+            [a] => *a,
+            // Lower of the first two probes immediately drops a cold-start spike.
+            [a, b] => (*a).min(*b),
+            [a, b, c] => {
+                let mut sorted = [*a, *b, *c];
+                sorted.sort_unstable();
+                sorted[1]
+            }
+            _ => ms,
+        })
+    }
+}
+
+fn ping_smoother() -> &'static Mutex<PingSmoother> {
+    static SMOOTHER: OnceLock<Mutex<PingSmoother>> = OnceLock::new();
+    SMOOTHER.get_or_init(|| Mutex::new(PingSmoother::default()))
+}
 
 thread_local! {
     /// Suppresses recursive `changed workshop => SettingsForm.profile(...)` callbacks
@@ -583,6 +635,10 @@ pub fn select_profile(
                 data.region = "—".into();
                 data.location = "".into();
                 data.server_address = "".into();
+                ping_smoother()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
                 app.set_room_index(0);
                 app.set_rooms(ModelRc::default());
                 app.set_room_names(ModelRc::default());
@@ -781,15 +837,19 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
         let server_weak = weak.clone();
         tokio::spawn(async move {
             let mut timer = tokio::time::interval_at(
-                tokio::time::Instant::now() + Duration::from_secs(10),
-                Duration::from_secs(10),
+                tokio::time::Instant::now() + PING_POLL_INTERVAL,
+                PING_POLL_INTERVAL,
             );
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut tick: u32 = 0;
             loop {
                 timer.tick().await;
+                tick = tick.wrapping_add(1);
+                let full = tick.is_multiple_of(FULL_STATUS_EVERY_N_TICKS);
                 let generation = server_refresh_gen().load(Ordering::Acquire);
                 let result = match pack_check::pack_base_url() {
-                    Ok(base) => status_ops::server_status(&server_state, &base).await,
+                    Ok(base) if full => status_ops::server_status(&server_state, &base).await,
+                    Ok(base) => status_ops::server_ping(&server_state, &base).await,
                     Err(error) => Err(error),
                 };
                 if server_refresh_gen().load(Ordering::Acquire) != generation {
@@ -801,7 +861,11 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
                 if server_weak
                     .upgrade_in_event_loop(move |app| {
                         if server_refresh_gen().load(Ordering::Acquire) == generation {
-                            apply_server(&app, result);
+                            if full {
+                                apply_server(&app, result);
+                            } else {
+                                apply_ping(&app, result);
+                            }
                         }
                     })
                     .is_err()
@@ -918,6 +982,60 @@ fn room_description(room: &GameRoom) -> String {
     parts.join(" · ")
 }
 
+/// Apply a lightweight TCP ping probe without clobbering rooms, region, or maintenance.
+pub fn apply_ping(app: &AppWindow, status: Result<ServerStatus, String>) {
+    let mut data = app.get_main_data();
+    let Ok(status) = status else {
+        ping_smoother()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        data.online = false;
+        data.rooms_available = false;
+        data.updating = false;
+        data.players = "—".into();
+        data.players_max = "".into();
+        data.ping = "—".into();
+        data.maintenance = "".into();
+        app.set_room_index(0);
+        app.set_rooms(ModelRc::default());
+        app.set_room_names(ModelRc::default());
+        app.set_main_data(data);
+        return;
+    };
+    let smoothed = ping_smoother()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record(
+            &status.host,
+            status.port,
+            status.online.then_some(status.server_latency_ms).flatten(),
+        );
+    data.online = status.online;
+    if !status.online {
+        data.rooms_available = false;
+        data.updating = false;
+        data.maintenance = "".into();
+        app.set_room_index(0);
+        app.set_rooms(ModelRc::default());
+        app.set_room_names(ModelRc::default());
+    }
+    data.players = status
+        .players_online
+        .map_or("—".into(), |v| v.to_string())
+        .into();
+    data.players_max = status
+        .players_max
+        .filter(|&m| m > 0)
+        .map_or_else(String::new, |m| format!("/ {m}"))
+        .into();
+    data.ping = smoothed.map_or("—".into(), |v| v.to_string()).into();
+    if data.server_address.is_empty() && status.online {
+        data.server_address = format!("{}:{}", status.host, status.port).into();
+    }
+    app.set_main_data(data);
+}
+
 pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
     let selected = app
         .get_rooms()
@@ -925,6 +1043,10 @@ pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
         .map(|room| room.id);
     let mut data = app.get_main_data();
     let Ok(status) = status else {
+        ping_smoother()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         data.online = false;
         data.rooms_available = false;
         data.updating = false;
@@ -944,6 +1066,14 @@ pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
         crate::bridge::retry_pending_join(app);
         return;
     };
+    let smoothed = ping_smoother()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record(
+            &status.host,
+            status.port,
+            status.online.then_some(status.server_latency_ms).flatten(),
+        );
     data.online = status.online;
     data.rooms_available = status.rooms.is_some();
     data.updating = status.online && status.game_available == Some(false);
@@ -956,10 +1086,7 @@ pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
         .filter(|&m| m > 0)
         .map_or_else(String::new, |m| format!("/ {m}"))
         .into();
-    data.ping = status
-        .server_latency_ms
-        .map_or("—".into(), |v| v.to_string())
-        .into();
+    data.ping = smoothed.map_or("—".into(), |v| v.to_string()).into();
     let region = status.region_code.trim();
     data.region = if region.is_empty() { "—" } else { region }.into();
     data.location = status.location_name.into();
@@ -1448,5 +1575,68 @@ mod tests {
                 "1".into()
             ]));
         }
+    }
+
+    #[test]
+    fn ping_smoother_rejects_single_spikes_and_resets_on_target_or_offline() {
+        let mut smoother = super::PingSmoother::default();
+        // Cold-start spike clears immediately on the second probe.
+        assert_eq!(smoother.record("play.example", 25565, Some(180)), Some(180));
+        assert_eq!(smoother.record("play.example", 25565, Some(2)), Some(2));
+        // Single tab-switch / load spike is ignored by the 3-sample median.
+        assert_eq!(smoother.record("play.example", 25565, Some(2)), Some(2));
+        assert_eq!(smoother.record("play.example", 25565, Some(240)), Some(2));
+        // Sustained higher latency takes effect once two of three probes agree.
+        assert_eq!(smoother.record("play.example", 25565, Some(90)), Some(90));
+        // Switching server target or going offline resets history.
+        assert_eq!(
+            smoother.record("workshop.example", 25565, Some(15)),
+            Some(15)
+        );
+        assert_eq!(smoother.record("workshop.example", 25565, None), None);
+        assert_eq!(
+            smoother.record("workshop.example", 25565, Some(40)),
+            Some(40)
+        );
+    }
+
+    #[test]
+    fn apply_ping_updates_latency_without_clearing_rooms() {
+        use launcher_net::status::ServerStatus;
+        use slint::Model;
+        let _serial = crate::main_ops::test_serial();
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        let full = ServerStatus {
+            online: true,
+            rooms: Some(vec![subtitle_room(Some("casual"), "room", "Map", "IDLE")]),
+            game_available: Some(true),
+            maintenance: None,
+            players_online: Some(3),
+            players_max: Some(200),
+            minecraft_version: None,
+            motd: None,
+            host: "play.example".into(),
+            port: 25565,
+            region_code: "UA".into(),
+            location_name: "Kyiv, Ukraine".into(),
+            server_latency_ms: Some(120),
+            checked_at: 0,
+        };
+        super::apply_server(&app, Ok(full.clone()));
+        assert_eq!(app.get_main_data().ping, "120");
+
+        let mut fast = full.clone();
+        fast.rooms = None;
+        fast.region_code = String::new();
+        fast.location_name = String::new();
+        fast.players_online = Some(4);
+        fast.server_latency_ms = Some(3);
+        super::apply_ping(&app, Ok(fast));
+        assert_eq!(app.get_main_data().ping, "3");
+        assert_eq!(app.get_main_data().players, "4");
+        assert_eq!(app.get_main_data().region, "UA");
+        assert_eq!(app.get_main_data().location, "Kyiv, Ukraine");
+        assert_eq!(app.get_rooms().row_count(), 1);
     }
 }
