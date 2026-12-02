@@ -1586,8 +1586,11 @@ mod tests {
         // Single tab-switch / load spike is ignored by the 3-sample median.
         assert_eq!(smoother.record("play.example", 25565, Some(2)), Some(2));
         assert_eq!(smoother.record("play.example", 25565, Some(240)), Some(2));
+        assert_eq!(smoother.record("play.example", 25565, Some(2)), Some(2));
+        assert_eq!(smoother.record("play.example", 25565, Some(2)), Some(2));
         // Sustained higher latency takes effect once two of three probes agree.
-        assert_eq!(smoother.record("play.example", 25565, Some(90)), Some(90));
+        assert_eq!(smoother.record("play.example", 25565, Some(90)), Some(2));
+        assert_eq!(smoother.record("play.example", 25565, Some(92)), Some(90));
         // Switching server target or going offline resets history.
         assert_eq!(
             smoother.record("workshop.example", 25565, Some(15)),
@@ -1605,6 +1608,10 @@ mod tests {
         use launcher_net::status::ServerStatus;
         use slint::Model;
         let _serial = crate::main_ops::test_serial();
+        super::ping_smoother()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         i_slint_backend_testing::init_no_event_loop();
         let app = crate::AppWindow::new().unwrap();
         let full = ServerStatus {
