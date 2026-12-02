@@ -389,5 +389,9 @@ mod tests {
         i_slint_backend_testing::init_no_event_loop();
         let app = AppWindow::new().expect("window");
         assert_eq!(app.get_chrome_title(), "BLOCKFIELD LAUNCHER");
+        let app_slint = include_str!("../ui/app.slint");
+        assert!(app_slint.contains(
+            "title: root.dev-build ? \"Blockfield Launcher DEV\" : \"Blockfield Launcher\";"
+        ));
     }
 }

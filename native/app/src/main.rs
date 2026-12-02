@@ -132,6 +132,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         selector = selector.renderer_name(if software { "skia-software" } else { "skia" }.into());
     }
+    #[cfg(windows)]
+    {
+        // Slint's winit adapter caches the icon key before the HWND exists, so
+        // `set_taskbar_icon` (ICON_BIG) never runs; populate it from tauri-winres's default ID 32512.
+        use slint::winit_030::winit::{
+            platform::windows::{IconExtWindows, WindowAttributesExtWindows},
+            window::Icon,
+        };
+        selector = selector.with_winit_window_attributes_hook(|attrs| {
+            match Icon::from_resource(32512, None) {
+                Ok(icon) => attrs.with_taskbar_icon(Some(icon)),
+                Err(error) => {
+                    eprintln!("Cannot load taskbar icon resource: {error}");
+                    attrs
+                }
+            }
+        });
+    }
     selector.select()?;
     // Set Wayland app_id / X11 WM_CLASS before creating the window so taskbars
     // and docks match the `.desktop` entry (icon + display name).

@@ -2,7 +2,7 @@
 name = "blockfield-native"
 # Native release line: the cutover ships the launcher version, not 0.1.0, so
 # the self-update check compares against its own channel.
-version = "2.0.4"
+version = "2.0.5"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -29,7 +29,7 @@ ar = "0.9"
 tar = "0.4"
 flate2 = "1"
 tempfile = "3"
-slint = { version = "~1.18", default-features = false, features = ["std", "backend-winit", "renderer-skia-opengl", "renderer-software", "compat-1-2"] }
+slint = { version = "~1.18", default-features = false, features = ["std", "backend-winit", "renderer-skia-opengl", "renderer-software", "compat-1-2", "unstable-winit-030"] }
 skin3d = { path = "../skin3d", features = ["slint"] }
 # e2e golden PNG decode/encode. Same spec as skin3d's: no new code to compile.
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -53,6 +53,7 @@ i-slint-backend-testing = "1.18.1"
 
 [build-dependencies]
 slint-build = "~1.18"
+tauri-winres = "0.3.6"
 
 [profile.release]
 lto = "thin"

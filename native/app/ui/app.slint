@@ -186,7 +186,7 @@ export component AppWindow inherits Window {
     callback launcher-update();
     callback support();
     callback window-focused();
-    title: root.chrome-title + (root.dev-build ? " DEV" : "");
+    title: root.dev-build ? "Blockfield Launcher DEV" : "Blockfield Launcher";
     icon: @image-url("../../packaging/assets/256x256.png");
     preferred-width: 1280px;
     preferred-height: 720px;
