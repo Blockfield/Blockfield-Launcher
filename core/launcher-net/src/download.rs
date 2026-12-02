@@ -228,8 +228,8 @@ impl Downloader {
             .cumulative_downloaded
             .fetch_add(delta, Ordering::Relaxed)
             + delta;
-        let grand = self.sync_grand_total(cumulative);
-        if self.should_emit(cumulative, grand) {
+        let (grand, raised) = self.sync_grand_total(cumulative);
+        if self.should_emit(cumulative, grand, !raised) {
             self.emit_progress(
                 file_path, file_index, file_count, file_bytes, file_total, cumulative, grand, 0,
             );
@@ -238,20 +238,23 @@ impl Downloader {
 
     /// Ensure `grand_total` never lags behind `cumulative_downloaded` once a byte total is active,
     /// so UI never shows `downloaded > total` (e.g. when a server omits `Content-Length`).
-    fn sync_grand_total(&self, cumulative: u64) -> u64 {
+    /// Returns `(grand, raised)` where `raised` is true when `cumulative` overshot the prior total.
+    fn sync_grand_total(&self, cumulative: u64) -> (u64, bool) {
         let grand = self.grand_total.load(Ordering::Relaxed);
         if grand > 0 && cumulative > grand {
-            self.grand_total
+            let synced = self
+                .grand_total
                 .fetch_max(cumulative, Ordering::Relaxed)
-                .max(cumulative)
+                .max(cumulative);
+            (synced, true)
         } else {
-            grand
+            (grand, false)
         }
     }
 
-    /// True on the first tick, at most once per `PROGRESS_EMIT_INTERVAL_MS`, or on completion.
-    fn should_emit(&self, cumulative: u64, grand: u64) -> bool {
-        if grand > 0 && cumulative >= grand {
+    /// True on the first tick, at most once per `PROGRESS_EMIT_INTERVAL_MS`, or on known-total completion.
+    fn should_emit(&self, cumulative: u64, grand: u64, allow_completion_bypass: bool) -> bool {
+        if allow_completion_bypass && grand > 0 && cumulative >= grand {
             return true;
         }
         let now = self.epoch.elapsed().as_millis() as u64;
@@ -991,12 +994,16 @@ impl Downloader {
                 *_total_downloaded += delta;
                 self.cumulative_downloaded
                     .fetch_add(delta, Ordering::Relaxed);
+                if file_size == 0 {
+                    self.add_grand_total(delta);
+                }
                 map.insert(dest.to_path_buf(), file_bytes);
                 file_bytes
             } else {
                 prev
             }
         };
+        let mut grand_credited: u64 = if file_size == 0 { credited } else { 0 };
         let start = Instant::now();
         let mut discovered_total: u64 = 0;
         let mut last_error = "download failed".to_string();
@@ -1072,7 +1079,11 @@ impl Downloader {
                         cl
                     };
                     discovered_total = total;
-                    self.add_grand_total(total);
+                    let add = total.saturating_sub(grand_credited);
+                    if add > 0 {
+                        self.add_grand_total(add);
+                        grand_credited = grand_credited.saturating_add(add);
+                    }
                 }
             }
             let effective_file_size = if file_size > 0 {
@@ -1139,6 +1150,10 @@ impl Downloader {
                     *_total_downloaded += delta;
                     self.cumulative_downloaded
                         .fetch_add(delta, Ordering::Relaxed);
+                    if file_size == 0 && discovered_total == 0 {
+                        self.add_grand_total(delta);
+                        grand_credited = grand_credited.saturating_add(delta);
+                    }
                 }
 
                 let elapsed = start.elapsed().as_secs_f64();
@@ -1148,8 +1163,9 @@ impl Downloader {
                     0
                 };
                 let cumulative = self.cumulative_downloaded.load(Ordering::Relaxed);
-                let grand = self.sync_grand_total(cumulative);
-                if self.should_emit(cumulative, grand) {
+                let (grand, raised) = self.sync_grand_total(cumulative);
+                let allow_completion_bypass = !raised && (file_size > 0 || discovered_total > 0);
+                if self.should_emit(cumulative, grand, allow_completion_bypass) {
                     self.emit_progress(
                         file_path,
                         file_index,
@@ -1168,7 +1184,10 @@ impl Downloader {
             if !stream_failed && (file_size == 0 || file_bytes == file_size) {
                 if file_size == 0 && discovered_total == 0 && file_bytes > 0 {
                     discovered_total = file_bytes;
-                    self.add_grand_total(file_bytes);
+                    let remaining = file_bytes.saturating_sub(grand_credited);
+                    if remaining > 0 {
+                        self.add_grand_total(remaining);
+                    }
                     let cumulative = self.cumulative_downloaded.load(Ordering::Relaxed);
                     let grand = self.grand_total.load(Ordering::Relaxed);
                     let elapsed = start.elapsed().as_secs_f64();
@@ -1430,10 +1449,15 @@ mod tests {
         // First emit after the throttle window passes, then an immediate
         // re-emit is suppressed — same 40 ms gate as the engine loop.
         std::thread::sleep(std::time::Duration::from_millis(60));
-        assert!(downloader.should_emit(10, 1000));
-        assert!(!downloader.should_emit(11, 1000));
-        // Completion always emits, even inside the throttle window.
-        assert!(downloader.should_emit(1000, 1000));
+        assert!(downloader.should_emit(10, 1000, true));
+        assert!(!downloader.should_emit(11, 1000, true));
+        // Overshoot (allow_completion_bypass = false) stays throttled instead of flooding UI.
+        let (synced, raised) = downloader.sync_grand_total(1200);
+        assert_eq!(synced, 1200);
+        assert!(raised);
+        assert!(!downloader.should_emit(1200, synced, !raised));
+        // Known-total completion always emits, even inside the throttle window.
+        assert!(downloader.should_emit(1200, 1200, true));
 
         downloader.emit_progress("mods/a.jar", 1, 2, 3, 4, 5, 6, 7);
         let seen = seen.lock().unwrap();
@@ -1612,6 +1636,77 @@ mod tests {
 
         assert_eq!(downloader.grand_total(), 4096 + 8192);
         assert_eq!(downloader.cumulative_downloaded(), 8192);
+        let events = seen.lock().unwrap();
+        assert!(!events.is_empty());
+        for ev in events.iter() {
+            assert!(
+                ev.total_bytes_downloaded <= ev.total_bytes_all,
+                "downloaded {} must never exceed total {}",
+                ev.total_bytes_downloaded,
+                ev.total_bytes_all
+            );
+        }
+    }
+
+    #[test]
+    fn zero_size_download_without_content_length_counts_bytes_once_and_throttles() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = vec![0x7au8; 8192];
+        let body_clone = body.clone();
+        let _server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut head = [0u8; 1024];
+                let _ = stream.read(&mut head);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
+                for chunk in body_clone.chunks(512) {
+                    let _ = stream.write_all(chunk);
+                }
+            }
+        });
+
+        let seen: Arc<Mutex<Vec<DownloadProgressPayload>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen.clone();
+        let downloader = Downloader::new(
+            Arc::new(move |payload| seen_clone.lock().unwrap().push(payload)),
+            Arc::new(|_, _| {}),
+            noop_guard_sink(),
+        );
+        // Pre-existing completed Java download: both grand_total and cumulative_downloaded start at 4096.
+        downloader.add_grand_total(4096);
+        downloader.record_progress_bytes(4096, "java.zip", 1, 2, 4096, 4096);
+
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("legacy-no-cl.jar.part");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(downloader.download_partial_resumable(
+                &format!("http://{addr}/legacy-no-cl.jar"),
+                &dest,
+                "mods/legacy-no-cl.jar",
+                0,
+                2,
+                2,
+                true,
+                false,
+                false,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            downloader.grand_total(),
+            4096 + 8192,
+            "unknown-length bytes must be counted once in grand_total"
+        );
+        assert_eq!(downloader.cumulative_downloaded(), 4096 + 8192);
+        assert!(
+            downloader.is_network_done(),
+            "is_network_done must turn true once the unknown-length file completes"
+        );
         let events = seen.lock().unwrap();
         assert!(!events.is_empty());
         for ev in events.iter() {

@@ -1369,9 +1369,10 @@ impl ClearBusy {
 impl Drop for ClearBusy {
     fn drop(&mut self) {
         self.busy.store(false, Ordering::SeqCst);
-        let _ = self
-            .weak
-            .upgrade_in_event_loop(|app| app.set_update_busy(false));
+        let busy = self.busy.clone();
+        let _ = self.weak.upgrade_in_event_loop(move |app| {
+            app.set_update_busy(busy.load(Ordering::SeqCst));
+        });
     }
 }
 
@@ -2808,6 +2809,7 @@ mod tests {
     use super::*;
     #[test]
     fn core_retry_outcomes_follow_the_tauri_flow() {
+        let _serial = crate::main_ops::test_serial();
         i_slint_backend_testing::init_no_event_loop();
         let app = crate::AppWindow::new().unwrap();
         crate::fixtures::apply(&app);
@@ -2862,6 +2864,7 @@ mod tests {
     }
     #[test]
     fn download_start_arms_cancel_mid_download() {
+        let _serial = crate::main_ops::test_serial();
         i_slint_backend_testing::init_no_event_loop();
         let app = crate::AppWindow::new().unwrap();
         crate::fixtures::apply(&app);

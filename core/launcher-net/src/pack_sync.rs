@@ -1039,13 +1039,12 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     }
 
     let apply_has_net = has_network_bytes || report.bytes_downloaded > 0;
-    progress.emit_now(
-        SyncStage::Apply,
-        "Очистка устаревших файлов",
-        75,
-        100,
-        apply_has_net,
-    );
+    let emit_apply = |item: &str, done: usize| {
+        if !apply_has_net || opts.downloader.is_network_done() {
+            progress.emit_now(SyncStage::Apply, item, done, 100, apply_has_net);
+        }
+    };
+    emit_apply("Очистка устаревших файлов", 75);
 
     // 6. Prune obsolete files from previous state (including any pending removals or legacy packwiz.json).
     let active_paths: HashSet<String> = new_state_files.keys().cloned().collect();
@@ -1101,13 +1100,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     // 7. Persist unified state FIRST (before deleting legacy packwiz.json), then clean up
     // legacy artifacts, record launcher-owned files in installed-files.json, and run CAS GC.
-    progress.emit_now(
-        SyncStage::Apply,
-        "Сохранение состояния сборки",
-        84,
-        100,
-        apply_has_net,
-    );
+    emit_apply("Сохранение состояния сборки", 84);
     let final_state = PackLocalState {
         schema: 1,
         version: manifest.version.clone(),
@@ -1140,13 +1133,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         let _ = fs::remove_file(legacy_cache);
     }
 
-    progress.emit_now(
-        SyncStage::Apply,
-        "Обновление индекса файлов",
-        90,
-        100,
-        apply_has_net,
-    );
+    emit_apply("Обновление индекса файлов", 90);
     let mut newly_written_pairs = Vec::new();
     let mut existing_matched_pairs = Vec::new();
     for (rel, entry) in &new_state_files {
@@ -1166,7 +1153,7 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     );
 
     // Run CAS LRU GC in background-safe blocking task so unreferenced objects stay <= 2 GiB.
-    progress.emit_now(SyncStage::Apply, "Очистка кеша", 95, 100, apply_has_net);
+    emit_apply("Очистка кеша", 95);
     let mut referenced: HashSet<String> = final_state
         .files
         .values()

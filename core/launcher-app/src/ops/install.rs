@@ -423,13 +423,15 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         .map_err(|e| format!("Failed to record installed version: {e}"))?;
 
         let verify_has_net = report.bytes_downloaded > 0 || state.downloader.grand_total() > 0;
-        (state.events)(LauncherEvent::SyncProgress(SyncProgressPayload {
-            stage: SyncStage::Apply,
-            item: "Финальная проверка файлов".to_string(),
-            done: 98,
-            total: 100,
-            has_network_bytes: verify_has_net,
-        }));
+        if !verify_has_net || state.downloader.is_network_done() {
+            (state.events)(LauncherEvent::SyncProgress(SyncProgressPayload {
+                stage: SyncStage::Apply,
+                item: "Финальная проверка файлов".to_string(),
+                done: 98,
+                total: 100,
+                has_network_bytes: verify_has_net,
+            }));
+        }
         if !pack_files_valid_blocking(state.app_data_dir.clone(), game_dir.clone()).await {
             return Err(
                 "Pack files are still damaged after sync. Open Updates to retry, and report the failing files from the log."

@@ -131,14 +131,14 @@ export component FormToggle inherits ActionArea {
     width: 56px; height: 28px;
     accessible-role: switch; accessible-checked: root.on;
     clicked => { root.toggled(!root.on); SettingsForm.edited(); }
-    background: root.on ? (root.hovered ? #362a1d : Tokens.border) : (root.hovered ? Tokens.card : Tokens.chrome);
+    background: root.on ? (root.hovered ? Tokens.toggle-hover-bg : Tokens.border) : (root.hovered ? Tokens.card : Tokens.chrome);
     border-width: 1phx;
     border-color: root.on ? (root.hovered ? Tokens.primary : Tokens.primary.with-alpha(0.6)) : (root.hovered ? Tokens.ring : Tokens.border);
     animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     animate border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     Rectangle {
         x: root.on ? 31px : 3px; y: 4px; width: 20px; height: 20px;
-        background: root.on ? (root.hovered ? #ffc861 : Tokens.primary) : (root.hovered ? #6b5134 : #3a2c1d);
+        background: root.on ? (root.hovered ? Tokens.toggle-on-hover-thumb : Tokens.primary) : (root.hovered ? Tokens.toggle-hover-thumb : Tokens.muted-border);
         drop-shadow-blur: root.on && root.hovered ? 8px : 0px;
         drop-shadow-color: root.on && root.hovered ? Tokens.primary.with-alpha(0.55) : transparent;
         animate x { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }

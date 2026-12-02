@@ -93,7 +93,7 @@ export component SettingsToggle inherits Rectangle {
         y: 0px;
         width: 56px;
         height: 28px;
-        background: root.on ? (track.has-hover ? #362a1d : Tokens.border) : (track.has-hover ? Tokens.card : Tokens.chrome);
+        background: root.on ? (track.has-hover ? Tokens.toggle-hover-bg : Tokens.border) : (track.has-hover ? Tokens.card : Tokens.chrome);
         border-width: Math.floor(1px / 1phx) * 1phx;
         border-color: root.on ? (track.has-hover ? Tokens.primary : Tokens.primary.with-alpha(0.6)) : (track.has-hover ? Tokens.ring : Tokens.border);
         animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
@@ -103,7 +103,7 @@ export component SettingsToggle inherits Rectangle {
             y: 4px;
             width: 20px;
             height: 20px;
-            background: root.on ? (track.has-hover ? #ffc861 : Tokens.primary) : (track.has-hover ? #6b5134 : #3a2c1d);
+            background: root.on ? (track.has-hover ? Tokens.toggle-on-hover-thumb : Tokens.primary) : (track.has-hover ? Tokens.toggle-hover-thumb : Tokens.muted-border);
             drop-shadow-blur: root.on && track.has-hover ? 8px : 0px;
             drop-shadow-color: root.on && track.has-hover ? Tokens.primary.with-alpha(0.55) : transparent;
             animate x { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }

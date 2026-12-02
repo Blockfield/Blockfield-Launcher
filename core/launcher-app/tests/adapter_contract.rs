@@ -252,6 +252,16 @@ fn event_payload_shapes() {
         },
     );
     assert_golden(
+        "sync_progress.json",
+        &launcher_app::SyncProgressPayload {
+            stage: launcher_net::pack_sync::SyncStage::Prepare,
+            item: "mods/core.jar".into(),
+            done: 12,
+            total: 40,
+            has_network_bytes: true,
+        },
+    );
+    assert_golden(
         "game_status.json",
         &GameStatus {
             phase: GamePhase::Idle,
