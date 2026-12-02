@@ -268,6 +268,7 @@ class PackageNativeWindowsTests(unittest.TestCase):
             [
                 '"$INSTDIR\\${MAINBINARYNAME}.exe"',
                 '"$R8\\blockfield-native.exe"',
+                '"$R8\\${MAINBINARYNAME}.exe"',
                 '"$INSTDIR\\${MAINBINARYNAME}.exe"',
             ],
         )
@@ -336,6 +337,18 @@ class PackageNativeWindowsTests(unittest.TestCase):
         self.assertRegex(
             nsis,
             r'Delete "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"[\s\S]*Sleep 250[\s\S]*File "/oname=',
+        )
+        self.assertRegex(
+            nsis,
+            r'File "/oname=\$\{MAINBINARYNAME\}\.exe" "\$\{BINARY_PATH\}"[\s\S]*\$\{If\} \$\{Errors\}[\s\S]*Abort "\$\(FailedToKillApp\)"',
+        )
+        # Legacy Tauri 1.x installs recorded their custom dir under Software\you\blockfield-launcher.
+        self.assertIn('ReadRegStr $R0 HKCU "Software\\you\\${PRODUCTNAME}" ""', nsis)
+        self.assertIn('ReadRegStr $R0 HKCU "${UNINSTKEY}" "InstallLocation"', nsis)
+        self.assertIn('DeleteRegKey HKCU "Software\\you\\${PRODUCTNAME}"', nsis)
+        self.assertRegex(
+            nsis,
+            r'\$UpdateMode = 1[\s\S]*CreateShortcut "\$DESKTOP\\\$\{PRODUCTNAME\}\.lnk" "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"',
         )
         self.assertIn('"MainBinaryName" "${MAINBINARYNAME}.exe"', nsis)
         # True uninstall also drops legacy Tauri 1.0.31 PRODUCTNAME shortcuts.

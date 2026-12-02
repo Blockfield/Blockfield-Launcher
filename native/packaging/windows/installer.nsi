@@ -165,6 +165,34 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
+
+  !ifndef DEV_BUILD
+    ; Legacy Tauri 1.x NSIS installs wrote their install dir under
+    ; `Software\you\blockfield-launcher` (Cargo `authors = ["you"]`) and
+    ; `Uninstall\blockfield-launcher\InstallLocation`. Preserve a custom
+    ; 1.x directory instead of installing 2.x side-by-side in %LOCALAPPDATA%.
+    ReadRegStr $R1 HKCU "${MANUPRODUCTKEY}" ""
+    ${If} $R1 == ""
+    ${AndIf} $INSTDIR == "$LOCALAPPDATA\${PRODUCTNAME}"
+      ReadRegStr $R0 HKCU "Software\you\${PRODUCTNAME}" ""
+      ${If} $R0 == ""
+        ReadRegStr $R0 HKCU "${UNINSTKEY}" "InstallLocation"
+        ; Strip surrounding quotes written by Tauri's Uninstall key.
+        StrCpy $R2 $R0 1
+        ${If} $R2 == '"'
+          StrCpy $R0 $R0 "" 1
+        ${EndIf}
+        StrCpy $R2 $R0 1 -1
+        ${If} $R2 == '"'
+          StrCpy $R0 $R0 -1
+        ${EndIf}
+      ${EndIf}
+      ${If} $R0 != ""
+      ${AndIf} ${FileExists} "$R0\${MAINBINARYNAME}.exe"
+        StrCpy $INSTDIR $R0
+      ${EndIf}
+    ${EndIf}
+  !endif
 FunctionEnd
 
 Function un.onInit
@@ -278,7 +306,11 @@ Section Install
       Goto delete_retry
     delete_done:
   ${EndIf}
+  ClearErrors
   File "/oname=${MAINBINARYNAME}.exe" "${BINARY_PATH}"
+  ${If} ${Errors}
+    Abort "$(FailedToKillApp)"
+  ${EndIf}
 
   !ifndef DEV_BUILD
     ; Migrate legacy native v2.0.0 NSIS installs (`blockfield-native`) into
@@ -299,6 +331,19 @@ Section Install
       DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\blockfield-native"
       DeleteRegKey HKCU "Software\${MANUFACTURER}\blockfield-native"
     ${EndIf}
+
+    ; Clean up a split Tauri 1.x NSIS install left behind in a custom dir
+    ; (e.g. if an earlier 2.0.0-2.0.3 update already wrote %LOCALAPPDATA%).
+    ReadRegStr $R8 HKCU "Software\you\${PRODUCTNAME}" ""
+    ${If} $R8 != ""
+    ${AndIf} $R8 != "$INSTDIR"
+    ${AndIf} ${FileExists} "$R8\${MAINBINARYNAME}.exe"
+      !insertmacro CheckIfAppIsRunning "$R8\${MAINBINARYNAME}.exe"
+      Delete "$R8\${MAINBINARYNAME}.exe"
+      Delete "$R8\uninstall.exe"
+      RMDir "$R8"
+    ${EndIf}
+    DeleteRegKey HKCU "Software\you\${PRODUCTNAME}"
 
     !insertmacro RegisterScheme "blockfield"
     !insertmacro RegisterScheme "discord-${DISCORD_APP_ID}"
@@ -333,8 +378,20 @@ Section Install
     CreateShortcut "$SMPROGRAMS\${DISPLAYNAME}\${DISPLAYNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
   ${EndIf}
   ${If} $UpdateMode = 1
-  ${AndIf} ${FileExists} "$DESKTOP\${DISPLAYNAME}.lnk"
-    Call CreateDesktopShortcut
+    ${If} ${FileExists} "$DESKTOP\${DISPLAYNAME}.lnk"
+      Call CreateDesktopShortcut
+    ${EndIf}
+    ; Refresh legacy Tauri 1.x PRODUCTNAME shortcuts so they cannot keep
+    ; pointing at a stale 1.x binary after a directory migration.
+    ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${EndIf}
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk"
+      CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${EndIf}
   ${EndIf}
 
   ${If} $PassiveMode = 1

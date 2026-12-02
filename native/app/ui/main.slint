@@ -38,7 +38,7 @@ component PackageRow inherits Rectangle {
 }
 component Metric inherits Rectangle {
     in property <string> tooltip;
-    Tooltip { text: @markdown("\{root.tooltip}"); }
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
     in property <string> label;
     in property <string> value;
     in property <string> sub;
@@ -92,7 +92,6 @@ export component MainScreen inherits Rectangle {
     callback retry-join();
     changed workshop => { root.retry-join(); }
     private property <string> status-tooltip: root.data.maintenance != "" ? root.data.maintenance : root.data.updating ? "Игровой сервер обновляется — лобби открыто" : "";
-    private property <string> region-tooltip: root.data.location != "" ? root.data.location : "РЕГИОН";
     private property <bool> game-busy: root.data.phase != "idle";
     private property <bool> disabled: !root.data.checked || root.data.checking || root.data.launching || root.game-busy || root.data.profile-changing || root.data.profile-blocked;
     private property <bool> room-disabled: root.data.launching || (root.data.phase != "running" && (root.data.checking || !root.data.checked || root.game-busy));
@@ -126,7 +125,7 @@ export component MainScreen inherits Rectangle {
                 SmallLabel { x: 16px + 1phx; y: 12px + 1phx; height: Tokens.line-height(15px, 1phx); text: "СЕРВЕР"; }
                 Rectangle {
                     x: parent.width - self.width - 16px - 1phx; y: 12px + 1phx; width: status-row.preferred-width; height: Tokens.line-height(15px, 1phx);
-                    Tooltip { text: @markdown("\{root.status-tooltip}"); }
+                    if root.status-tooltip != "": Tooltip { text: @markdown("\{root.status-tooltip}"); }
                     status-row := HorizontalLayout {
                         x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 6px;
                         Rectangle { width: 6px; height: 15px;
@@ -199,7 +198,7 @@ export component MainScreen inherits Rectangle {
                     Rectangle { width: 1phx; height: 64px; Rectangle { x: 0px; y: 12px; width: 1phx; height: 40px; background: Tokens.secondary; } }
                     Metric { label: "ПИНГ"; value: root.data.ping; sub: "MS"; icon: @image-url("../assets/icons/activity.svg"); }
                     Rectangle { width: 1phx; height: 64px; Rectangle { x: 0px; y: 12px; width: 1phx; height: 40px; background: Tokens.secondary; } }
-                    Metric { tooltip: root.region-tooltip; label: "РЕГИОН"; value: root.data.region; icon: @image-url("../assets/icons/wifi.svg"); }
+                    Metric { tooltip: root.data.location; label: "РЕГИОН"; value: root.data.region; icon: @image-url("../assets/icons/wifi.svg"); }
                 }
             }
         }

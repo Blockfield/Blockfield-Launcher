@@ -14,10 +14,10 @@ use std::collections::BTreeMap;
 
 pub type StatsQuery = BTreeMap<String, String>;
 
-pub async fn server_status(
+async fn resolve_probe_target(
     state: &LauncherAppState,
     pack_base: &str,
-) -> Result<ServerStatus, String> {
+) -> Result<(String, u16, String, ClientProfile), String> {
     let config = state.config.read().await.clone();
     // Profile-aware pack base (coordination#40): the Workshop profile reads its
     // second pack URL; the passed base stays as fallback when it is unset.
@@ -40,12 +40,31 @@ pub async fn server_status(
         }
     };
     let (host, port) = status::split_host_port(&target);
+    Ok((host, port, base, config.active_profile))
+}
+
+/// Lightweight TCP SLP probe without `/api/rooms` or IP geolocation lookups.
+pub async fn server_ping(
+    state: &LauncherAppState,
+    pack_base: &str,
+) -> Result<ServerStatus, String> {
+    let (host, port, _, _) = resolve_probe_target(state, pack_base).await?;
+    tokio::task::spawn_blocking(move || status::ping(&host, port))
+        .await
+        .map_err(|e| format!("status task failed: {e}"))
+}
+
+pub async fn server_status(
+    state: &LauncherAppState,
+    pack_base: &str,
+) -> Result<ServerStatus, String> {
+    let (host, port, base, active_profile) = resolve_probe_target(state, pack_base).await?;
     let ping_host = host.clone();
     let (status, (region_code, location_name), rooms) = tokio::join!(
         tokio::task::spawn_blocking(move || status::ping(&ping_host, port)),
         status::locate(&host, port),
         async {
-            if config.active_profile == ClientProfile::Game
+            if active_profile == ClientProfile::Game
                 && !pack::default_health().is_cooled_down(&base)
             {
                 status::fetch_rooms(&base).await
