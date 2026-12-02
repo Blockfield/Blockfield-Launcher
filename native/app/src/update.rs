@@ -13,7 +13,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use launcher_app::{
-    DownloadMirrorPayload, LauncherAppState, LauncherStatusPayload, VersionCheckResult,
+    DownloadMirrorPayload, LauncherAppState, LauncherStatusPayload, SyncProgressPayload,
+    VersionCheckResult,
     ops::{install, launch, pack_check},
 };
 use launcher_core::{
@@ -23,6 +24,7 @@ use launcher_core::{
 use launcher_net::{
     download::{DownloadProgressPayload, ProgressUnit},
     minecraft,
+    pack_sync::SyncStage,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
@@ -47,6 +49,80 @@ fn reset_speed_sample() {
     *speed_sample().lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// Strictly monotonic weighted progress model for `UpdateScreen`:
+/// - Prepare (manifest, mirrors, disk scan, chunk index, delta plan): 0–15% (or 0–65% with 0 wire bytes).
+/// - Network download: 15–85% (never decreases even when parallel branches expand `grand_total`).
+/// - Apply (bundle extraction, delta assembly, pruning, state save, verification): 85–99% (or 65–99% with 0 wire bytes).
+/// - Completion sets 100%.
+#[derive(Default)]
+struct WeightedProgress {
+    high_water: f32,
+    network_active: bool,
+    apply_base: Option<f32>,
+    last_downloaded_bytes: u64,
+    last_total_bytes: u64,
+}
+
+impl WeightedProgress {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn on_local_stage(
+        &mut self,
+        stage: SyncStage,
+        done: usize,
+        total: usize,
+        has_network_bytes: bool,
+    ) -> (f32, bool) {
+        let frac = if total > 0 {
+            (done as f64 / total as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target = match stage {
+            SyncStage::Prepare => {
+                let ceiling = if has_network_bytes { 15.0 } else { 65.0 };
+                (ceiling * frac) as f32
+            }
+            SyncStage::Apply => {
+                self.network_active = false;
+                let base = *self.apply_base.get_or_insert_with(|| {
+                    if has_network_bytes {
+                        self.high_water.max(85.0)
+                    } else if self.high_water >= 60.0 {
+                        self.high_water.max(65.0)
+                    } else {
+                        self.high_water
+                    }
+                });
+                base + ((99.0 - base).max(0.0) * frac as f32)
+            }
+        };
+        self.high_water = self.high_water.max(target.clamp(0.0, 99.5));
+        (self.high_water, !self.network_active)
+    }
+
+    fn on_network(&mut self, frac: f64) -> f32 {
+        self.network_active = true;
+        let target = (15.0 + 70.0 * frac.clamp(0.0, 1.0)) as f32;
+        self.high_water = self.high_water.max(target.clamp(0.0, 85.0));
+        self.high_water
+    }
+}
+
+fn weighted_progress() -> &'static Mutex<WeightedProgress> {
+    static WEIGHTED: OnceLock<Mutex<WeightedProgress>> = OnceLock::new();
+    WEIGHTED.get_or_init(|| Mutex::new(WeightedProgress::default()))
+}
+
+fn reset_weighted_progress() {
+    weighted_progress()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reset();
+}
+
 /// Process-level flag indicating `UpdateScreen` owns the active sync or launch
 /// (`UpdateScreen.tsx` only subscribes to `Status`/`DownloadProgress`/`DownloadMirror`
 /// while its own `run()` or `handleLaunch()` is active).
@@ -66,6 +142,7 @@ impl Drop for ActiveRunGuard {
 
 /// Enter an active `UpdateScreen` sync/launch run until the returned guard drops.
 pub fn enter_active_run() -> ActiveRunGuard {
+    reset_weighted_progress();
     active_run().store(true, Ordering::SeqCst);
     ActiveRunGuard(())
 }
@@ -313,6 +390,36 @@ pub(crate) fn apply_mirror(app: &AppWindow, mirror: &DownloadMirrorPayload) {
     app.set_update_data(data);
 }
 
+/// Forward `LauncherEvent::SyncProgress` (local Prepare/Apply steps) into `UpdateData`.
+pub(crate) fn apply_sync_progress(app: &AppWindow, progress: &SyncProgressPayload) {
+    if !active_run().load(Ordering::Acquire) {
+        return;
+    }
+    let (pct, local_stats) = weighted_progress()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_local_stage(
+            progress.stage,
+            progress.done,
+            progress.total,
+            progress.has_network_bytes,
+        );
+    let mut data = app.get_update_data();
+    data.progress_unit = "bytes".into();
+    data.progress = pct;
+    if local_stats {
+        if !progress.item.is_empty() {
+            data.current_file = progress.item.clone().into();
+        }
+        data.downloaded = "—".into();
+        data.total = "".into();
+        data.remaining = "—".into();
+        data.speed = "—".into();
+        reset_speed_sample();
+    }
+    app.set_update_data(data);
+}
+
 /// Forward `LauncherEvent::DownloadProgress` into `UpdateData` (`UpdateScreen.tsx:applyProgress` parity).
 pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload) {
     if !active_run().load(Ordering::Acquire) {
@@ -336,23 +443,49 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
     if !progress.file_path.is_empty() {
         data.current_file = progress.file_path.clone().into();
     }
-    data.downloaded = format_bytes(progress.total_bytes_downloaded).into();
-    data.total = format_bytes(progress.total_bytes_all).into();
     if matches!(progress.unit, ProgressUnit::Files) {
-        data.progress = if progress.file_count > 0 {
-            ((progress.file_index as f64 / progress.file_count as f64) * 100.0).min(100.0) as f32
+        data.downloaded = "—".into();
+        data.total = "".into();
+        let frac = if progress.file_count > 0 {
+            progress.file_index as f64 / progress.file_count as f64
         } else {
             0.0
         };
+        data.progress = weighted_progress()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .on_network(frac);
         reset_speed_sample();
         data.speed = "—".into();
         app.set_update_data(data);
         return;
     }
     if progress.total_bytes_all > 0 {
-        data.progress = ((progress.total_bytes_downloaded as f64 / progress.total_bytes_all as f64)
-            * 100.0)
-            .min(100.0) as f32;
+        let total_all = progress
+            .total_bytes_all
+            .max(progress.total_bytes_downloaded);
+        data.downloaded = format_bytes(progress.total_bytes_downloaded).into();
+        data.total = format_bytes(total_all).into();
+        let frac = progress.total_bytes_downloaded as f64 / total_all as f64;
+        let mut tracker = weighted_progress()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tracker.last_downloaded_bytes = progress.total_bytes_downloaded;
+        tracker.last_total_bytes = total_all;
+        data.progress = tracker.on_network(frac);
+    } else if progress.total_bytes_downloaded > 0 {
+        data.downloaded = format_bytes(progress.total_bytes_downloaded).into();
+        data.total = "".into();
+        let frac = if progress.file_count > 0 {
+            progress.file_index as f64 / progress.file_count as f64
+        } else {
+            0.0
+        };
+        let mut tracker = weighted_progress()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tracker.last_downloaded_bytes = progress.total_bytes_downloaded;
+        data.progress = tracker.on_network(frac);
     }
     let now = Instant::now();
     let finished =
@@ -595,7 +728,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
             if state.game.is_busy() || busy.swap(true, Ordering::SeqCst) {
                 return;
             }
-            let guard = ClearBusy::new(busy.clone());
+            let guard = ClearBusy::new(app, busy.clone());
             cancel_requested.store(false, Ordering::SeqCst);
             reset_for_run(app);
             let weak = app.as_weak();
@@ -623,6 +756,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
                     );
                     // Hold `busy` and `active_run` until the UI thread finishes applying
                     // the outcome so no concurrent Retry/open_updates can interleave.
+                    app.set_update_busy(false);
                     drop(guard);
                     if should_launch {
                         app.invoke_update_launch();
@@ -706,7 +840,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
             if state.game.is_busy() || busy.swap(true, Ordering::SeqCst) {
                 return;
             }
-            let guard = ClearBusy::new(busy.clone());
+            let guard = ClearBusy::new(&app, busy.clone());
             let mut data = app.get_update_data();
             data.launching = true;
             data.phase = "launching".into();
@@ -766,6 +900,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
                     if restore_hidden && !app.window().is_visible() {
                         crate::single_instance::focus_window(&app);
                     }
+                    app.set_update_busy(false);
                     drop(guard);
                     if resync {
                         app.invoke_update_retry();
@@ -1069,6 +1204,7 @@ fn fmt_launcher_bytes(bytes: u64) -> String {
 /// Tauri `handleRetry` reset: checking with a fresh first step.
 fn reset_for_run(app: &AppWindow) {
     reset_speed_sample();
+    reset_weighted_progress();
     reset_mirror_state();
     let mut data = app.get_update_data();
     data.phase = "checking".into();
@@ -1079,8 +1215,8 @@ fn reset_for_run(app: &AppWindow) {
     data.current_file = "".into();
     data.file_index = 0;
     data.file_count = 0;
-    data.downloaded = "0 B".into();
-    data.total = "0 B".into();
+    data.downloaded = "—".into();
+    data.total = "".into();
     data.remaining = "—".into();
     data.speed = "—".into();
     data.mirror_name = "—".into();
@@ -1168,13 +1304,11 @@ fn mark_download_started(app: &AppWindow, version: &VersionCheckResult) {
     data.mirror_speed = "".into();
     data.mirror_bad = false;
     data.file_count = version.file_count.min(i32::MAX as usize) as i32;
-    data.downloaded = "0 B".into();
-    data.total = format_bytes(version.total_size).into();
-    data.remaining = if version.file_count > 0 {
-        version.file_count.to_string().into()
-    } else {
-        "—".into()
-    };
+    data.current_file = "Подготовка установки".into();
+    data.downloaded = "—".into();
+    data.total = "".into();
+    data.remaining = "—".into();
+    data.speed = "—".into();
     data.step0 = 2;
     data.step1 = 1;
     let ts = stamp();
@@ -1216,13 +1350,16 @@ fn try_begin_cancel(data: &mut crate::UpdateData) -> bool {
 /// later retry/launch/cancel.
 struct ClearBusy {
     busy: Arc<AtomicBool>,
+    weak: slint::Weak<AppWindow>,
     _active: ActiveRunGuard,
 }
 
 impl ClearBusy {
-    fn new(busy: Arc<AtomicBool>) -> Self {
+    fn new(app: &AppWindow, busy: Arc<AtomicBool>) -> Self {
+        app.set_update_busy(true);
         Self {
             busy,
+            weak: app.as_weak(),
             _active: enter_active_run(),
         }
     }
@@ -1231,6 +1368,9 @@ impl ClearBusy {
 impl Drop for ClearBusy {
     fn drop(&mut self) {
         self.busy.store(false, Ordering::SeqCst);
+        let _ = self
+            .weak
+            .upgrade_in_event_loop(|app| app.set_update_busy(false));
     }
 }
 
@@ -1318,7 +1458,20 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.mirror_name = host.into();
             data.mirror_status = "ОНЛАЙН".into();
             data.mirror_bad = false;
-            if version.total_size > 0 && (data.total.is_empty() || data.total == "0 B") {
+            let (run_downloaded, run_total) = {
+                let tracker = weighted_progress()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                (tracker.last_downloaded_bytes, tracker.last_total_bytes)
+            };
+            let final_bytes = run_total.max(run_downloaded);
+            if final_bytes > 0 {
+                let formatted = format_bytes(final_bytes);
+                data.downloaded = formatted.clone().into();
+                data.total = formatted.into();
+            } else if version.total_size > 0
+                && (data.total.is_empty() || data.total == "0 B" || data.downloaded == "—")
+            {
                 let formatted = format_bytes(version.total_size);
                 data.downloaded = formatted.clone().into();
                 data.total = formatted.into();
@@ -2755,10 +2908,13 @@ mod tests {
     #[test]
     fn busy_guard_clears_on_drop() {
         let _serial = crate::main_ops::test_serial();
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
         let busy = Arc::new(AtomicBool::new(true));
-        let guard = super::ClearBusy::new(busy.clone());
+        let guard = super::ClearBusy::new(&app, busy.clone());
         assert!(busy.load(Ordering::SeqCst));
         assert!(super::active_run().load(Ordering::SeqCst));
+        assert!(app.get_update_busy());
         drop(guard);
         assert!(!busy.load(Ordering::SeqCst));
         assert!(!super::active_run().load(Ordering::SeqCst));
@@ -3140,5 +3296,103 @@ mod tests {
         let panel = app.get_launcher_update_data();
         assert_eq!(panel.phase, "installed");
         assert_eq!(panel.error, "");
+    }
+
+    #[test]
+    fn weighted_progress_is_monotonic_clamps_totals_and_handles_zero_wire() {
+        let _serial = crate::main_ops::test_serial();
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        crate::fixtures::apply(&app);
+        let _active = super::enter_active_run();
+
+        // 1. Prepare phase (0..15%): stats show "—", current_file shows active step.
+        super::apply_sync_progress(
+            &app,
+            &SyncProgressPayload {
+                stage: SyncStage::Prepare,
+                item: "mods/core.jar".into(),
+                done: 50,
+                total: 100,
+                has_network_bytes: true,
+            },
+        );
+        let data = app.get_update_data();
+        assert!((data.progress - 7.5).abs() < 0.01);
+        assert_eq!(data.current_file, "mods/core.jar");
+        assert_eq!(data.downloaded, "—");
+        assert_eq!(data.remaining, "—");
+        assert_eq!(data.speed, "—");
+
+        // 2. Network phase (15..85%): real bytes shown; total_bytes_all expansion never decreases progress.
+        let mut p1 = DownloadProgressPayload::files("mods/a.jar".into(), 1, 2);
+        p1.unit = ProgressUnit::Bytes;
+        p1.total_bytes_downloaded = 500;
+        p1.total_bytes_all = 1000;
+        super::apply_progress(&app, &p1);
+        let data = app.get_update_data();
+        assert!((data.progress - 50.0).abs() < 0.01);
+        assert_eq!(data.downloaded, "500 B");
+        assert_eq!(data.total, "1000 B");
+
+        // Parallel branch expands grand_total to 4000 (fraction drops 50% -> 15%): bar stays >= 50%.
+        let mut p2 = p1.clone();
+        p2.total_bytes_downloaded = 600;
+        p2.total_bytes_all = 4000;
+        super::apply_progress(&app, &p2);
+        assert!(app.get_update_data().progress >= 50.0);
+
+        // Even if a broken payload reports downloaded > total, UI clamps total >= downloaded.
+        let mut p3 = p1.clone();
+        p3.total_bytes_downloaded = 5000;
+        p3.total_bytes_all = 4000;
+        super::apply_progress(&app, &p3);
+        let data = app.get_update_data();
+        assert_eq!(data.downloaded, data.total);
+        assert!((data.progress - 85.0).abs() < 0.01);
+
+        // 3. Apply phase (85..99%): resets stats to "—", moves strictly forward.
+        super::apply_sync_progress(
+            &app,
+            &SyncProgressPayload {
+                stage: SyncStage::Apply,
+                item: "Финальная проверка файлов".into(),
+                done: 90,
+                total: 100,
+                has_network_bytes: true,
+            },
+        );
+        let data = app.get_update_data();
+        assert!(data.progress > 95.0 && data.progress < 100.0);
+        assert_eq!(data.downloaded, "—");
+        assert_eq!(data.remaining, "—");
+        assert_eq!(data.speed, "—");
+
+        // 4. Zero-wire CAS run: 0..65% Prepare/CAS + 65..99% Apply, strictly monotonic.
+        super::reset_weighted_progress();
+        super::apply_sync_progress(
+            &app,
+            &SyncProgressPayload {
+                stage: SyncStage::Prepare,
+                item: "mods/cas.jar".into(),
+                done: 100,
+                total: 100,
+                has_network_bytes: false,
+            },
+        );
+        assert!((app.get_update_data().progress - 65.0).abs() < 0.01);
+        super::apply_sync_progress(
+            &app,
+            &SyncProgressPayload {
+                stage: SyncStage::Apply,
+                item: "Очистка кеша".into(),
+                done: 50,
+                total: 100,
+                has_network_bytes: false,
+            },
+        );
+        let data = app.get_update_data();
+        assert!((data.progress - 82.0).abs() < 0.01);
+        assert_eq!(data.downloaded, "—");
     }
 }

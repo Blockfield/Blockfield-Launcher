@@ -2,7 +2,6 @@ import { Tokens } from "tokens.slint";
 import { ActionArea, StatusDot } from "controls.slint";
 import { GridBackdrop, TopoBackdrop, GlowPanel } from "backdrop.slint";
 import { MainButton, Spinner, MainMotion, MainText } from "main-controls.slint";
-import { MainSelect } from "select.slint";
 import { RoomList, Room } from "rooms.slint";
 
 export struct MainFeature {
@@ -143,16 +142,9 @@ export component MainScreen inherits Rectangle {
         }
         play := GlowPanel { x: 0px;
             y: summary.y + summary.height + 16px;
-            height: 104px + 2phx + (root.data.can-workshop ? 48px : 0px) + (root.data.profile-error != "" ? 34px : 0px);
-            if root.data.can-workshop: Rectangle {
-                x: 20px + 1phx; y: 20px + 1phx; width: parent.width - 40px - 2phx; height: 32px;
-                profile-label := Text { x: 0px; y: 0px; height: 32px; font-weight: Tokens.weight-medium; text: "Профиль"; color: Tokens.secondary-foreground; font-size: 12px; vertical-alignment: center; }
-                profile-select := MainSelect { y: 0px; x: profile-label.preferred-width + 12px; width: 140px; label: "Профиль"; options: ["Игра", "Мастерская"]; selected: root.workshop ? 1 : 0; enabled: !root.data.profile-changing && !root.data.checking && !root.data.launching && !root.game-busy; chosen(index) => { root.workshop = index == 1; root.details-view = 0; root.room-index = 0; root.room-message = ""; root.error-details = false; } }
-                Text { y: 0px; x: profile-select.x + profile-select.width + 12px; width: parent.width - self.x; height: 32px; text: root.data.profile-changing ? "Смена профиля…" : root.data.profile-blocked ? "Ожидание смены профиля…" : root.workshop ? "Свои игровые настройки и файлы. Аккаунт общий." : "Основная игровая установка."; color: Tokens.secondary-foreground; font-size: 12px; vertical-alignment: center; }
-            }
-            if root.data.profile-error != "": Text { x: 20px + 1phx; y: root.data.can-workshop ? 69px : 21px; text: root.data.profile-error; font-size: 12px; color: #c98b8b; }
+            height: 104px + 2phx;
             Rectangle {
-                x: 20px + 1phx; y: 20px + 1phx + (root.data.can-workshop ? 48px : 0px) + (root.data.profile-error != "" ? 34px : 0px); width: parent.width - 40px - 2phx; height: 64px;
+                x: 20px + 1phx; y: 20px + 1phx; width: parent.width - 40px - 2phx; height: 64px;
                 // CSS shadow spread -8px shrinks the shadow caster, not the button.
                 Rectangle {
                     x: 8px; y: 8px; width: 214px; height: 48px;

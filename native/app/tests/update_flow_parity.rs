@@ -35,6 +35,7 @@ fn update_flow_parity_suite() {
     test_r13_error_summary_visible_above_800px();
     test_f26_launcher_panel_labels_and_version();
     test_f28_progress_precision_and_cancel_label();
+    test_global_profile_switch_and_unfocus();
 }
 
 fn test_f04_bridge_updates_update_screen() {
@@ -114,7 +115,8 @@ fn test_f04_bridge_updates_update_screen() {
     assert_eq!(data.downloaded, "512 B");
     assert_eq!(data.total, "2 KB");
     assert_eq!(data.remaining, "3");
-    assert!((data.progress - 25.0).abs() < 0.01);
+    // Unified weighted scale: network transfer maps 0..100% into 15..85% (15 + 70 * 0.25 = 32.5).
+    assert!((data.progress - 32.5).abs() < 0.01);
 
     bridge::apply(
         &app,
@@ -478,5 +480,119 @@ fn test_f28_progress_precision_and_cancel_label() {
     assert!(
         has_text(&app, "CANCEL"),
         "F28: cancel button label matches Tauri CANCEL"
+    );
+}
+
+fn test_global_profile_switch_and_unfocus() {
+    use blockfield_native::SettingsForm;
+    use i_slint_backend_testing::AccessibleRole;
+
+    let app = AppWindow::new().unwrap();
+    wire_app(&app, backend::Backend::Fixtures).unwrap();
+    fixtures::apply_main(&app, "main", "builder").unwrap();
+    app.show().unwrap();
+
+    // Global profile switcher is in Shell header and visible across tabs (Main, Updates, Settings).
+    for tab in [0, 1, 3] {
+        app.set_active(tab);
+        let profile = ElementHandle::find_by_accessible_label(&app, "Профиль")
+            .next()
+            .expect("global profile switcher must be visible on every tab");
+        assert_eq!(profile.accessible_value().as_deref(), Some("Игра"));
+    }
+
+    // UpdateScreen header reflects active profile and switching profile while on Updates triggers resync.
+    app.set_active(1);
+    assert!(has_text(&app, "ПОДГОТОВКА ИГРЫ"));
+    let retried = std::rc::Rc::new(std::cell::Cell::new(false));
+    let retried_flag = retried.clone();
+    app.on_update_retry(move || retried_flag.set(true));
+    let ws_btn = ElementHandle::find_by_accessible_label(&app, "МАСТЕРСКАЯ")
+        .find(|el| el.accessible_role() == Some(AccessibleRole::Button))
+        .expect("workshop segment button exists");
+    assert_eq!(ws_btn.accessible_enabled(), Some(true));
+    ws_btn.invoke_accessible_default_action();
+    assert!(app.get_workshop(), "clicking МАСТЕРСКАЯ activates workshop");
+    assert!(has_text(&app, "ПОДГОТОВКА МАСТЕРСКОЙ"));
+    assert!(
+        retried.get(),
+        "switching profile on Updates screen immediately triggers update_retry"
+    );
+
+    // Active update operation disables the global profile switcher.
+    app.set_update_busy(true);
+    let game_btn = ElementHandle::find_by_accessible_label(&app, "ИГРА")
+        .find(|el| el.accessible_role() == Some(AccessibleRole::Button))
+        .expect("game segment button exists");
+    assert_eq!(
+        game_btn.accessible_enabled(),
+        Some(false),
+        "profile switcher must be disabled during active update"
+    );
+    app.set_update_busy(false);
+
+    // Dirty settings block profile switching and show Shell.command-error banner.
+    app.set_active(3);
+    app.set_settings_tab(0);
+    app.global::<SettingsForm>().set_dirty(true);
+    let game_btn = ElementHandle::find_by_accessible_label(&app, "ИГРА")
+        .find(|el| el.accessible_role() == Some(AccessibleRole::Button))
+        .expect("game segment button exists on settings");
+    game_btn.invoke_accessible_default_action();
+    assert!(
+        app.get_workshop(),
+        "dirty settings must prevent switching away from workshop"
+    );
+    assert_eq!(app.get_command_error(), backend::DIRTY_PROFILE_SWITCH_ERROR);
+
+    // Global unfocus on Escape and outside click (LoginScreen TextField).
+    fixtures::apply_login(&app, "default").unwrap();
+    let name = ElementHandle::find_by_accessible_label(&app, "НИКНЕЙМ")
+        .find(|el| el.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("login username input exists");
+    assert_eq!(name.accessible_focused(), Some(true));
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+            text: slint::platform::Key::Escape.into(),
+        });
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+            text: slint::platform::Key::Escape.into(),
+        });
+    assert_eq!(
+        name.accessible_focused(),
+        Some(false),
+        "Escape must clear focus from TextField"
+    );
+
+    // Refocus by clicking inside input, then click empty backdrop area (top-left of body) to blur.
+    let pos = name.absolute_position();
+    let click_in = slint::LogicalPosition::new(pos.x + 16.0, pos.y + 16.0);
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: click_in,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position: click_in,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    assert_eq!(name.accessible_focused(), Some(true));
+    let outside = slint::LogicalPosition::new(24.0, 80.0);
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: outside,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position: outside,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    assert_eq!(
+        name.accessible_focused(),
+        Some(false),
+        "clicking outside input must clear focus"
     );
 }

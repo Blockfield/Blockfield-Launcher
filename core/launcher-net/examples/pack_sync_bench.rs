@@ -14,7 +14,7 @@
 
 use launcher_net::chunk_delta::{chunk_file_bytes, CHUNK_INDEX_MAGIC, CHUNK_INDEX_VERSION};
 use launcher_net::download::{hex_digest, noop_guard_sink, Downloader};
-use launcher_net::pack_sync::{sync_pack, PackSyncOptions};
+use launcher_net::pack_sync::{noop_sync_progress_sink, sync_pack, PackSyncOptions};
 use sha2::Digest;
 use std::collections::HashMap;
 use std::io::Write;
@@ -463,6 +463,7 @@ async fn main() {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await
@@ -483,6 +484,7 @@ async fn main() {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await
@@ -503,6 +505,7 @@ async fn main() {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await
@@ -535,6 +538,7 @@ async fn main() {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await
@@ -554,6 +558,7 @@ async fn main() {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await
@@ -573,6 +578,7 @@ async fn main() {
             downloader: &downloader,
             on_mirror: Arc::new(|_, _| {}),
             on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
             force_verify: false,
         })
         .await

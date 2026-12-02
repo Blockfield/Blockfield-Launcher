@@ -63,6 +63,12 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
             }
             crate::update::apply_progress(app, &progress);
         }
+        LauncherEvent::SyncProgress(progress) => {
+            if !progress.item.is_empty() {
+                data.launch_status = progress.item.clone().into();
+            }
+            crate::update::apply_sync_progress(app, &progress);
+        }
         LauncherEvent::DownloadMirror(mirror) => {
             crate::update::apply_mirror(app, &mirror);
             return;

@@ -10,6 +10,7 @@ use launcher_core::config::{ClientProfile, LauncherConfig};
 use launcher_core::game::{GameState, GameStatus};
 use launcher_net::download::{DownloadProgressPayload, Downloader};
 use launcher_net::pack::{JavaInfo, LauncherInfo, PackMeta};
+use launcher_net::pack_sync::SyncStage;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -82,11 +83,23 @@ pub struct DownloadMirrorPayload {
     pub speed: Option<String>,
 }
 
+/// Non-network pack-sync stage progress for the unified weighted progress bar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProgressPayload {
+    pub stage: SyncStage,
+    pub item: String,
+    pub done: usize,
+    pub total: usize,
+    pub has_network_bytes: bool,
+}
+
 /// One backend-to-frontend event, a variant per event name emitted today.
 #[derive(Clone, Debug)]
 pub enum LauncherEvent {
     Status(LauncherStatusPayload),
     DownloadProgress(DownloadProgressPayload),
+    SyncProgress(SyncProgressPayload),
     DownloadMirror(DownloadMirrorPayload),
     GameStatus(GameStatus),
     RoomPending,

@@ -1,4 +1,5 @@
 import { Tokens } from "tokens.slint";
+import { FocusControl } from "controls.slint";
 import { SettingRow, SettingsToggle, SettingsButton } from "settings-fields.slint";
 import { SettingsGeneral } from "settings-general.slint";
 import { SettingsRuntime } from "settings-runtime.slint";
@@ -33,6 +34,17 @@ component SettingsScroll inherits Rectangle {
         content-width: self.width;
         content-height: root.content-height;
         interactive: false;
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.content-width;
+            height: Math.max(parent.height, parent.content-height);
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    FocusControl.clear();
+                }
+            }
+        }
         @children
     }
     if root.scrollable: Rectangle {
