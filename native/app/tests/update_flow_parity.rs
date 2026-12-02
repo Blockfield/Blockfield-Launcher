@@ -545,54 +545,60 @@ fn test_global_profile_switch_and_unfocus() {
     );
     assert_eq!(app.get_command_error(), backend::DIRTY_PROFILE_SWITCH_ERROR);
 
-    // Global unfocus on Escape and outside click (LoginScreen TextField).
+    // Global unfocus on Escape and outside click (LoginScreen TextField):
+    // verify real focus by typing characters and checking whether login_username receives them.
     fixtures::apply_login(&app, "default").unwrap();
     let name = ElementHandle::find_by_accessible_label(&app, "НИКНЕЙМ")
         .find(|el| el.accessible_role() == Some(AccessibleRole::TextInput))
         .expect("login username input exists");
-    assert_eq!(name.accessible_focused(), Some(true));
-    app.window()
-        .dispatch_event(slint::platform::WindowEvent::KeyPressed {
-            text: slint::platform::Key::Escape.into(),
-        });
-    app.window()
-        .dispatch_event(slint::platform::WindowEvent::KeyReleased {
-            text: slint::platform::Key::Escape.into(),
-        });
+    let send_key = |key: slint::SharedString| {
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
+    };
+    send_key("a".into());
     assert_eq!(
-        name.accessible_focused(),
-        Some(false),
-        "Escape must clear focus from TextField"
+        app.get_login_username(),
+        "a",
+        "auto-focused input receives typing"
+    );
+
+    send_key(slint::platform::Key::Escape.into());
+    send_key("b".into());
+    assert_eq!(
+        app.get_login_username(),
+        "a",
+        "Escape must clear focus so subsequent typing is ignored"
     );
 
     // Refocus by clicking inside input, then click empty backdrop area (top-left of body) to blur.
     let pos = name.absolute_position();
-    let click_in = slint::LogicalPosition::new(pos.x + 16.0, pos.y + 16.0);
-    app.window()
-        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
-            position: click_in,
-            button: slint::platform::PointerEventButton::Left,
-        });
-    app.window()
-        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
-            position: click_in,
-            button: slint::platform::PointerEventButton::Left,
-        });
-    assert_eq!(name.accessible_focused(), Some(true));
-    let outside = slint::LogicalPosition::new(24.0, 80.0);
-    app.window()
-        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
-            position: outside,
-            button: slint::platform::PointerEventButton::Left,
-        });
-    app.window()
-        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
-            position: outside,
-            button: slint::platform::PointerEventButton::Left,
-        });
+    let click_at = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                position,
+                button: slint::platform::PointerEventButton::Left,
+            });
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                position,
+                button: slint::platform::PointerEventButton::Left,
+            });
+    };
+    click_at(pos.x + 16.0, pos.y + 16.0);
+    send_key("c".into());
     assert_eq!(
-        name.accessible_focused(),
-        Some(false),
+        app.get_login_username(),
+        "ac",
+        "clicking input restores focus"
+    );
+    click_at(24.0, 80.0);
+    send_key("d".into());
+    assert_eq!(
+        app.get_login_username(),
+        "ac",
         "clicking outside input must clear focus"
     );
 }
