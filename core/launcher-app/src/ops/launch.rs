@@ -307,8 +307,6 @@ pub async fn launch_game(
 
     let game_dir_path = PathBuf::from(&config.game_dir);
     let spec_pack = offline_pack_for_launch(cached_pack.clone(), config.active_profile);
-    let (spec_mc, spec_loader) = resolve_minecraft_and_loader(spec_pack.as_ref(), &game_dir_path);
-    let spec_raknet = speculative_raknet_endpoint(&config, spec_pack.as_ref(), &state.app_data_dir);
 
     // Run account validation, manifest freshness check, local pack/runtime
     // integrity scans, Workshop Game-leg check, and RakNet reachability probe
@@ -334,22 +332,35 @@ pub async fn launch_game(
         }
     };
     let pack_valid_fut = async {
-        if !frozen && game_dir_path.is_dir() {
+        if frozen {
+            return None;
+        }
+        let dir = game_dir_path.clone();
+        let exists = tokio::task::spawn_blocking(move || dir.is_dir())
+            .await
+            .unwrap_or(false);
+        if exists {
             Some(pack_files_valid_blocking(state.app_data_dir.clone(), game_dir_path.clone()).await)
         } else {
             None
         }
     };
     let runtime_plan_fut = async {
-        if launcher_net::minecraft::local_manifests_ready(
-            &game_dir_path,
-            &spec_mc,
-            spec_loader.as_deref(),
-        ) {
+        let dir = game_dir_path.clone();
+        let pack = spec_pack.clone();
+        let ready = tokio::task::spawn_blocking(move || {
+            let (mc, loader) = resolve_minecraft_and_loader(pack.as_ref(), &dir);
+            launcher_net::minecraft::local_manifests_ready(&dir, &mc, loader.as_deref())
+                .then_some((mc, loader))
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some((mc, loader)) = ready {
             launcher_net::minecraft::plan_launch_dependencies(
                 &game_dir_path,
-                &spec_mc,
-                spec_loader.as_deref(),
+                &mc,
+                loader.as_deref(),
             )
             .await
             .ok()
@@ -358,7 +369,16 @@ pub async fn launch_game(
         }
     };
     let raknet_fut = async {
-        if let Some((host, port)) = spec_raknet {
+        let cfg = config.clone();
+        let pack = spec_pack.clone();
+        let app_data = state.app_data_dir.clone();
+        let endpoint = tokio::task::spawn_blocking(move || {
+            speculative_raknet_endpoint(&cfg, pack.as_ref(), &app_data)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some((host, port)) = endpoint {
             let reachable =
                 launcher_net::tcp_fallback::raknet_reachable_async(host.clone(), port).await;
             Some((host, port, reachable))
@@ -1813,7 +1833,8 @@ mod tests {
             "expected PACK_REPAIR for missing Java, got: {err}"
         );
 
-        // 2. With a valid custom java path, missing client.jar still routes to PACK_REPAIR.
+        // 2. With a valid custom java path, missing client.jar still routes
+        // to PACK_REPAIR.
         let java = std::env::current_exe().unwrap();
         let config_custom_java = LauncherConfig {
             game_dir: game_dir.to_string_lossy().to_string(),
