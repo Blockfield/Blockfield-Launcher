@@ -137,6 +137,7 @@ pub struct ActiveRunGuard(());
 impl Drop for ActiveRunGuard {
     fn drop(&mut self) {
         active_run().store(false, Ordering::SeqCst);
+        reset_weighted_progress();
     }
 }
 
@@ -1459,10 +1460,12 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.mirror_status = "ОНЛАЙН".into();
             data.mirror_bad = false;
             let (run_downloaded, run_total) = {
-                let tracker = weighted_progress()
+                let mut tracker = weighted_progress()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                (tracker.last_downloaded_bytes, tracker.last_total_bytes)
+                let pair = (tracker.last_downloaded_bytes, tracker.last_total_bytes);
+                tracker.reset();
+                pair
             };
             let final_bytes = run_total.max(run_downloaded);
             if final_bytes > 0 {
