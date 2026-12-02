@@ -203,6 +203,8 @@ jobs:
             choco install nsis --no-progress -y
           fi
           version=$(python scripts/check-version.py --print)
+          python -c "import ctypes, sys; assert ctypes.windll.shell32.ExtractIconExW(sys.argv[1], -1, None, None, 0) > 0, 'missing PE icon'" \
+            native/app/target/ci-test/blockfield-native.exe
           out="$RUNNER_TEMP/native-win-smoke"
           rm -rf "$out"
           python scripts/package-native-windows.py \
