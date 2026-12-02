@@ -203,7 +203,7 @@ jobs:
             choco install nsis --no-progress -y
           fi
           version=$(python scripts/check-version.py --print)
-          python -c "import ctypes, sys; assert ctypes.windll.shell32.ExtractIconExW(sys.argv[1], -1, None, None, 0) > 0, 'missing PE icon'" \
+          python -c "import ctypes, sys; k = ctypes.windll.kernel32; k.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]; k.LoadLibraryExW.restype = ctypes.c_void_p; k.FindResourceW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]; k.FindResourceW.restype = ctypes.c_void_p; h = k.LoadLibraryExW(sys.argv[1], None, 0x2); assert h and k.FindResourceW(h, 32512, 14), 'missing PE icon 32512'" \
             native/app/target/ci-test/blockfield-native.exe
           out="$RUNNER_TEMP/native-win-smoke"
           rm -rf "$out"
