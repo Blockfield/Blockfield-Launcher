@@ -236,6 +236,47 @@ impl RuntimeDownloadPlan {
     pub fn needs_work(&self) -> bool {
         self.needs_downloads() || !self.all_natives.is_empty()
     }
+
+    /// True when this plan was built for the exact same game directory,
+    /// Minecraft version, and Fabric loader version id.
+    pub fn matches(
+        &self,
+        game_dir: &Path,
+        minecraft_version: &str,
+        loader_version_id: Option<&str>,
+    ) -> bool {
+        self.game_dir == game_dir
+            && self.minecraft_version == minecraft_version
+            && self.loader_version_id.as_deref() == loader_version_id
+    }
+}
+
+/// True when the local version json, loader profile (when requested), and
+/// asset index json already exist on disk, so `plan_launch_dependencies` can
+/// run purely offline without issuing network requests.
+pub fn local_manifests_ready(
+    game_dir: &Path,
+    minecraft_version: &str,
+    loader_version_id: Option<&str>,
+) -> bool {
+    let vanilla_path = version_json_path(game_dir, minecraft_version);
+    let Ok(vanilla_json) = read_json_file(&vanilla_path) else {
+        return false;
+    };
+    if let Some(loader_id) = loader_version_id {
+        if !loader_profile_valid(&version_json_path(game_dir, loader_id)) {
+            return false;
+        }
+    }
+    vanilla_json["assetIndex"]["id"]
+        .as_str()
+        .is_some_and(|asset_id| {
+            game_dir
+                .join("assets")
+                .join("indexes")
+                .join(format!("{asset_id}.json"))
+                .is_file()
+        })
 }
 
 pub async fn plan_launch_dependencies(

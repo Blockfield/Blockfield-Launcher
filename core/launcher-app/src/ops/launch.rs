@@ -16,7 +16,7 @@
 //! monitor thread (finishing, restore, post-exit hook, statuses).
 
 use super::install::pack_phase_complete;
-use super::java::{resolved_java_path, system_java_available};
+use super::java::{java_runtime_ready, resolved_java_path, system_java_available};
 use super::pack_check::{
     installed_pack, pack_base_url_for, recent_pack_for_launch, record_recent_pack,
 };
@@ -222,6 +222,71 @@ pub fn should_auto_launch_after_sync(
     phase == "complete" || phase == "uptodate"
 }
 
+/// Pre-computed results from the single concurrent pre-launch wave in
+/// [`launch_game`], reused by [`launch_with_identity_prefetched`] whenever the
+/// resolved pack, runtime versions, and server target match.
+#[derive(Default)]
+struct PrefetchedLaunch {
+    game_leg: Option<String>,
+    pack_files_valid: Option<bool>,
+    runtime_plan: Option<launcher_net::minecraft::RuntimeDownloadPlan>,
+    raknet_probe: Option<(String, u16, bool)>,
+}
+
+fn resolve_minecraft_and_loader(
+    pack: Option<&PackState>,
+    game_dir: &Path,
+) -> (String, Option<String>) {
+    let loader_version_id = pack
+        .and_then(|p| {
+            p.meta
+                .loader
+                .as_deref()
+                .map(|loader| launcher_net::minecraft::loader_version_id(&p.meta.minecraft, loader))
+        })
+        .or_else(|| launcher_net::minecraft::find_loader_version_id(game_dir));
+    let minecraft_version = pack
+        .map(|p| p.meta.minecraft.clone())
+        .or_else(|| {
+            loader_version_id.as_ref().and_then(|id| {
+                id.strip_prefix("fabric-loader-")?
+                    .split_once('-')
+                    .map(|(_, mc)| mc.to_string())
+            })
+        })
+        .unwrap_or_else(|| {
+            std::env::var("BLOCKFIELD_MINECRAFT_VERSION")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| option_env!("BLOCKFIELD_MINECRAFT_VERSION").map(String::from))
+                .unwrap_or_else(|| "1.21.1".to_string())
+        });
+    (minecraft_version, loader_version_id)
+}
+
+fn speculative_raknet_endpoint(
+    config: &LauncherConfig,
+    pack: Option<&PackState>,
+    app_data_dir: &Path,
+) -> Option<(String, u16)> {
+    if config.active_profile != ClientProfile::Game
+        || launcher_core::dev::server_override().is_some()
+    {
+        return None;
+    }
+    let target = pack?.info.server.trim();
+    if !tcp_fallback_allowed(ClientProfile::Game, target, target, false) {
+        return None;
+    }
+    let (host, port) = launcher_net::tcp_fallback::raknet_endpoint(target)?;
+    let fallback_state = launcher_net::tcp_fallback::FallbackState::load(app_data_dir);
+    let now = launcher_net::tcp_fallback::now_secs();
+    if fallback_state.is_fresh(&host, now) {
+        return None;
+    }
+    Some((host, port))
+}
+
 pub async fn launch_game(
     state: &LauncherAppState,
     pending: &PendingRoom,
@@ -231,20 +296,23 @@ pub async fn launch_game(
     let _operation = state.begin_operation()?;
     let running = state.game.begin()?;
     let config = state.config.read().await.validated_active()?;
-    let skins_base = state
-        .pack
-        .read()
-        .await
+    let cached_pack = state.pack.read().await.clone();
+    let skins_base = cached_pack
         .as_ref()
         .and_then(|pack| pack.info.skins.clone());
     let events = state.events.clone();
     let on_expired: launcher_net::account::SessionExpiredSink =
         Arc::new(move || events(LauncherEvent::AccountExpired));
-    let cached_pack = state.pack.read().await.clone();
     let frozen = launcher_core::dev::freeze_pack();
 
-    // Validate account session and check published pack manifest concurrently
-    // so launch pays one network RTT instead of three.
+    let game_dir_path = PathBuf::from(&config.game_dir);
+    let spec_pack = offline_pack_for_launch(cached_pack.clone(), config.active_profile);
+    let (spec_mc, spec_loader) = resolve_minecraft_and_loader(spec_pack.as_ref(), &game_dir_path);
+    let spec_raknet = speculative_raknet_endpoint(&config, spec_pack.as_ref(), &state.app_data_dir);
+
+    // Run account validation, manifest freshness check, local pack/runtime
+    // integrity scans, Workshop Game-leg check, and RakNet reachability probe
+    // in a single concurrent wave so Play -> Java spawn pays ~1 RTT total.
     let identity_fut = launcher_net::account::game_identity(
         &state.config,
         &state.app_data_dir,
@@ -258,9 +326,62 @@ pub async fn launch_game(
             Some(fresh_pack_state(config.active_profile).await)
         }
     };
-    let (identity, fresh_pack_res) = tokio::try_join!(identity_fut, async {
-        Ok::<_, String>(fresh_pack_fut.await)
-    })?;
+    let game_leg_fut = async {
+        if config.active_profile == ClientProfile::Workshop && !frozen {
+            Some(game_leg_server().await)
+        } else {
+            None
+        }
+    };
+    let pack_valid_fut = async {
+        if !frozen && game_dir_path.is_dir() {
+            Some(pack_files_valid_blocking(state.app_data_dir.clone(), game_dir_path.clone()).await)
+        } else {
+            None
+        }
+    };
+    let runtime_plan_fut = async {
+        if launcher_net::minecraft::local_manifests_ready(
+            &game_dir_path,
+            &spec_mc,
+            spec_loader.as_deref(),
+        ) {
+            launcher_net::minecraft::plan_launch_dependencies(
+                &game_dir_path,
+                &spec_mc,
+                spec_loader.as_deref(),
+            )
+            .await
+            .ok()
+        } else {
+            None
+        }
+    };
+    let raknet_fut = async {
+        if let Some((host, port)) = spec_raknet {
+            let reachable =
+                launcher_net::tcp_fallback::raknet_reachable_async(host.clone(), port).await;
+            Some((host, port, reachable))
+        } else {
+            None
+        }
+    };
+
+    let (
+        identity,
+        fresh_pack_res,
+        prefetched_game_leg,
+        prefetched_pack_valid,
+        prefetched_plan,
+        prefetched_raknet,
+    ) = tokio::try_join!(
+        identity_fut,
+        async { Ok::<_, String>(fresh_pack_fut.await) },
+        async { Ok::<_, String>(game_leg_fut.await) },
+        async { Ok::<_, String>(pack_valid_fut.await) },
+        async { Ok::<_, String>(runtime_plan_fut.await) },
+        async { Ok::<_, String>(raknet_fut.await) },
+    )?;
     // A cached (or missing) version check may predate a release: launching the
     // stale pack would only die at the server gate with a manual close-the-game
     // and-update step. Re-check the published manifest here so the UI routes to
@@ -268,7 +389,7 @@ pub async fn launch_game(
     // launch keeps working); a positive mismatch fails closed.
     let pack = match fresh_pack_res {
         Some(Ok(fresh)) => {
-            let installed_hash = installed_pack(&PathBuf::from(&config.game_dir)).0;
+            let installed_hash = installed_pack(&game_dir_path).0;
             if let Some(stale) = stale_pack_message(&installed_hash, &fresh.meta) {
                 return Err(stale);
             }
@@ -281,7 +402,13 @@ pub async fn launch_game(
         }
         None => cached_pack,
     };
-    launch_with_identity(
+    let prefetched = PrefetchedLaunch {
+        game_leg: prefetched_game_leg,
+        pack_files_valid: prefetched_pack_valid,
+        runtime_plan: prefetched_plan,
+        raknet_probe: prefetched_raknet,
+    };
+    launch_with_identity_prefetched(
         state,
         pending,
         config,
@@ -290,6 +417,7 @@ pub async fn launch_game(
         launcher_version,
         window,
         running,
+        prefetched,
     )
     .await
 }
@@ -297,6 +425,7 @@ pub async fn launch_game(
 /// Everything after the session check, in the exact `commands.rs` order. A
 /// separate fn (no behaviour change) so tests can drive the launch with a
 /// fabricated identity and fixtures instead of the account network.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn launch_with_identity(
     state: &LauncherAppState,
@@ -308,7 +437,52 @@ pub(crate) async fn launch_with_identity(
     window: LaunchWindow,
     running: GameSession,
 ) -> Result<(), String> {
+    launch_with_identity_prefetched(
+        state,
+        pending,
+        config,
+        identity,
+        pack,
+        launcher_version,
+        window,
+        running,
+        PrefetchedLaunch::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn launch_with_identity_prefetched(
+    state: &LauncherAppState,
+    pending: &PendingRoom,
+    config: LauncherConfig,
+    identity: GameIdentity,
+    pack: Option<PackState>,
+    launcher_version: &str,
+    window: LaunchWindow,
+    running: GameSession,
+    prefetched: PrefetchedLaunch,
+) -> Result<(), String> {
     let LaunchWindow { hide, restore } = window;
+    let frozen = launcher_core::dev::freeze_pack();
+    let ram_mb = config.ram_mb;
+    let game_dir = config.game_dir.clone();
+    let game_dir_path = PathBuf::from(&game_dir);
+
+    // When auto_update is enabled and using the bundled runtime, route a
+    // missing or outdated bundled Java to Updates instead of failing with a
+    // dead-end error.
+    if config.auto_update && !frozen && config.java_path.trim().is_empty() {
+        if let Some(java_info) = pack.as_ref().and_then(|p| p.info.java_for_this_platform()) {
+            if !java_runtime_ready(&game_dir_path, &java_info.version) {
+                return Err(
+                    "PACK_REPAIR: Java runtime is missing or outdated. Open Updates to repair it, then launch again."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     let java = resolved_java_path(&config);
     if java == "java" && !system_java_available() {
         return Err(
@@ -317,27 +491,43 @@ pub(crate) async fn launch_with_identity(
         );
     }
 
-    let ram_mb = config.ram_mb;
-    let game_dir = config.game_dir.clone();
-    let game_dir_path = PathBuf::from(&game_dir);
     std::fs::create_dir_all(&game_dir_path).map_err(|e| e.to_string())?;
     let _tracking = launcher_net::installed_files::begin(&state.app_data_dir, &game_dir_path)?;
     // A same-size-corrupted pack must not survive a launch: refuse with a
     // stable prefix so the UI routes into the sync (which heals) instead of
     // showing a dead-end error. Skipped for frozen dev packs.
-    // Overlap the Workshop Game-leg manifest fetch with the local pack check.
+    // Overlap the Workshop Game-leg manifest fetch with the local pack check
+    // when neither was already prefetched in `launch_game`.
     let verify_fut = async {
-        if !launcher_core::dev::freeze_pack() {
-            refuse_unverifiable_pack(&state.app_data_dir, &game_dir_path, &pack).await?;
+        if !frozen {
+            if let Some(files_valid) = prefetched.pack_files_valid {
+                let verifiable = match &pack {
+                    Some(p) => installed_pack(&game_dir_path).0 == p.meta.index_hash && files_valid,
+                    None => files_valid,
+                };
+                if !verifiable {
+                    return Err(
+                        "PACK_REPAIR: pack files changed or are missing. Open Updates to repair them, then launch again."
+                            .to_string(),
+                    );
+                }
+            } else {
+                refuse_unverifiable_pack(&state.app_data_dir, &game_dir_path, &pack).await?;
+            }
         }
         Ok::<_, String>(())
     };
+    let prefetched_game_leg = prefetched.game_leg;
     let game_leg_fut = async {
         match config.active_profile {
             ClientProfile::Game => String::new(),
             ClientProfile::Workshop => {
                 if pack.is_some() {
-                    game_leg_server().await
+                    if let Some(leg) = prefetched_game_leg {
+                        leg
+                    } else {
+                        game_leg_server().await
+                    }
                 } else {
                     state
                         .pack
@@ -354,31 +544,8 @@ pub(crate) async fn launch_with_identity(
     let ((), game_leg) =
         tokio::try_join!(verify_fut, async { Ok::<_, String>(game_leg_fut.await) })?;
 
-    let loader_version_id =
-        pack.as_ref()
-            .and_then(|p| {
-                p.meta.loader.as_deref().map(|loader| {
-                    launcher_net::minecraft::loader_version_id(&p.meta.minecraft, loader)
-                })
-            })
-            .or_else(|| launcher_net::minecraft::find_loader_version_id(&game_dir_path));
-    let minecraft_version = pack
-        .as_ref()
-        .map(|p| p.meta.minecraft.clone())
-        .or_else(|| {
-            loader_version_id.as_ref().and_then(|id| {
-                id.strip_prefix("fabric-loader-")?
-                    .split_once('-')
-                    .map(|(_, mc)| mc.to_string())
-            })
-        })
-        .unwrap_or_else(|| {
-            std::env::var("BLOCKFIELD_MINECRAFT_VERSION")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .or_else(|| option_env!("BLOCKFIELD_MINECRAFT_VERSION").map(String::from))
-                .unwrap_or_else(|| "1.21.1".to_string())
-        });
+    let (minecraft_version, loader_version_id) =
+        resolve_minecraft_and_loader(pack.as_ref(), &game_dir_path);
     let game_server = launch_cross_check_server(
         config.active_profile,
         pack.as_ref().map(|pack| pack.info.server.as_str()),
@@ -391,7 +558,8 @@ pub(crate) async fn launch_with_identity(
     let mut quick_play = dev_override.unwrap_or(quick_play);
     // TCP fallback (proxy#74 U3): the proxy routes TCP 25565 logins to the Game.
     // A remembered RakNet failure (<24 h) skips the probe; otherwise one
-    // unconnected ping runs concurrently with the runtime dependency check below.
+    // unconnected ping runs concurrently with the runtime dependency check below
+    // (or reuses the speculative probe already completed in `launch_game`).
     let mut via_tcp_fallback = false;
     let mut pending_raknet_probe: Option<(
         String,
@@ -427,6 +595,16 @@ pub(crate) async fn launch_with_identity(
         identity.username
     );
 
+    let prefetched_plan = prefetched.runtime_plan.filter(|plan| {
+        plan.matches(
+            &game_dir_path,
+            &minecraft_version,
+            loader_version_id.as_deref(),
+        )
+    });
+    let prefetched_raknet = prefetched.raknet_probe;
+    let route_missing_runtime = config.auto_update && !frozen;
+
     let runtime_plan = {
         state.downloader.reset_cancel();
         // Floor so the frontend always has a non-zero denominator for progress.
@@ -434,37 +612,57 @@ pub(crate) async fn launch_with_identity(
         emit_status(&state.events, "launch", "Проверка компонентов игры", false);
 
         let deps_fut = async {
-            // A profile truncated by a killed update must heal here, not die in
-            // build_launch_args with a parse error (#68).
-            if let Some((minecraft, loader)) = pack.as_ref().and_then(|pack| {
-                pack.meta
-                    .loader
-                    .as_deref()
-                    .map(|loader| (pack.meta.minecraft.as_str(), loader))
-            }) {
-                launcher_net::minecraft::ensure_loader_profile(&game_dir_path, minecraft, loader)
+            let plan = if let Some(plan) = prefetched_plan {
+                plan
+            } else {
+                // A profile truncated by a killed update must heal here, not die in
+                // build_launch_args with a parse error (#68).
+                if let Some((minecraft, loader)) = pack.as_ref().and_then(|pack| {
+                    pack.meta
+                        .loader
+                        .as_deref()
+                        .map(|loader| (pack.meta.minecraft.as_str(), loader))
+                }) {
+                    launcher_net::minecraft::ensure_loader_profile(
+                        &game_dir_path,
+                        minecraft,
+                        loader,
+                    )
                     .await?;
+                }
+                launcher_net::minecraft::plan_launch_dependencies(
+                    &game_dir_path,
+                    &minecraft_version,
+                    loader_version_id.as_deref(),
+                )
+                .await?
+            };
+            if route_missing_runtime && plan.needs_downloads() {
+                return Err(
+                    "PACK_REPAIR: game runtime files are missing. Open Updates to repair them, then launch again."
+                        .to_string(),
+                );
             }
-            let plan = launcher_net::minecraft::plan_launch_dependencies(
-                &game_dir_path,
-                &minecraft_version,
-                loader_version_id.as_deref(),
-            )
-            .await?;
-            let launch_status = minecraft_status_sink(&state.events);
-            launcher_net::minecraft::execute_download_plan(
-                &state.downloader,
-                &launch_status,
-                &plan,
-            )
-            .await?;
+            if plan.needs_work() {
+                let launch_status = minecraft_status_sink(&state.events);
+                launcher_net::minecraft::execute_download_plan(
+                    &state.downloader,
+                    &launch_status,
+                    &plan,
+                )
+                .await?;
+            }
             Ok::<_, String>(plan)
         };
 
         let raknet_fut = async {
             if let Some((target, host, port, fallback_state, now)) = pending_raknet_probe {
-                let reachable =
-                    launcher_net::tcp_fallback::raknet_reachable_async(host.clone(), port).await;
+                let reachable = match &prefetched_raknet {
+                    Some((ph, pp, ok)) if ph == &host && *pp == port => *ok,
+                    _ => {
+                        launcher_net::tcp_fallback::raknet_reachable_async(host.clone(), port).await
+                    }
+                };
                 Some((target, host, port, fallback_state, now, reachable))
             } else {
                 None
@@ -1500,6 +1698,157 @@ mod tests {
             .unwrap();
         assert!(exited.1.starts_with("Game exited ("), "{exited:?}");
         assert!(game_dir.join("logs").join("launcher-game.log").exists());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn auto_update_routes_missing_java_and_runtime_to_pack_repair() {
+        let _tracking_guard = serial();
+        let unique = format!(
+            "blockfield-auto-update-repair-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let app_data = root.join("app-data");
+        let game_dir = root.join("game");
+        std::fs::create_dir_all(&game_dir).unwrap();
+
+        let mod_jar = game_dir.join("mods").join("ok.jar");
+        std::fs::create_dir_all(mod_jar.parent().unwrap()).unwrap();
+        std::fs::write(&mod_jar, b"ok").unwrap();
+        std::fs::write(
+            game_dir.join("packwiz.json"),
+            serde_json::to_string(&serde_json::json!({ "cachedFiles": {
+                "ok": {
+                    "cachedLocation": "mods/ok.jar",
+                    "hash": {
+                        "type": "sha256",
+                        "value": launcher_net::download::Downloader::sha256_file(&mod_jar)
+                            .unwrap()
+                    }
+                }
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(game_dir.join(".blockfield-pack-version"), "hash\n1.0\n").unwrap();
+
+        let _minecraft_version = EnvVar::set("BLOCKFIELD_MINECRAFT_VERSION", "9.9.9-test");
+        let version_json = serde_json::json!({
+            "mainClass": "net.minecraft.client.main.Main",
+            "assetIndex": {"id": "test-index", "url": "https://example.invalid/index.json"},
+            "assets": "test-index",
+            "downloads": {"client": {"url": "https://example.invalid/client.jar", "size": 3}},
+            "libraries": [],
+            "arguments": {"game": ["--username", "${auth_player_name}"]},
+        });
+        let version_dir = game_dir.join("versions").join("9.9.9-test");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("9.9.9-test.json"),
+            serde_json::to_string(&version_json).unwrap(),
+        )
+        .unwrap();
+        let index_dir = game_dir.join("assets").join("indexes");
+        std::fs::create_dir_all(&index_dir).unwrap();
+        std::fs::write(index_dir.join("test-index.json"), r#"{"objects": {}}"#).unwrap();
+
+        let identity = GameIdentity {
+            username: "RepairTest".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            access_token: "test-token".to_string(),
+        };
+
+        // 1. Missing bundled Java routes to PACK_REPAIR when auto_update is true.
+        let mut pack = pack_for(ClientProfile::Game);
+        pack.meta.minecraft = "9.9.9-test".into();
+        pack.info.java.insert(
+            launcher_net::pack::platform_key(),
+            launcher_net::pack::JavaInfo {
+                version: "21.0.12".into(),
+                url: "https://example.invalid/jre.tar.gz".into(),
+                sha256: "a".repeat(64),
+                size: 10,
+                platform: String::new(),
+            },
+        );
+        let config_bundled = LauncherConfig {
+            game_dir: game_dir.to_string_lossy().to_string(),
+            java_path: String::new(),
+            auto_update: true,
+            ..LauncherConfig::default()
+        };
+        let state = test_state(app_data.clone(), config_bundled.clone());
+        let pending = PendingRoom::default();
+        let err = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let _op = state.begin_operation().unwrap();
+                let running = state.game.begin().unwrap();
+                launch_with_identity(
+                    &state,
+                    &pending,
+                    config_bundled,
+                    identity.clone(),
+                    Some(pack.clone()),
+                    "9.9.9",
+                    LaunchWindow {
+                        hide: Box::new(|| {}),
+                        restore: Box::new(|| {}),
+                    },
+                    running,
+                )
+                .await
+            })
+            .unwrap_err();
+        assert!(
+            err.starts_with("PACK_REPAIR:"),
+            "expected PACK_REPAIR for missing Java, got: {err}"
+        );
+
+        // 2. With a valid custom java path, missing client.jar still routes to PACK_REPAIR.
+        let java = std::env::current_exe().unwrap();
+        let config_custom_java = LauncherConfig {
+            game_dir: game_dir.to_string_lossy().to_string(),
+            java_path: java.to_string_lossy().to_string(),
+            auto_update: true,
+            ..LauncherConfig::default()
+        };
+        let state2 = test_state(app_data, config_custom_java.clone());
+        let err2 = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let _op = state2.begin_operation().unwrap();
+                let running = state2.game.begin().unwrap();
+                launch_with_identity(
+                    &state2,
+                    &pending,
+                    config_custom_java,
+                    identity,
+                    Some(pack),
+                    "9.9.9",
+                    LaunchWindow {
+                        hide: Box::new(|| {}),
+                        restore: Box::new(|| {}),
+                    },
+                    running,
+                )
+                .await
+            })
+            .unwrap_err();
+        assert!(
+            err2.starts_with("PACK_REPAIR:"),
+            "expected PACK_REPAIR for missing client jar, got: {err2}"
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }
