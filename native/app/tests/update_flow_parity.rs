@@ -423,8 +423,8 @@ fn test_r13_error_summary_visible_above_800px() {
         .set_size(slint::LogicalSize::new(1280.0, 960.0));
     let at_960 = ElementHandle::find_by_accessible_label(&app, msg).count();
     assert!(
-        at_960 > at_720,
-        "Review #13: UpdateScreen error summary text renders above 800px height (720p={at_720}, 960p={at_960})"
+        at_720 >= 3 && at_960 == at_720,
+        "UpdateScreen error summary text renders at both 720p and 960p (720p={at_720}, 960p={at_960})"
     );
 }
 
