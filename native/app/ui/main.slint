@@ -168,7 +168,7 @@ export component MainScreen inherits Rectangle {
                     disabled-hover := TouchArea { x: 0px; y: 0px; enabled: root.disabled; mouse-cursor: root.data.phase == "running" ? default : not-allowed; }
                     Rectangle { x: 0px; y: 0px; background: deploy.hovered ? Tokens.primary.with-alpha(0.1) : transparent; animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; } }
                     HorizontalLayout { x: 0px; y: 0px;
-                        alignment: center; spacing: 16px; padding-left: 16px; padding-right: 16px;
+                        alignment: center; spacing: 16px; padding-left: 12px; padding-right: 12px;
                         if !root.data.launching || root.data.phase == "running" || root.data.progress < 0: Rectangle {
                             width: 18px; height: 64px;
                             // Determinate progress replaces the indeterminate spinner (Tauri shows a bar, not a spinner, in files-phase); it also never starts an animation the minimized window would keep running.
