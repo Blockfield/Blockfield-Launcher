@@ -133,15 +133,15 @@ component UpdateAction inherits Rectangle {
             Rectangle { x: 0px; y: corner < 2 ? 0px : 12px - 1phx; height: 1phx; background: root.danger ? #7a3838 : !root.enabled ? Tokens.muted-border : Tokens.primary; }
         }
     }
-    HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height; alignment: center; spacing: 16px;
+    HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height; alignment: center; spacing: 16px; padding-left: 12px; padding-right: 12px;
         Rectangle { width: 18px; height: 64px;
             if root.spinning: Spinner { x: 0px; y: 23px; width: 18px; height: 18px; }
             if !root.spinning && root.icon.width > 0: Image { x: 0px; y: 23px; width: 18px; height: 18px; source: root.icon;
                 colorize: root.danger ? #c98b8b : root.retry-style ? Tokens.primary : Tokens.foreground; accessible-role: none; }
         }
         VerticalLayout { alignment: center; spacing: 4px;
-            Text { text: root.label; color: root.danger ? #c98b8b : root.retry-style ? Tokens.primary : !root.enabled ? Tokens.muted-foreground : Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 3.4px; height: 17px; }
-            Text { text: root.sub; color: root.danger ? Tokens.danger-muted : root.retry-style ? Tokens.muted-foreground : !root.enabled ? Tokens.muted-foreground : Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; }
+            Text { text: root.label; color: root.danger ? #c98b8b : root.retry-style ? Tokens.primary : !root.enabled ? Tokens.muted-foreground : Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 3.4px; height: 17px; overflow: elide; }
+            Text { text: root.sub; color: root.danger ? Tokens.danger-muted : root.retry-style ? Tokens.muted-foreground : !root.enabled ? Tokens.muted-foreground : Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; overflow: elide; }
         }
     }
 }
