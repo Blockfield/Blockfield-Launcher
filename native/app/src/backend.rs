@@ -582,7 +582,8 @@ pub fn select_profile(
     app.set_details_view(0);
     app.set_room_index(0);
     app.set_room_message("".into());
-    // Discard any in-flight poll from the previous profile before awaiting the switch.
+    // Discard any in-flight poll from the previous profile before awaiting
+    // the switch.
     server_refresh_gen().fetch_add(1, Ordering::AcqRel);
     main.profile_changing = true;
     main.profile_blocked = true;

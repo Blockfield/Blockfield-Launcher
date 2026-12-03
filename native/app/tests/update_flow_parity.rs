@@ -32,7 +32,7 @@ fn update_flow_parity_suite() {
     test_f11_main_screen_errors_use_friendly_error();
     test_f19_fatal_init_error_dedicated_screen_with_retry();
     test_f22_file_progress_hint_banner();
-    test_r13_error_summary_visible_above_800px();
+    test_r13_error_summary_visible_at_720p_and_960p();
     test_f26_launcher_panel_labels_and_version();
     test_f28_progress_precision_and_cancel_label();
     test_global_profile_switch_and_unfocus();
@@ -410,7 +410,7 @@ fn test_f22_file_progress_hint_banner() {
     );
 }
 
-fn test_r13_error_summary_visible_above_800px() {
+fn test_r13_error_summary_visible_at_720p_and_960p() {
     let app = AppWindow::new().unwrap();
     wire_app(&app, backend::Backend::Fixtures).unwrap();
     fixtures::apply_update(&app, "error").unwrap();

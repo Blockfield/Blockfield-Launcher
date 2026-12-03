@@ -95,8 +95,8 @@ fn controls_input_contract() {
 }
 
 #[test]
-fn pulse_steps_down_at_thirty_fps() {
-    // launcher#59: the 30 fps stepped triangle must actually advance and fade
+fn pulse_steps_down_at_ten_fps() {
+    // launcher#59: the 10 fps stepped triangle must actually advance and fade
     // (fail-before: integer division froze it at full opacity).
     crate::init_slint();
     let app = PulseProbe::new().unwrap();

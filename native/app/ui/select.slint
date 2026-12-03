@@ -91,6 +91,18 @@ export component MainSelect inherits Rectangle {
                 interactive: false;
                 content-width: self.width;
                 content-height: root.options.length * 36px;
+                property <int> active-index: root.active;
+                property <bool> popup-open: root.open;
+                function ensure-active-visible() {
+                    if self.height <= 0px { return; }
+                    if self.active-index * 36px < -self.content-y {
+                        self.content-y = -(self.active-index * 36px);
+                    } else if (self.active-index + 1) * 36px > -self.content-y + self.height {
+                        self.content-y = Math.min(0px, self.height - (self.active-index + 1) * 36px);
+                    }
+                }
+                changed active-index => { self.ensure-active-visible(); }
+                changed popup-open => { if self.popup-open { self.ensure-active-visible(); } }
                 for option[index] in root.options: Rectangle {
                     x: 0px; y: index * 36px; width: popup-scroll.width; height: 36px;
                     background: root.active == index ? Tokens.border : transparent;

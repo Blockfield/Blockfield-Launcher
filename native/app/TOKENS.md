@@ -11,12 +11,14 @@ Values follow the incumbent CSS/utility declarations. Component arbitrary values
 | `secondary`            | `#18130d`                                                         | `src/styles/theme.css:13`                                                            |
 | `primary`              | `#f5a524`                                                         | `src/styles/theme.css:11`                                                            |
 | `secondary-foreground` | `#c7ae86`                                                         | `src/styles/theme.css:14`                                                            |
-| `muted-foreground`     | `#8e7a5e`                                                         | `src/styles/theme.css:16`                                                            |
-| `faint`                | `#5e5040`                                                         | `src/app/components/Shell.tsx:114`                                                   |
-| `border`               | `#2a2116`                                                         | `src/styles/theme.css:21`                                                            |
+| `muted-foreground`     | `#9c876a`                                                         | Native contrast lift (was `#8e7a5e`)                                                 |
+| `faint`                | `#867358`                                                         | Native contrast lift (was `#5e5040`)                                                 |
+| `border`               | `#3d3020`                                                         | Native contrast lift (was `#2a2116`)                                                 |
+| `muted-border`         | `#63503a`                                                         | Native disabled/muted border contrast lift (was `#3a2c1d`)                           |
 | `ring`                 | `#8a571c`                                                         | `src/styles/theme.css:27`                                                            |
 | `success`              | `#82d66b`                                                         | `src/styles/theme.css:29`                                                            |
 | `destructive`          | `#ff5c5c`                                                         | `src/styles/theme.css:19`                                                            |
+| `danger-muted`         | `#b86c6c`                                                         | Native update danger subtitle contrast lift (was `#7a3838`)                          |
 | `close-hover`          | `#5a1714`                                                         | `src/app/components/WindowChrome.tsx:81`                                             |
 | `neutral-100`          | `#f5f5f5`                                                         | `src/app/components/Logo.tsx:23`                                                     |
 | `neutral-200`          | `#e5e5e5`                                                         | `src/app/components/Shell.tsx:170`                                                   |
@@ -61,4 +63,4 @@ Logo: all 17 original SVG paths/colors are copied from `icons/LogoMark.tsx:21-83
 
 Buttons inherit 600 weight from `theme.css:173-177`; this includes the brand wordmark/subtitle because Logo is inside Shell’s home button. Non-button user/footer text remains 400.
 
-The footer updater button is **16px**, despite the footer’s 10px class: `theme.css:173-177` sets button font-size explicitly and its child spans inherit it (`Shell.tsx:116-126`). The IP/support/network text remains 10px. This was also confirmed in u05’s compiled frontend CSS; the inventory’s general footer size description is not an override of the actual cascade.
+The footer updater button uses `Tokens.text-label` (**10px**), matching the rest of the footer metadata (IP/support/network).

@@ -141,7 +141,7 @@ component UpdateAction inherits Rectangle {
         }
         VerticalLayout { alignment: center; spacing: 4px;
             Text { text: root.label; color: root.danger ? #c98b8b : root.retry-style ? Tokens.primary : !root.enabled ? Tokens.muted-foreground : Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 3.4px; height: 17px; }
-            Text { text: root.sub; color: root.danger ? #b86c6c : root.retry-style ? Tokens.muted-foreground : !root.enabled ? Tokens.muted-foreground : Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; }
+            Text { text: root.sub; color: root.danger ? Tokens.danger-muted : root.retry-style ? Tokens.muted-foreground : !root.enabled ? Tokens.muted-foreground : Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; }
         }
     }
 }
