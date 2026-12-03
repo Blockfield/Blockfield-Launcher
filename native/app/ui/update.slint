@@ -333,7 +333,7 @@ export component UpdateScreen inherits Rectangle {
                     content-width: self.width;
                     content-height: log-lines.preferred-height;
                     property <int> log-count: root.data.log.length;
-                    changed log-count => { self.viewport-y = Math.min(0px, self.height - log-lines.preferred-height); }
+                    changed log-count => { self.content-y = Math.min(0px, self.height - log-lines.preferred-height); }
                     log-lines := VerticalLayout { x: 0px; y: 0px; width: log-list.width; height: self.preferred-height; spacing: 4px; alignment: start;
                         if root.data.log.length == 0: HorizontalLayout { spacing: 16px; alignment: start;
                             Text { text: "[--:--:--]"; font-family: Tokens.mono; font-size: 11px; color: Tokens.faint; }
