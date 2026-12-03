@@ -295,8 +295,8 @@ pub(crate) fn apply_game_status(app: &AppWindow, status: &GameStatus) {
     .into();
     data.game_sub = match status.phase {
         GamePhase::Idle => "",
-        GamePhase::Running => "Закройте игру, чтобы запустить снова",
-        GamePhase::Launching | GamePhase::Finishing => "Дождитесь завершения операции",
+        GamePhase::Running => "Игра запущена",
+        GamePhase::Launching | GamePhase::Finishing => "Дождитесь завершения",
     }
     .into();
     app.set_update_data(data);

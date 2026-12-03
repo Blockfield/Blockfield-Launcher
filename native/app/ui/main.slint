@@ -168,7 +168,7 @@ export component MainScreen inherits Rectangle {
                     disabled-hover := TouchArea { x: 0px; y: 0px; enabled: root.disabled; mouse-cursor: root.data.phase == "running" ? default : not-allowed; }
                     Rectangle { x: 0px; y: 0px; background: deploy.hovered ? Tokens.primary.with-alpha(0.1) : transparent; animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; } }
                     HorizontalLayout { x: 0px; y: 0px;
-                        alignment: center; spacing: 16px;
+                        alignment: center; spacing: 16px; padding-left: 16px; padding-right: 16px;
                         if !root.data.launching || root.data.phase == "running" || root.data.progress < 0: Rectangle {
                             width: 18px; height: 64px;
                             // Determinate progress replaces the indeterminate spinner (Tauri shows a bar, not a spinner, in files-phase); it also never starts an animation the minimized window would keep running.
@@ -176,8 +176,8 @@ export component MainScreen inherits Rectangle {
                             if !root.data.launching || root.data.phase == "running": Image { x: 0px; y: 23px; width: 18px; height: 18px; source: root.data.phase == "running" ? @image-url("../assets/icons/gamepad-2.svg") : @image-url("../assets/icons/play.svg"); colorize: root.data.phase == "running" ? Tokens.success : root.disabled ? Tokens.muted-foreground : Tokens.foreground; }
                         }
                         VerticalLayout { alignment: center; spacing: 4px;
-                            Text { text: root.launch-label; color: Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 4.42px; height: 17px; }
-                            Text { text: root.launch-sub; color: Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; }
+                            Text { text: root.launch-label; color: Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 4.42px; height: 17px; overflow: elide; }
+                            Text { text: root.launch-sub; color: Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; overflow: elide; }
                         }
                     }
                     }

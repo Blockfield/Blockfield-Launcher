@@ -63,7 +63,7 @@ fn test_f04_bridge_updates_update_screen() {
     );
     assert_eq!(data.game_label, "В ИГРЕ", "F04: game_label matches Tauri");
     assert_eq!(
-        data.game_sub, "Закройте игру, чтобы запустить снова",
+        data.game_sub, "Игра запущена",
         "F04: game_sub matches Tauri"
     );
 
