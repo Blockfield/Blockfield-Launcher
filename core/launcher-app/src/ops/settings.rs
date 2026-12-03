@@ -35,6 +35,9 @@ pub async fn select_profile(
     updated.active_profile = profile;
     launcher_core::config::save_config(&state.app_data_dir, &updated)?;
     *current = updated;
+    // Drop cached pack manifest from the previous profile so status probes and
+    // checks never read a stale cross-profile server address.
+    *state.pack.write().await = None;
     Ok(settings_response(current.active()))
 }
 
@@ -155,6 +158,44 @@ mod tests {
             ClientProfile::Workshop
         );
         assert_eq!(load_config(&dir).active_profile, ClientProfile::Workshop);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn select_profile_clears_cached_pack_from_previous_profile() {
+        let dir = temp_dir("profile-pack-clear");
+        let state = test_state(dir.clone(), LauncherConfig::default());
+        *state.pack.write().await = Some(crate::PackState {
+            profile: ClientProfile::Workshop,
+            info: launcher_net::pack::LauncherInfo {
+                pack: String::new(),
+                server: "workshop.blockfield.pro:25565".into(),
+                installer: launcher_net::pack::Artifact {
+                    url: String::new(),
+                    sha256: String::new(),
+                    source: None,
+                },
+                bootstrap: launcher_net::pack::Artifact {
+                    url: String::new(),
+                    sha256: String::new(),
+                    source: None,
+                },
+                java: Default::default(),
+                skins: None,
+                pack_mirrors: Vec::new(),
+            },
+            meta: launcher_net::pack::PackMeta {
+                version: "1.0".into(),
+                index_hash: "hash".into(),
+                minecraft: "1.21.1".into(),
+                loader: None,
+            },
+        });
+        select_profile(&state, ClientProfile::Game).await.unwrap();
+        assert!(
+            state.pack.read().await.is_none(),
+            "switching profiles must drop stale PackState from the previous profile"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

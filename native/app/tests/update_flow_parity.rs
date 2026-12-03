@@ -32,7 +32,7 @@ fn update_flow_parity_suite() {
     test_f11_main_screen_errors_use_friendly_error();
     test_f19_fatal_init_error_dedicated_screen_with_retry();
     test_f22_file_progress_hint_banner();
-    test_r13_error_summary_visible_above_800px();
+    test_r13_error_summary_visible_at_720p_and_960p();
     test_f26_launcher_panel_labels_and_version();
     test_f28_progress_precision_and_cancel_label();
     test_global_profile_switch_and_unfocus();
@@ -410,7 +410,7 @@ fn test_f22_file_progress_hint_banner() {
     );
 }
 
-fn test_r13_error_summary_visible_above_800px() {
+fn test_r13_error_summary_visible_at_720p_and_960p() {
     let app = AppWindow::new().unwrap();
     wire_app(&app, backend::Backend::Fixtures).unwrap();
     fixtures::apply_update(&app, "error").unwrap();
@@ -423,8 +423,8 @@ fn test_r13_error_summary_visible_above_800px() {
         .set_size(slint::LogicalSize::new(1280.0, 960.0));
     let at_960 = ElementHandle::find_by_accessible_label(&app, msg).count();
     assert!(
-        at_960 > at_720,
-        "Review #13: UpdateScreen error summary text renders above 800px height (720p={at_720}, 960p={at_960})"
+        at_720 >= 3 && at_960 == at_720,
+        "UpdateScreen error summary text renders at both 720p and 960p (720p={at_720}, 960p={at_960})"
     );
 }
 
@@ -478,8 +478,8 @@ fn test_f28_progress_precision_and_cancel_label() {
     );
     fixtures::apply_update(&app, "default").unwrap();
     assert!(
-        has_text(&app, "CANCEL"),
-        "F28: cancel button label matches Tauri CANCEL"
+        has_text(&app, "ОТМЕНА"),
+        "F28: cancel button label is localized to Russian"
     );
 }
 

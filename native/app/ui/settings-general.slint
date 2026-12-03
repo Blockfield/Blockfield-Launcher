@@ -29,15 +29,15 @@ export component SettingsGeneral inherits Rectangle {
     }
     SettingRow {
         y: root.account-height; width: parent.width; row-height: root.directory-height;
-        icon: @image-url("../assets/icons/folder.svg"); label: SettingsForm.data.workshop ? "Папка мастерской" : "ПАПКА ИГРЫ";
+        icon: @image-url("../assets/icons/folder.svg"); label: SettingsForm.data.workshop ? "ПАПКА МАСТЕРСКОЙ" : "ПАПКА ИГРЫ";
         hint: SettingsForm.data.workshop ? ["Настройки, клавиши, миры и логи", "мастерской хранятся отдельно от игры."] : ["Расположение всех игровых файлов и", "профилей игрока."];
-        EditablePath { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: SettingsForm.data.workshop ? "Папка мастерской" : "ПАПКА ИГРЫ"; value <=> SettingsForm.data.game-dir; browse => { SettingsForm.browse("dir"); } }
+        EditablePath { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: SettingsForm.data.workshop ? "ПАПКА МАСТЕРСКОЙ" : "ПАПКА ИГРЫ"; value <=> SettingsForm.data.game-dir; browse => { SettingsForm.browse("dir"); } }
     }
     if SettingsForm.data.workshop: SettingRow {
         y: root.account-height + root.directory-height; width: parent.width; row-height: root.workshop-height;
-        icon: @image-url("../assets/icons/gamepad-2.svg"); label: "Адрес мастерской";
+        icon: @image-url("../assets/icons/gamepad-2.svg"); label: "АДРЕС МАСТЕРСКОЙ";
         hint: ["Отдельный хост подключения к", "мастерской. Аккаунт должен иметь", "доступ к строительству."];
-        FormInput { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: "Адрес мастерской"; placeholder: "Хост или хост:порт"; value <=> SettingsForm.data.workshop-server; edited => { SettingsForm.edited(); } }
+        FormInput { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: "АДРЕС МАСТЕРСКОЙ"; placeholder: "Хост или хост:порт"; value <=> SettingsForm.data.workshop-server; edited => { SettingsForm.edited(); } }
     }
     SettingRow {
         y: root.account-height + root.directory-height + root.workshop-height; width: parent.width; row-height: 90px;

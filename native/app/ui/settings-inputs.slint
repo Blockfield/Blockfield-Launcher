@@ -23,6 +23,7 @@ export component FormInput inherits Rectangle {
     callback blurred();
     forward-focus: input;
     height: root.multiline ? 80px : 40px;
+    clip: true;
     background: Tokens.chrome;
     border-width: 1phx;
     border-color: input.has-focus ? Tokens.primary.with-alpha(0.6) : Tokens.border;

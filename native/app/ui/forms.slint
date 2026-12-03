@@ -82,12 +82,12 @@ export component FieldRow inherits Rectangle {
         height: root.content-height;
         @children
     }
-    for dash in (root.last ? 0 : Math.ceil(self.width / 6px)): Rectangle {
-        x: dash * 6px;
+    if !root.last: Rectangle {
+        x: 0px;
         y: parent.height - root.edge;
-        width: Math.min(3px, parent.width - self.x);
+        width: parent.width;
         height: root.edge;
-        background: Tokens.secondary;
+        background: Tokens.border;
     }
 }
 

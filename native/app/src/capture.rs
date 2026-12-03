@@ -232,7 +232,7 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
                     && !data.launching
                     && data.phase == "idle"
                 {
-                    click(&app, 180.0, 282.0);
+                    click(&app, 1020.0, 64.0);
                 } else if !app.get_workshop() && app.get_rooms().row_count() > 0 {
                     click(&app, 180.0, 442.0 + offset);
                 }
@@ -245,8 +245,6 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
                     && !data.launching
                     && data.phase == "idle"
                 {
-                    key(&app, slint::platform::Key::End.into());
-                    key(&app, slint::platform::Key::Return.into());
                     assert!(app.get_workshop(), "permitted Workshop selection");
                 } else if !app.get_workshop() && app.get_rooms().row_count() > 0 {
                     key(&app, slint::platform::Key::Home.into());

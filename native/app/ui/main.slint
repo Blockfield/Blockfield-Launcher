@@ -33,8 +33,7 @@ component PackageRow inherits Rectangle {
     height: Tokens.line-height(16.5px, 1phx) + 8px + (root.last ? 0px : 1phx);
     SmallLabel { x: 0px; y: 0px;text: root.label; height: Tokens.line-height(16.5px, 1phx); }
     Text { x: 0px; y: 0px;text: root.value; width: parent.width; height: Tokens.line-height(16.5px, 1phx); horizontal-alignment: right; vertical-alignment: center; font-size: 11px; letter-spacing: 1.32px; color: root.highlight ? Tokens.primary : Tokens.neutral-100; }
-    // CSS dash length follows the physical border width under WebKit zoom.
-    for dash in Math.ceil(root.width / 6phx): Rectangle { x: dash * 6phx; y: parent.height - 1phx; width: 3phx; height: 1phx; background: root.last ? transparent : Tokens.secondary; }
+    if !root.last: Rectangle { x: 0px; y: parent.height - 1phx; width: parent.width; height: 1phx; background: Tokens.border; }
 }
 component Metric inherits Rectangle {
     in property <string> tooltip;
@@ -98,8 +97,8 @@ export component MainScreen inherits Rectangle {
     private property <bool> banner: root.room-message != "" || (root.workshop && root.data.pending-room);
     private property <string> state-text: root.data.checking ? "ПРОВЕРКА..." : root.data.check-error != "" ? "НЕ ПРОВЕРЕН" : root.data.needs-setup ? (root.data.needs-update ? "ДОСТУПНО ОБНОВЛЕНИЕ" : "ТРЕБУЕТСЯ ПОДГОТОВКА") : "АКТУАЛЕН";
     private property <color> state-color: root.data.checking ? Tokens.secondary-foreground : root.data.check-error != "" || root.data.needs-setup ? Tokens.primary : Tokens.success;
-    private property <string> launch-label: root.game-busy ? (root.data.phase == "running" ? "В ИГРЕ" : root.data.phase == "finishing" ? "ЗАВЕРШЕНИЕ" : root.data.phase == "unknown" ? "ПРОВЕРКА…" : "ЗАПУСК") : root.data.launching ? "ЗАПУСК" : root.data.launch-error != "" ? "ПОВТОРИТЬ" : !root.data.checked ? "..." : root.data.needs-setup ? (root.data.needs-update ? "ОБНОВИТЬ" : "ПОДГОТОВИТЬ") : "ИГРАТЬ";
-    private property <string> launch-sub: root.data.phase == "running" ? "Игра запущена" : root.data.phase == "finishing" ? "Команды после выхода" : root.data.launching ? MainText.launch-sub(root.data.launch-status, root.data.progress) : root.data.launch-error != "" ? "Подробности ниже" : !root.data.checked ? "ПРОВЕРКА..." : root.data.needs-setup ? (root.data.needs-update ? "ДОСТУПНО ОБНОВЛЕНИЕ" : "ТРЕБУЕТСЯ ПОДГОТОВКА") : "ПОДКЛЮЧЕНИЕ К СЕРВЕРУ";
+    private property <string> launch-label: root.game-busy ? (root.data.phase == "running" ? "В ИГРЕ" : root.data.phase == "finishing" ? "ЗАВЕРШЕНИЕ" : root.data.phase == "unknown" ? "ПРОВЕРКА…" : "ЗАПУСК") : root.data.launching ? "ЗАПУСК" : root.data.launch-error != "" ? "ПОВТОРИТЬ" : root.data.checking ? "..." : root.data.check-error != "" ? "НЕ ПРОВЕРЕН" : !root.data.checked ? "..." : root.data.needs-setup ? (root.data.needs-update ? "ОБНОВИТЬ" : "ПОДГОТОВИТЬ") : "ИГРАТЬ";
+    private property <string> launch-sub: root.data.phase == "running" ? "Игра запущена" : root.data.phase == "finishing" ? "Команды после выхода" : root.data.launching ? MainText.launch-sub(root.data.launch-status, root.data.progress) : root.data.launch-error != "" ? "Подробности ниже" : root.data.checking ? "ПРОВЕРКА..." : root.data.check-error != "" ? "ПОВТОРИТЕ ПРОВЕРКУ" : !root.data.checked ? "ПРОВЕРКА..." : root.data.needs-setup ? (root.data.needs-update ? "ДОСТУПНО ОБНОВЛЕНИЕ" : "ТРЕБУЕТСЯ ПОДГОТОВКА") : "ПОДКЛЮЧЕНИЕ К СЕРВЕРУ";
     background: Tokens.background;
     TopoBackdrop { x: 0px; y: 0px;}
     GridBackdrop { x: 0px; y: 0px;intensity: 0.5; }
@@ -167,14 +166,14 @@ export component MainScreen inherits Rectangle {
                         Rectangle { x: 0px; y: corner < 2 ? 0px : 12px - 1phx; height: 1phx; background: root.disabled ? #3a2c1d : Tokens.primary; }
                     }
                     disabled-hover := TouchArea { x: 0px; y: 0px; enabled: root.disabled; mouse-cursor: root.data.phase == "running" ? default : not-allowed; }
-                    Rectangle { x: 0px; y: 0px; background: (deploy.hovered || disabled-hover.has-hover) ? Tokens.primary.with-alpha(0.1) : transparent; animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; } }
+                    Rectangle { x: 0px; y: 0px; background: deploy.hovered ? Tokens.primary.with-alpha(0.1) : transparent; animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; } }
                     HorizontalLayout { x: 0px; y: 0px;
                         alignment: center; spacing: 16px;
-                        Rectangle {
+                        if !root.data.launching || root.data.phase == "running" || root.data.progress < 0: Rectangle {
                             width: 18px; height: 64px;
                             // Determinate progress replaces the indeterminate spinner (Tauri shows a bar, not a spinner, in files-phase); it also never starts an animation the minimized window would keep running.
                             if root.data.launching && root.data.phase != "running" && root.data.progress < 0: Spinner { x: 0px; y: 23px; width: 18px; height: 18px; }
-                            if !root.data.launching || root.data.phase == "running": Image { x: 0px; y: 23px; width: 18px; height: 18px; source: root.data.phase == "running" ? @image-url("../assets/icons/gamepad-2.svg") : @image-url("../assets/icons/play.svg"); colorize: root.data.phase == "running" ? Tokens.success : root.disabled ? Tokens.faint : Tokens.foreground; }
+                            if !root.data.launching || root.data.phase == "running": Image { x: 0px; y: 23px; width: 18px; height: 18px; source: root.data.phase == "running" ? @image-url("../assets/icons/gamepad-2.svg") : @image-url("../assets/icons/play.svg"); colorize: root.data.phase == "running" ? Tokens.success : root.disabled ? Tokens.muted-foreground : Tokens.foreground; }
                         }
                         VerticalLayout { alignment: center; spacing: 4px;
                             Text { text: root.launch-label; color: Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 4.42px; height: 17px; }
@@ -196,7 +195,7 @@ export component MainScreen inherits Rectangle {
                     x: parent.width - self.preferred-width; width: self.preferred-width; height: 64px; spacing: 16px; alignment: end;
                     Metric { label: "ИГРОКИ"; value: root.data.players; sub: root.data.players-max; icon: @image-url("../assets/icons/users.svg"); }
                     Rectangle { width: 1phx; height: 64px; Rectangle { x: 0px; y: 12px; width: 1phx; height: 40px; background: Tokens.secondary; } }
-                    Metric { label: "ПИНГ"; value: root.data.ping; sub: "MS"; icon: @image-url("../assets/icons/activity.svg"); }
+                    Metric { label: "ПИНГ"; value: root.data.ping; sub: root.data.ping == "—" ? "" : "MS"; icon: @image-url("../assets/icons/activity.svg"); }
                     Rectangle { width: 1phx; height: 64px; Rectangle { x: 0px; y: 12px; width: 1phx; height: 40px; background: Tokens.secondary; } }
                     Metric { tooltip: root.data.location; label: "РЕГИОН"; value: root.data.region; icon: @image-url("../assets/icons/wifi.svg"); }
                 }
@@ -216,7 +215,7 @@ export component MainScreen inherits Rectangle {
                     x: 16px; y: 16px; width: parent.width - 32px; height: 32px + 1phx;
                     Rectangle { x: 0px;y: 32px; height: 1phx; background: Tokens.border; }
                     HorizontalLayout { x: 0px; y: 0px;alignment: start; spacing: 16px;
-                        for tab[index] in [(root.workshop ? "Мастерская" : "Матчи") + (root.data.rooms-available ? " · " + root.rooms.length : ""), "Брифинг"]: ActionArea {
+                        for tab[index] in [root.workshop ? "Мастерская" : ("Матчи" + (root.data.rooms-available ? " · " + root.rooms.length : "")), "Брифинг"]: ActionArea {
                             label: tab; width: tab-text.preferred-width; height: 32px;
                             clicked => { root.details-view = index; }
                             tab-text := Text { x: 0px; y: 0px;text: tab; font-size: 12px; font-weight: Tokens.weight-medium; color: root.details-view == index || parent.hovered ? Tokens.foreground : Tokens.muted-foreground; height: 32px; vertical-alignment: center; animate color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; } }

@@ -46,7 +46,7 @@ export component MainButton inherits ActionArea {
     width: caption.preferred-width + (root.icon.width > 0 ? root.icon-size + (root.text != "" ? 8px : 0px) : 0px) + 26px;
     height: 32px;
     opacity: root.enabled ? 1 : 0.5;
-    private property <bool> visually-hovered: root.hovered || disabled-touch.has-hover;
+    private property <bool> visually-hovered: root.hovered;
     disabled-touch := TouchArea { x: 0px; y: 0px; enabled: !root.enabled; mouse-cursor: not-allowed; }
     border-width: 1phx;
     border-color: root.visually-hovered ? Tokens.ring : (root.selected ? Tokens.primary.with-alpha(0.5) : Tokens.border);

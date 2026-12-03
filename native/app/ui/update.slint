@@ -87,19 +87,20 @@ component UpdateStep inherits Rectangle {
     in property <string> label;
     // 0 pending, 1 active, 2 done
     in property <int> state;
+    in property <bool> failed: false;
     in property <bool> last: false;
     height: 34px;
     Rectangle { x: 0px; y: 13px; width: 8px; height: 8px; border-radius: 4px;
-        background: root.state == 2 ? Tokens.success : root.state == 1 ? Tokens.primary : Tokens.muted-border;
+        background: root.state == 2 ? Tokens.success : root.state == 1 ? (root.failed ? #c98b8b : Tokens.primary) : Tokens.muted-border;
         drop-shadow-blur: root.state == 1 ? 10px : root.state == 2 ? 6px : 0px;
-        drop-shadow-color: root.state == 1 ? Tokens.primary.with-alpha(0.7) : root.state == 2 ? Tokens.success.with-alpha(0.5) : transparent;
+        drop-shadow-color: root.state == 1 ? (root.failed ? #c98b8b.with-alpha(0.6) : Tokens.primary.with-alpha(0.7)) : root.state == 2 ? Tokens.success.with-alpha(0.5) : transparent;
     }
     Text { x: 20px; y: 0px; width: parent.width - 120px; height: parent.height; text: root.label; font-size: 11px; letter-spacing: 1.32px;
         color: root.state == 1 ? Tokens.foreground : root.state == 2 ? Tokens.secondary-foreground : Tokens.muted-foreground;
         vertical-alignment: center; overflow: elide; }
     Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height;
-        text: root.state == 2 ? "ГОТОВО" : root.state == 1 ? "В РАБОТЕ" : "В ОЧЕРЕДИ";
-        font-size: 9px; letter-spacing: 1.44px; color: Tokens.muted-foreground; vertical-alignment: center; }
+        text: root.state == 2 ? "ГОТОВО" : root.state == 1 ? (root.failed ? "ОШИБКА" : "В РАБОТЕ") : "В ОЧЕРЕДИ";
+        font-size: 9px; letter-spacing: 1.44px; color: root.state == 1 && root.failed ? #c98b8b : Tokens.muted-foreground; vertical-alignment: center; }
     if !root.last: Rectangle { x: 0px; y: parent.height - 1phx; width: parent.width; height: 1phx; background: Tokens.secondary; }
 }
 
@@ -140,7 +141,7 @@ component UpdateAction inherits Rectangle {
         }
         VerticalLayout { alignment: center; spacing: 4px;
             Text { text: root.label; color: root.danger ? #c98b8b : root.retry-style ? Tokens.primary : !root.enabled ? Tokens.muted-foreground : Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 3.4px; height: 17px; }
-            Text { text: root.sub; color: root.danger ? #7a3838 : root.retry-style ? Tokens.muted-foreground : !root.enabled ? Tokens.faint : Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; }
+            Text { text: root.sub; color: root.danger ? Tokens.danger-muted : root.retry-style ? Tokens.muted-foreground : !root.enabled ? Tokens.muted-foreground : Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; }
         }
     }
 }
@@ -184,14 +185,16 @@ export component UpdateScreen inherits Rectangle {
         root.data.phase == "complete" ? (root.data.status-message != "" ? root.data.status-message : "АКТУАЛЬНО") :
         root.data.phase == "uptodate" ? "АКТУАЛЬНО" :
         root.data.phase == "error" ? (root.data.error != "" ? root.data.error : "ОБНОВЛЕНИЕ МОДПАКА") : "ОБНОВЛЕНИЕ МОДПАКА";
-    private property <color> op-status-color: root.data.phase == "error" ? #c98b8b : Tokens.primary;
-    private property <color> status-color: root.data.phase == "error" ? #c98b8b :
+    private property <color> op-status-color: root.data.phase == "error" ? #c98b8b :
         root.data.phase == "complete" || root.data.phase == "uptodate" ? Tokens.success : Tokens.primary;
+    private property <color> status-color: root.op-status-color;
     private property <string> download-speed:
         (root.data.speed != "" && root.data.speed != "—") ? root.data.speed
         : (root.data.mirror-speed != "" ? root.data.mirror-speed : "—");
+    private property <bool> mirror-failed: root.data.mirror-bad || (root.data.phase == "error" && root.data.mirror-status == "");
     private property <string> mirror-status: root.transferring ? root.download-speed :
-        root.data.mirror-status != "" ? root.data.mirror-status : "ПРОВЕРКА...";
+        root.data.mirror-status != "" ? root.data.mirror-status :
+        root.data.phase == "error" ? "ОШИБКА" : "ПРОВЕРКА...";
     private property <bool> show-err: root.data.phase == "error" && root.data.error != "";
     private property <bool> show-raw: root.error-details && root.data.error-raw != "";
     private property <bool> show-file-hint: root.data.progress-unit == "files" && root.transferring;
@@ -224,7 +227,7 @@ export component UpdateScreen inherits Rectangle {
                 text: root.data.description; color: Tokens.secondary-foreground; font-size: 12px; wrap: word-wrap; }
             err-block := VerticalLayout { x: 0px; y: 34px; width: parent.width - 260px; height: self.preferred-height;
                 visible: root.show-err; spacing: 4px; alignment: start;
-                if root.height > 800px: Text { text: root.data.error; color: #c98b8b; font-size: 12px; wrap: word-wrap; width: parent.width; }
+                Text { text: root.data.error; color: #c98b8b; font-size: 12px; wrap: word-wrap; width: parent.width; }
                 if root.data.error-raw != "": ActionArea { width: err-toggle.preferred-width + 11px; height: 16px; label: "Подробности";
                     clicked => { root.error-details = !root.error-details; }
                     Path { x: 0px; y: 5px; width: 5px; height: 5px; viewbox-width: 7; viewbox-height: 7; fill: Tokens.muted-foreground; commands: root.error-details ? "M 0 0 L 7 0 L 3.5 7 Z" : "M 0 0 L 7 3.5 L 0 7 Z"; }
@@ -239,10 +242,10 @@ export component UpdateScreen inherits Rectangle {
                 Text { x: 16px; y: 32px; width: parent.width - 32px; height: 18px; text: root.data.mirror-name;
                     font-size: 13px; letter-spacing: 2.34px; color: Tokens.neutral-100; overflow: elide; }
                 Path { x: 16px; y: 60px; width: 6px; height: 6px; viewbox-width: 7; viewbox-height: 7;
-                    fill: root.data.mirror-bad ? #c98b8b : root.transferring ? Tokens.primary : Tokens.success;
+                    fill: root.mirror-failed ? #c98b8b : root.transferring ? Tokens.primary : Tokens.success;
                     commands: "M 0 0 L 7 3.5 L 0 7 Z"; }
                 Text { x: 28px; y: 56px; width: parent.width - 44px; height: 16px; text: root.mirror-status;
-                    font-size: 11px; letter-spacing: 2.42px; color: root.data.mirror-bad ? #c98b8b : root.transferring ? Tokens.primary : Tokens.success; overflow: elide; }
+                    font-size: 11px; letter-spacing: 2.42px; color: root.mirror-failed ? #c98b8b : root.transferring ? Tokens.primary : Tokens.success; overflow: elide; }
             }
         }
         panel := GlowPanel { x: 0px; y: summary.y + summary.height + 16px; width: parent.width;
@@ -254,15 +257,8 @@ export component UpdateScreen inherits Rectangle {
                     sub: root.data.status-message != "" ? root.data.status-message : "...";
                     icon: @image-url("../assets/icons/loader-circle.svg"); spinning: true; enabled: false; }
                 if !root.game-busy && root.data.phase == "downloading" && root.data.can-cancel: UpdateAction { x: 0px; y: 0px;
-                    label: "CANCEL"; sub: "ИДЁТ ОБНОВЛЕНИЕ"; icon: @image-url("../assets/icons/pause.svg"); danger: true; show-corners: false;
+                    label: "ОТМЕНА"; sub: "ИДЁТ ОБНОВЛЕНИЕ"; icon: @image-url("../assets/icons/pause.svg"); danger: true; show-corners: false;
                     clicked => { root.cancel(); } }
-                if !root.game-busy && root.data.phase == "downloading" && root.data.can-cancel: ActionArea {
-                    x: 246px; y: 12px; width: 40px; height: 40px; label: "Отменить загрузку";
-                    border-width: 1phx; border-color: self.hovered ? #8a571c : Tokens.border;
-                    clicked => { root.cancel(); }
-                    Image { x: 13px; y: 13px; width: 14px; height: 14px; source: @image-url("../assets/icons/pause.svg");
-                        colorize: parent.hovered ? Tokens.foreground : Tokens.secondary-foreground; accessible-role: none; }
-                }
                 if !root.game-busy && (root.data.phase == "downloading" || root.data.phase == "verifying") && !root.data.can-cancel:
                     UpdateAction { x: 0px; y: 0px; label: "..."; sub: root.status-text;
                         icon: @image-url("../assets/icons/loader-circle.svg"); spinning: true; enabled: false; }
@@ -273,7 +269,7 @@ export component UpdateScreen inherits Rectangle {
                     spinning: root.data.launching; enabled: !root.data.launching;
                     clicked => { root.launch(); } }
                 if !root.game-busy && root.data.phase == "error": UpdateAction { x: 0px; y: 0px; label: "ПОВТОРИТЬ";
-                    sub: "RETRY DEPLOYMENT"; icon: @image-url("../assets/icons/refresh-cw.svg"); retry-style: true; show-corners: false;
+                    sub: "ПОВТОРИТЬ ОБНОВЛЕНИЕ"; icon: @image-url("../assets/icons/refresh-cw.svg"); retry-style: true; show-corners: false;
                     clicked => { root.retry(); } }
                 if !root.game-busy && root.data.phase == "checking": UpdateAction { x: 0px; y: 0px; label: "...";
                     sub: "ПРОВЕРКА ОБНОВЛЕНИЙ..."; icon: @image-url("../assets/icons/loader-circle.svg"); spinning: true; enabled: false; }
@@ -312,7 +308,7 @@ export component UpdateScreen inherits Rectangle {
                 }
             }
             status-row := Rectangle { x: 16px; y: stats.y + stats.height + 12px; width: parent.width - 32px; height: 16px;
-                StatusDot { x: 0px; y: 5px; tint: root.status-color; pulse: root.transferring || root.data.phase == "verifying"; }
+                StatusDot { x: 0px; y: 5px; tint: root.status-color; pulse: (root.transferring || root.data.phase == "verifying") && MainMotion.enabled; }
                 Text { x: 14px; y: 0px; width: parent.width - 170px; height: parent.height; text: root.status-text; font-size: 10px;
                     letter-spacing: 1.6px; color: root.status-color; vertical-alignment: center; overflow: elide; }
                 Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height;
@@ -332,11 +328,16 @@ export component UpdateScreen inherits Rectangle {
                         font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
                     Rectangle { x: log-title.x + log-title.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, log-code.x - 12px - self.x); height: 1phx; background: Tokens.secondary; }
                 }
-                log-list := Rectangle { x: 16px; y: 43px; width: parent.width - 32px; height: parent.height - 59px; clip: true;
-                    VerticalLayout { x: 0px; y: Math.min(0px, parent.height - self.preferred-height); width: parent.width; height: self.preferred-height; spacing: 4px; alignment: start;
+                log-list := Flickable { x: 16px; y: 43px; width: parent.width - 32px; height: parent.height - 59px;
+                    interactive: false;
+                    content-width: self.width;
+                    content-height: log-lines.preferred-height;
+                    property <int> log-count: root.data.log.length;
+                    changed log-count => { self.content-y = Math.min(0px, self.height - log-lines.preferred-height); }
+                    log-lines := VerticalLayout { x: 0px; y: 0px; width: log-list.width; height: self.preferred-height; spacing: 4px; alignment: start;
                         if root.data.log.length == 0: HorizontalLayout { spacing: 16px; alignment: start;
                             Text { text: "[--:--:--]"; font-family: Tokens.mono; font-size: 11px; color: Tokens.faint; }
-                            Text { text: "Waiting for connection..."; font-family: Tokens.mono; font-size: 11px; color: Tokens.muted-foreground; wrap: word-wrap; horizontal-stretch: 1; }
+                            Text { text: root.data.phase == "complete" || root.data.phase == "uptodate" ? "Обновление завершено." : "Ожидание подключения..."; font-family: Tokens.mono; font-size: 11px; color: Tokens.muted-foreground; wrap: word-wrap; horizontal-stretch: 1; }
                         }
                         for line in root.data.log: HorizontalLayout { spacing: 16px; alignment: start;
                             Text { text: "[" + line.ts + "]"; font-family: Tokens.mono; font-size: 11px; color: Tokens.faint; }
@@ -358,10 +359,10 @@ export component UpdateScreen inherits Rectangle {
                     Rectangle { x: steps-title.x + steps-title.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, steps-code.x - 12px - self.x); height: 1phx; background: Tokens.secondary; }
                 }
                 VerticalLayout { x: 16px; y: 43px; width: parent.width - 32px; height: self.preferred-height; spacing: 0px; alignment: start;
-                    UpdateStep { label: "ПРОВЕРКА ФАЙЛОВ"; state: root.data.step0; }
-                    UpdateStep { label: "ЗАГРУЗКА ОБНОВЛЕНИЯ"; state: root.data.step1; }
-                    UpdateStep { label: "ПОДГОТОВКА MINECRAFT"; state: root.data.step2; }
-                    UpdateStep { label: "ЗАПУСК"; state: root.data.step3; last: true; }
+                    UpdateStep { label: "ПРОВЕРКА ФАЙЛОВ"; state: root.data.step0; failed: root.data.phase == "error"; }
+                    UpdateStep { label: "ЗАГРУЗКА ОБНОВЛЕНИЯ"; state: root.data.step1; failed: root.data.phase == "error"; }
+                    UpdateStep { label: "ПОДГОТОВКА MINECRAFT"; state: root.data.step2; failed: root.data.phase == "error"; }
+                    UpdateStep { label: "ЗАПУСК"; state: root.data.step3; failed: root.data.phase == "error"; last: true; }
                 }
             }
         }
@@ -392,8 +393,11 @@ export component LauncherUpdatePanel inherits Rectangle {
         Text { x: 0px; y: 0px; height: parent.height; text: "Обновление лаунчера"; font-size: 18px; color: Tokens.foreground; vertical-alignment: center; }
         Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: "Текущая версия: " + root.data.current-version; font-size: 12px; color: Tokens.secondary-foreground; vertical-alignment: center; }
     }
-    body := Rectangle { x: 0px; y: 52px; width: parent.width; height: Math.max(0px, actions.y - self.y - 16px); clip: true;
-        VerticalLayout { x: 0px; y: 0px; width: parent.width; height: self.preferred-height; spacing: 12px; alignment: start;
+    body := Flickable { x: 0px; y: 52px; width: parent.width; height: Math.max(0px, actions.y - self.y - 16px);
+        interactive: false;
+        content-width: self.width;
+        content-height: panel-body.preferred-height;
+        panel-body := VerticalLayout { x: 0px; y: 0px; width: body.width; height: self.preferred-height; spacing: 12px; alignment: start;
             Text { text: root.status-text; font-size: 13px; color: root.status-color; wrap: word-wrap; width: parent.width; }
             if root.transferring: Rectangle { height: 40px;
                 Rectangle { x: 0px; y: 0px; width: parent.width; height: 8px; background: Tokens.chrome;

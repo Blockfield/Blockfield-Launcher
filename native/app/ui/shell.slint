@@ -393,13 +393,14 @@ export component Shell inherits Rectangle {
                         text: "DEV";
                         color: Tokens.primary;
                         font-weight: Tokens.weight-medium;
-                        font-size: Tokens.base-size;
+                        font-size: Tokens.text-label;
+                        letter-spacing: Tokens.tracking-footer;
                         vertical-alignment: center;
                     }
                     Text {
                         text: root.launcher-label;
                         color: version-button.hovered ? Tokens.foreground : Tokens.faint;
-                        font-size: Tokens.base-size;
+                        font-size: Tokens.text-label;
                         vertical-alignment: center;
                         font-weight: Tokens.weight-medium;
                         letter-spacing: Tokens.tracking-footer;
@@ -407,7 +408,8 @@ export component Shell inherits Rectangle {
                     if root.update-label != "": Text {
                         text: "· " + root.update-label;
                         color: Tokens.primary;
-                        font-size: Tokens.base-size;
+                        font-size: Tokens.text-label;
+                        letter-spacing: Tokens.tracking-footer;
                         vertical-alignment: center;
                         font-weight: Tokens.weight-medium;
                     }

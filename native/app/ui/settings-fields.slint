@@ -57,8 +57,8 @@ export component SettingRow inherits Rectangle {
         height: root.height - 24px - root.edge;
         @children
     }
-    for dash in (root.last ? 0 : Math.ceil(root.width / 6px)): Rectangle {
-        x: dash * 6px; y: root.height - root.edge; width: Math.min(3px, root.width - self.x); height: root.edge; background: Tokens.secondary;
+    if !root.last: Rectangle {
+        x: 0px; y: root.height - root.edge; width: root.width; height: root.edge; background: Tokens.border;
     }
 }
 
