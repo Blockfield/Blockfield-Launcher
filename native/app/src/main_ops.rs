@@ -307,8 +307,7 @@ async fn launch(
             }),
             restore: Box::new(move || {
                 let _ = restore.upgrade_in_event_loop(|app| {
-                    let _ = app.show();
-                    app.window().set_minimized(false);
+                    crate::single_instance::focus_window(&app);
                 });
             }),
         },
