@@ -102,7 +102,6 @@ fn workshop_startup_blocks_until_role_verified_and_footer_ignores_unsaved_draft(
     let state = rt
         .block_on(rt.spawn_blocking(|| runtime::build_state(Arc::new(|_| {})).unwrap()))
         .unwrap();
-    backend::enter_main(&app, state, rt.handle().clone());
     app.show().unwrap();
 
     // Release-semantics builds (the CI `ci-test` profile, like a Tauri release
@@ -118,6 +117,7 @@ fn workshop_startup_blocks_until_role_verified_and_footer_ignores_unsaved_draft(
     }
 
     let weak = app.as_weak();
+    let handle = rt.handle().clone();
     let stage = Rc::new(Cell::new(0u8));
     let poll = slint::Timer::default();
     poll.start(slint::TimerMode::Repeated, Duration::from_millis(20), {
@@ -127,6 +127,17 @@ fn workshop_startup_blocks_until_role_verified_and_footer_ignores_unsaved_draft(
             let form = app.global::<SettingsForm>();
             match stage.get() {
                 0 => {
+                    // wire_app's own startup routes this logged-out run to the login
+                    // screen, which clears profile_blocked; enter main only after it.
+                    if !app.get_show_login() {
+                        return;
+                    }
+                    // Cleared by enter_main's settings load, the step that blocks the profile.
+                    form.set_loading(true);
+                    backend::enter_main(&app, state.clone(), handle.clone());
+                    stage.set(1);
+                }
+                1 => {
                     if form.get_loading() || app.get_brand() != "CMS_BRAND" {
                         return;
                     }
@@ -193,9 +204,9 @@ fn workshop_startup_blocks_until_role_verified_and_footer_ignores_unsaved_draft(
                     form.set_data(saved);
                     form.invoke_edited();
                     form.invoke_save();
-                    stage.set(1);
+                    stage.set(2);
                 }
-                1 => {
+                2 => {
                     if form.get_saving() || form.get_dirty() {
                         return;
                     }
