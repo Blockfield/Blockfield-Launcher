@@ -527,6 +527,9 @@ pub use imp::{claim, forward, spawn_listener};
 pub fn focus_window(app: &crate::AppWindow) {
     let _ = app.show();
     app.window().set_minimized(false);
+    // Wayland `show()` after `hide()` builds a fresh surface without the min
+    // size (a 20x20 window after the game exits); a constraint change resends it.
+    app.set_constraints_nudge(!app.get_constraints_nudge());
 }
 
 /// Route one forwarded link exactly like a Tauri `on_open_url` event: store

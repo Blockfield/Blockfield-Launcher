@@ -190,7 +190,10 @@ export component AppWindow inherits Window {
     icon: @image-url("../../packaging/assets/256x256.png");
     preferred-width: 1280px;
     preferred-height: 720px;
-    min-width: 1280px;
+    // Flipped on every re-show: Slint drops the Wayland min size when it
+    // recreates a hidden window and only resends constraints when they change.
+    in property <bool> constraints-nudge;
+    min-width: root.constraints-nudge ? 1281px : 1280px;
     min-height: 720px;
     no-frame: true;
     background: transparent;
