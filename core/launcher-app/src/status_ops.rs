@@ -5,48 +5,181 @@
 
 use crate::ops::pack_check::pack_base_url_for;
 use crate::LauncherAppState;
-use launcher_core::config::ClientProfile;
+use launcher_core::config::{ClientProfile, LauncherConfig};
 use launcher_core::dev::{self, DevStatus};
 use launcher_core::game::GameStatus;
-use launcher_net::pack;
+use launcher_net::pack::{self, LauncherInfo, ServerRoute};
+use launcher_net::routes::{self, RouteProbe, RouteState};
 use launcher_net::status::{self, ServerStatus};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub type StatsQuery = BTreeMap<String, String>;
+
+/// Resolve the active route without network I/O from explicit config or a fresh 24h auto fallback.
+pub fn active_route_for(
+    config: &LauncherConfig,
+    pack: Option<&LauncherInfo>,
+    app_data_dir: &Path,
+) -> Option<ServerRoute> {
+    let routes = pack?.effective_routes();
+    let state = routes::is_auto(&config.server_route).then(|| RouteState::load(app_data_dir));
+    let remembered = state
+        .as_ref()
+        .and_then(|s| s.fresh_route(routes::now_secs()));
+    routes::resolve_route(&routes, &config.server_route, remembered)
+}
+
+/// Active Drasl base URL for the current route (or pack default; RU fallback when remembered offline).
+pub async fn active_skins_base(state: &LauncherAppState) -> Option<String> {
+    let config = state.config.read().await.clone();
+    let pack = state.pack.read().await.clone();
+    if let Some(info) = pack.as_ref().map(|p| &p.info) {
+        if let Some(skins) =
+            active_route_for(&config, Some(info), &state.app_data_dir).and_then(|route| route.skins)
+        {
+            return Some(skins);
+        }
+        return info.skins.clone();
+    }
+    let route_id = if !routes::is_auto(&config.server_route) {
+        Some(config.server_route.trim().to_ascii_lowercase())
+    } else {
+        RouteState::load(&state.app_data_dir)
+            .fresh_route(routes::now_secs())
+            .map(str::to_ascii_lowercase)
+    };
+    if route_id.as_deref() == Some("ru") {
+        return Some(routes::RU_SKINS_FALLBACK.to_string());
+    }
+    None
+}
+
+async fn load_routes_for_active_profile(
+    state: &LauncherAppState,
+    pack_base: &str,
+) -> Result<(Vec<ServerRoute>, String, ClientProfile), String> {
+    let config = state.config.read().await.clone();
+    let base = pack_base_url_for(config.active_profile).unwrap_or_else(|_| pack_base.to_string());
+    let info = match state
+        .pack
+        .read()
+        .await
+        .as_ref()
+        .filter(|pack| pack.profile == config.active_profile)
+    {
+        Some(pack) => pack.info.clone(),
+        None => pack::fetch_launcher_info(&base).await?,
+    };
+    Ok((info.effective_routes(), base, config.active_profile))
+}
+
+/// Probe all routes from `launcher.json` concurrently and return live latencies + selected route.
+pub async fn probe_routes(
+    state: &LauncherAppState,
+    pack_base: &str,
+) -> Result<(Vec<RouteProbe>, Option<ServerRoute>), String> {
+    let config = state.config.read().await.clone();
+    let (routes, _, _) = load_routes_for_active_profile(state, pack_base).await?;
+    let probes = routes::probe_routes(routes.clone()).await;
+    let selected = if routes::is_auto(&config.server_route) {
+        let chosen = routes::choose_auto_route(&probes);
+        if let Some(probe) = chosen {
+            if probe.online {
+                if routes::is_fallback_route(&routes, &probe.id) {
+                    let _ =
+                        RouteState::remember(&state.app_data_dir, &probe.id, routes::now_secs());
+                } else {
+                    RouteState::clear(&state.app_data_dir);
+                }
+            }
+        }
+        chosen.map(RouteProbe::to_route)
+    } else {
+        routes::resolve_route(&routes, &config.server_route, None)
+    };
+    Ok((probes, selected))
+}
+
+#[derive(Debug)]
+struct ResolvedProbe {
+    host: String,
+    port: u16,
+    base: String,
+    profile: ClientProfile,
+    route_label: Option<String>,
+    routes: Vec<ServerRoute>,
+    auto_mode: bool,
+}
 
 async fn resolve_probe_target(
     state: &LauncherAppState,
     pack_base: &str,
-) -> Result<(String, u16, String, ClientProfile), String> {
+) -> Result<ResolvedProbe, String> {
     let config = state.config.read().await.clone();
     // Profile-aware pack base (coordination#40): the Workshop profile reads its
     // second pack URL; the passed base stays as fallback when it is unset.
     let base = pack_base_url_for(config.active_profile).unwrap_or_else(|_| pack_base.to_string());
+    let cached_info = state
+        .pack
+        .read()
+        .await
+        .as_ref()
+        .filter(|pack| pack.profile == config.active_profile)
+        .map(|pack| pack.info.clone());
+    let auto_mode = routes::is_auto(&config.server_route);
     // The Workshop pack's own server is its host by design, so the
     // Game-host cross-check in target() would refuse the probe as soon as
     // the pack cache refreshes (card flips to unavailable, #155). Status
     // is a read-only probe of the configured address; the cross-check
     // stays a launch-time guard.
-    let target = match config.active_profile {
-        ClientProfile::Workshop => config.workshop_probe_target()?,
+    let (target, route_label, routes) = match config.active_profile {
+        ClientProfile::Workshop => {
+            if config.is_default_workshop_server() {
+                if let Some(info) = cached_info.as_ref() {
+                    let routes = info.effective_routes();
+                    if let Some(route) = active_route_for(&config, Some(info), &state.app_data_dir)
+                    {
+                        let label = (routes.len() > 1).then(|| route.label.clone());
+                        (route.server, label, routes)
+                    } else {
+                        (config.workshop_probe_target()?, None, routes)
+                    }
+                } else {
+                    (config.workshop_probe_target()?, None, Vec::new())
+                }
+            } else {
+                (config.workshop_probe_target()?, None, Vec::new())
+            }
+        }
         ClientProfile::Game => {
-            let game_target = match state
-                .pack
-                .read()
-                .await
-                .as_ref()
-                .filter(|pack| pack.profile == ClientProfile::Game)
-            {
-                Some(pack) => pack.info.server.clone(),
-                None => pack::fetch_launcher_info(&base).await?.server,
+            let info = match cached_info {
+                Some(info) => info,
+                None => pack::fetch_launcher_info(&base).await?,
             };
-            config
+            let routes = info.effective_routes();
+            let chosen = active_route_for(&config, Some(&info), &state.app_data_dir);
+            let game_target = chosen
+                .as_ref()
+                .map(|r| r.server.clone())
+                .unwrap_or_else(|| info.server.clone());
+            let label = chosen.filter(|_| routes.len() > 1).map(|r| r.label);
+            let target = config
                 .target(&game_target)?
-                .ok_or("Адрес игрового сервера не настроен.")?
+                .ok_or("Адрес игрового сервера не настроен.")?;
+            (target, label, routes)
         }
     };
     let (host, port) = status::split_host_port(&target);
-    Ok((host, port, base, config.active_profile))
+    Ok(ResolvedProbe {
+        host,
+        port,
+        base,
+        profile: config.active_profile,
+        route_label,
+        routes,
+        auto_mode,
+    })
 }
 
 /// Lightweight TCP SLP probe without `/api/rooms` or IP geolocation lookups.
@@ -54,7 +187,9 @@ pub async fn server_ping(
     state: &LauncherAppState,
     pack_base: &str,
 ) -> Result<ServerStatus, String> {
-    let (host, port, _, _) = resolve_probe_target(state, pack_base).await?;
+    let resolved = resolve_probe_target(state, pack_base).await?;
+    let host = resolved.host;
+    let port = resolved.port;
     tokio::task::spawn_blocking(move || status::ping(&host, port))
         .await
         .map_err(|e| format!("status task failed: {e}"))
@@ -64,11 +199,14 @@ pub async fn server_status(
     state: &LauncherAppState,
     pack_base: &str,
 ) -> Result<ServerStatus, String> {
-    let (host, port, base, active_profile) = resolve_probe_target(state, pack_base).await?;
-    let ping_host = host.clone();
+    let resolved = resolve_probe_target(state, pack_base).await?;
+    let ping_host = resolved.host.clone();
+    let port = resolved.port;
+    let base = resolved.base.clone();
+    let active_profile = resolved.profile;
     let (status, (region_code, location_name), rooms) = tokio::join!(
         tokio::task::spawn_blocking(move || status::ping(&ping_host, port)),
-        status::locate(&host, port),
+        status::locate(&resolved.host, port),
         async {
             if active_profile == ClientProfile::Game
                 && !pack::default_health().is_cooled_down(&base)
@@ -80,12 +218,42 @@ pub async fn server_status(
         },
     );
     let mut status = status.map_err(|e| format!("status task failed: {e}"))?;
+    let mut route_label = resolved.route_label;
+    let mut region_code = region_code;
+    let mut location_name = location_name;
+    // In Auto mode, when the current route is unreachable and alternatives exist,
+    // probe all routes concurrently and remember a working fallback for 24 hours.
+    if !status.online && resolved.auto_mode && resolved.routes.len() > 1 {
+        let probes = routes::probe_routes(resolved.routes.clone()).await;
+        if let Some(winner) = routes::choose_auto_route(&probes).filter(|p| p.online) {
+            let (win_host, win_port) = status::split_host_port(&winner.server);
+            if win_host != resolved.host || win_port != port {
+                if routes::is_fallback_route(&resolved.routes, &winner.id) {
+                    let _ =
+                        RouteState::remember(&state.app_data_dir, &winner.id, routes::now_secs());
+                } else {
+                    RouteState::clear(&state.app_data_dir);
+                }
+                let ping_win_host = win_host.clone();
+                let (win_status, (win_region, win_location)) = tokio::join!(
+                    tokio::task::spawn_blocking(move || status::ping(&ping_win_host, win_port)),
+                    status::locate(&win_host, win_port),
+                );
+                if let Ok(win_status) = win_status {
+                    status = win_status;
+                    region_code = win_region;
+                    location_name = win_location;
+                    route_label = Some(winner.label.clone());
+                }
+            }
+        }
+    }
     if let Some((available, rooms, maintenance)) = rooms {
         status.game_available = Some(available);
         status.rooms = Some(rooms);
         status.maintenance = maintenance;
     }
-    status.region_code = region_code;
+    status.region_code = route_label.unwrap_or(region_code);
     status.location_name = location_name;
     Ok(status)
 }
@@ -327,6 +495,7 @@ mod tests {
                     source: None,
                 },
                 java: Default::default(),
+                routes: Vec::new(),
                 skins: None,
                 pack_mirrors: Vec::new(),
             },
@@ -361,6 +530,7 @@ mod tests {
                     source: None,
                 },
                 java: Default::default(),
+                routes: Vec::new(),
                 skins: None,
                 pack_mirrors: Vec::new(),
             },
@@ -371,11 +541,11 @@ mod tests {
                 loader: None,
             },
         });
-        let (host, port, _, profile) = resolve_probe_target(&state, "http://127.0.0.1:1")
+        let resolved = resolve_probe_target(&state, "http://127.0.0.1:1")
             .await
             .unwrap();
-        assert_eq!(host, "play.blockfield.pro");
-        assert_eq!(port, 25565);
-        assert_eq!(profile, ClientProfile::Game);
+        assert_eq!(resolved.host, "play.blockfield.pro");
+        assert_eq!(resolved.port, 25565);
+        assert_eq!(resolved.profile, ClientProfile::Game);
     }
 }

@@ -52,6 +52,9 @@ pub struct LauncherConfig {
     pub hide_while_playing: bool,
     #[serde(default = "presence_enabled")]
     pub discord_presence: bool,
+    /// Selected server route id: empty / `"auto"` picks automatically, or a route id from `launcher.json` (e.g. `"ua"`, `"ru"`).
+    #[serde(default)]
+    pub server_route: String,
     /// Legacy launcher-generated Drasl password; only read to migrate the account, then cleared.
     #[serde(default)]
     pub skin_password: String,
@@ -98,6 +101,7 @@ impl Default for LauncherConfig {
             post_exit_command: String::new(),
             hide_while_playing: false,
             discord_presence: true,
+            server_route: String::new(),
             skin_password: String::new(),
             skin_username: String::new(),
         }
@@ -184,6 +188,12 @@ impl LauncherConfig {
             );
         }
         Ok(Some(server.to_owned()))
+    }
+
+    pub fn is_default_workshop_server(&self) -> bool {
+        self.workshop_server
+            .trim()
+            .eq_ignore_ascii_case(DEFAULT_WORKSHOP_SERVER)
     }
 
     /// Status-card probe target for the Workshop profile: the configured

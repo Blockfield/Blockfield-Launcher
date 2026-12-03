@@ -26,7 +26,7 @@ use launcher_net::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
-use crate::{AppWindow, BattlePoint, MainData, Room, SettingsForm, bridge, runtime};
+use crate::{AppWindow, BattlePoint, MainData, Room, RouteOption, SettingsForm, bridge, runtime};
 
 const BACKGROUND_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 const FOCUS_PROBE_COOLDOWN: Duration = Duration::from_secs(15);
@@ -387,12 +387,7 @@ pub fn apply_init_error(app: &AppWindow, message: String) {
 }
 
 async fn account_status(state: &LauncherAppState) -> Result<account::AccountStatus, String> {
-    let skins = state
-        .pack
-        .read()
-        .await
-        .as_ref()
-        .and_then(|pack| pack.info.skins.clone());
+    let skins = status_ops::active_skins_base(state).await;
     account::account_status(&state.config, &state.app_data_dir, skins).await
 }
 
@@ -454,6 +449,7 @@ pub fn trigger_pack_check(
     } else {
         pack_check_gen().fetch_add(1, Ordering::AcqRel) + 1
     };
+    let route_handle = handle.clone();
     let weak = app.as_weak();
     handle.spawn(async move {
         let _probe_guard = silent.then(|| AtomicReset(pack_probe_in_flight()));
@@ -498,6 +494,9 @@ pub fn trigger_pack_check(
                         format!("{:.1} GB", version.total_size as f64 / 1e9).into()
                     };
                     data.check_error = "".into();
+                    if !silent {
+                        trigger_route_probe(&app, state.clone(), route_handle.clone());
+                    }
                 }
                 Err(error) => data.check_error = error.into(),
             }
@@ -505,6 +504,48 @@ pub fn trigger_pack_check(
             // Pack check done: a waiting invite retries now (Tauri
             // MainScreen.tsx pending-room effect).
             crate::bridge::retry_pending_join(&app);
+        });
+    });
+}
+
+/// Probe all routes from `launcher.json` concurrently and populate the Settings location pills.
+pub fn trigger_route_probe(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
+    let form = app.global::<SettingsForm>();
+    form.set_routes_probing(true);
+    let weak = app.as_weak();
+    handle.spawn(async move {
+        let result = match pack_check::pack_base_url() {
+            Ok(base) => status_ops::probe_routes(&state, &base).await,
+            Err(error) => Err(error),
+        };
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            let form = app.global::<SettingsForm>();
+            form.set_routes_probing(false);
+            let Ok((probes, selected)) = result else {
+                return;
+            };
+            let options: Vec<RouteOption> = probes
+                .into_iter()
+                .map(|probe| {
+                    let ping = if probe.online {
+                        probe
+                            .latency_ms
+                            .map_or_else(|| "—".to_string(), |ms| format!("{ms} мс"))
+                    } else {
+                        "недоступен".to_string()
+                    };
+                    RouteOption {
+                        id: probe.id.into(),
+                        label: probe.label.into(),
+                        ping: ping.into(),
+                        online: probe.online,
+                    }
+                })
+                .collect();
+            form.set_routes(ModelRc::new(VecModel::from(options)));
+            form.set_active_route_label(
+                selected.map(|route| route.label).unwrap_or_default().into(),
+            );
         });
     });
 }
@@ -713,6 +754,10 @@ pub fn retry_pending_profile_if_idle(app: &AppWindow) {
 /// Resync footer IP, modpack check, and server status after saving Settings (F16).
 pub fn on_settings_saved(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
     sync_footer_server_label(app);
+    ping_smoother()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     let mut data = app.get_main_data();
     data.checking = true;
     data.checked = false;
@@ -776,12 +821,7 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
         let face_handle = handle.clone();
         face_spawn.spawn(async move {
             let username = state.config.read().await.username.clone();
-            let skins = state
-                .pack
-                .read()
-                .await
-                .as_ref()
-                .and_then(|pack| pack.info.skins.clone());
+            let skins = status_ops::active_skins_base(&state).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 crate::avatars::refresh_shell(&app);
                 crate::avatars::request_faces(&app.as_weak(), &face_handle, skins, vec![username]);

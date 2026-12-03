@@ -75,6 +75,7 @@ pub fn save_settings(
         post_exit_command: config.post_exit_command,
         hide_while_playing: config.hide_while_playing,
         discord_presence: config.discord_presence,
+        server_route: config.server_route,
         ..current.clone()
     };
     config.set_active_paths(directory, java);
@@ -181,6 +182,7 @@ mod tests {
                     source: None,
                 },
                 java: Default::default(),
+                routes: Vec::new(),
                 skins: None,
                 pack_mirrors: Vec::new(),
             },

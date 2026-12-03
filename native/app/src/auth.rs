@@ -21,12 +21,7 @@ const RAM_MIN_GB: i32 = 2;
 const RAM_PRESETS_GB: [i32; 6] = [4, 6, 8, 12, 16, 24];
 
 async fn skins_base(state: &LauncherAppState) -> Option<String> {
-    state
-        .pack
-        .read()
-        .await
-        .as_ref()
-        .and_then(|pack| pack.info.skins.clone())
+    launcher_app::status_ops::active_skins_base(state).await
 }
 
 fn status_field(status: &account::AccountStatus, field: &str) -> String {

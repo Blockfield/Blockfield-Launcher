@@ -203,6 +203,7 @@ fn skin_preview_state(skins_base: &str) -> launcher_app::LauncherAppState {
         info: LauncherInfo {
             pack: "https://blockfield.pro/pack.toml".into(),
             server: "play.blockfield.pro:25565".into(),
+            routes: Vec::new(),
             skins: Some(skins_base.to_string()),
             installer: Artifact {
                 url: "https://blockfield.pro/installer.jar".into(),

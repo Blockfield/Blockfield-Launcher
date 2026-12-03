@@ -654,6 +654,24 @@ fn build_launch_args_inner(
     Ok(args)
 }
 
+/// Pass `-Dblockfield.drasl=<base>` before the main class when using a non-default
+/// Drasl mirror (e.g. `https://skins-ru.blockfield.pro`) so the client mod joins via it.
+pub fn inject_drasl_property(args: &mut Vec<String>, skins_base: Option<&str>) {
+    let Some(base) = skins_base.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Ok(validated) = crate::account::drasl_base(Some(base)) else {
+        return;
+    };
+    let clean = validated.trim_end_matches('/');
+    if clean == crate::skins::DEFAULT_SERVER {
+        return;
+    }
+    let prop = format!("-Dblockfield.drasl={clean}");
+    let insert_at = args.len().min(2);
+    args.insert(insert_at, prop);
+}
+
 async fn ensure_version_json(game_dir: &Path, minecraft_version: &str) -> Result<(), String> {
     let path = version_json_path(game_dir, minecraft_version);
     if path.exists() {
@@ -3725,5 +3743,30 @@ mod tests {
         )
         .unwrap();
         assert!(local_manifests_ready(game_dir, "1.21.1", Some(loader_id)));
+    }
+
+    #[test]
+    fn inject_drasl_property_adds_non_default_https_mirror_before_main_class() {
+        let mut args = vec![
+            "-Xmx4096M".into(),
+            "-Xms512M".into(),
+            "net.fabricmc.loader.impl.launch.knot.KnotClient".into(),
+        ];
+        inject_drasl_property(&mut args, Some("https://skins.blockfield.pro"));
+        assert_eq!(args.len(), 3);
+
+        inject_drasl_property(&mut args, Some("http://skins-ru.blockfield.pro"));
+        assert_eq!(args.len(), 3);
+
+        inject_drasl_property(&mut args, Some("https://skins-ru.blockfield.pro/"));
+        assert_eq!(
+            args,
+            vec![
+                "-Xmx4096M",
+                "-Xms512M",
+                "-Dblockfield.drasl=https://skins-ru.blockfield.pro",
+                "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            ]
+        );
     }
 }

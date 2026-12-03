@@ -274,11 +274,13 @@ fn speculative_raknet_endpoint(
     {
         return None;
     }
-    let target = pack?.info.server.trim();
-    if !tcp_fallback_allowed(ClientProfile::Game, target, target, false) {
+    let target = crate::status_ops::active_route_for(config, pack.map(|p| &p.info), app_data_dir)
+        .map(|r| r.server)
+        .or_else(|| pack.map(|p| p.info.server.trim().to_string()))?;
+    if !tcp_fallback_allowed(ClientProfile::Game, &target, &target, false) {
         return None;
     }
-    let (host, port) = launcher_net::tcp_fallback::raknet_endpoint(target)?;
+    let (host, port) = launcher_net::tcp_fallback::raknet_endpoint(&target)?;
     let fallback_state = launcher_net::tcp_fallback::FallbackState::load(app_data_dir);
     let now = launcher_net::tcp_fallback::now_secs();
     if fallback_state.is_fresh(&host, now) {
@@ -297,9 +299,7 @@ pub async fn launch_game(
     let running = state.game.begin()?;
     let config = state.config.read().await.validated_active()?;
     let cached_pack = state.pack.read().await.clone();
-    let skins_base = cached_pack
-        .as_ref()
-        .and_then(|pack| pack.info.skins.clone());
+    let skins_base = crate::status_ops::active_skins_base(state).await;
     let events = state.events.clone();
     let on_expired: launcher_net::account::SessionExpiredSink =
         Arc::new(move || events(LauncherEvent::AccountExpired));
@@ -566,12 +566,41 @@ async fn launch_with_identity_prefetched(
 
     let (minecraft_version, loader_version_id) =
         resolve_minecraft_and_loader(pack.as_ref(), &game_dir_path);
+    let active_route = crate::status_ops::active_route_for(
+        &config,
+        pack.as_ref().map(|pack| &pack.info),
+        &state.app_data_dir,
+    );
+    let active_skins = active_route
+        .as_ref()
+        .and_then(|r| r.skins.clone())
+        .or_else(|| pack.as_ref().and_then(|p| p.info.skins.clone()));
     let game_server = launch_cross_check_server(
         config.active_profile,
         pack.as_ref().map(|pack| pack.info.server.as_str()),
         &game_leg,
     );
-    let quick_play = config.target(&game_server)?;
+    let routed_game_server = if config.active_profile == ClientProfile::Game {
+        active_route
+            .as_ref()
+            .map(|r| r.server.clone())
+            .unwrap_or_else(|| game_server.clone())
+    } else {
+        game_server.clone()
+    };
+    let quick_play = if config.active_profile == ClientProfile::Workshop
+        && config.is_default_workshop_server()
+    {
+        if let Some(route) = active_route.as_ref() {
+            // Keep Game-host cross-check intact while allowing the Workshop relay route.
+            config.target(&game_server)?;
+            Some(route.server.clone())
+        } else {
+            config.target(&game_server)?
+        }
+    } else {
+        config.target(&routed_game_server)?
+    };
     // Dev build: another server, or none at all so the game opens on the title screen.
     let dev_override = launcher_core::dev::server_override();
     let from_dev_override = dev_override.is_some();
@@ -592,7 +621,7 @@ async fn launch_with_identity_prefetched(
         if tcp_fallback_allowed(
             config.active_profile,
             &target,
-            &game_server,
+            &routed_game_server,
             from_dev_override,
         ) {
             let fallback_state =
@@ -710,7 +739,7 @@ async fn launch_with_identity_prefetched(
     }
 
     emit_status(&state.events, "launch", "Подготовка запуска", false);
-    let args = launcher_net::minecraft::build_launch_args_from_plan(
+    let mut args = launcher_net::minecraft::build_launch_args_from_plan(
         &runtime_plan,
         ram_mb,
         &identity,
@@ -718,6 +747,7 @@ async fn launch_with_identity_prefetched(
         // Launcher crate version, passed in from the shell (core crates are 0.0.0).
         launcher_version,
     )?;
+    launcher_net::minecraft::inject_drasl_property(&mut args, active_skins.as_deref());
 
     if !config.pre_launch_command.trim().is_empty() {
         emit_status(
@@ -889,6 +919,7 @@ mod tests {
                     source: None,
                 },
                 java: Default::default(),
+                routes: Vec::new(),
                 skins: None,
                 pack_mirrors: Vec::new(),
             },
@@ -1138,6 +1169,7 @@ mod tests {
                     source: None,
                 },
                 java: Default::default(),
+                routes: Vec::new(),
                 skins: None,
                 pack_mirrors: Vec::new(),
             },

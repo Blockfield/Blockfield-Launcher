@@ -9,6 +9,7 @@ pub mod minecraft;
 pub mod pack;
 pub mod pack_manifest;
 pub mod pack_sync;
+pub mod routes;
 pub mod skins;
 pub mod status;
 pub mod tcp_fallback;

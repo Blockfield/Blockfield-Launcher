@@ -48,6 +48,7 @@ fn form_save_preserves_account_and_other_profile_and_rejects_invalid_writes() {
         ram: 2,
         max_ram: 12,
         lang: "ru".into(),
+        server_route: "ru".into(),
         pre_launch: "echo before\necho after".into(),
         workshop_server: config.workshop_server.clone().into(),
         ..Default::default()
@@ -58,6 +59,7 @@ fn form_save_preserves_account_and_other_profile_and_rejects_invalid_writes() {
     assert_eq!(saved.api_token, config.api_token);
     assert_eq!(saved.username, config.username);
     assert_eq!(saved.workshop_game_dir, config.workshop_game_dir);
+    assert_eq!(saved.server_route, "ru");
     assert_eq!(saved.pre_launch_command, "echo before\necho after");
     let before = std::fs::read(launcher_core::config::config_path(&root)).unwrap();
     let mut invalid = data.clone();

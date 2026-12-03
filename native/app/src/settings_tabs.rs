@@ -28,6 +28,7 @@ pub fn apply_response(app: &AppWindow, value: &serde_json::Value) {
         auto_update: value["autoUpdate"].as_bool().unwrap_or(true),
         discord_presence: value["discordPresence"].as_bool().unwrap_or(true),
         hide_while_playing: value["hideWhilePlaying"].as_bool().unwrap_or(false),
+        server_route: value["serverRoute"].as_str().unwrap_or_default().into(),
         pre_launch: value["preLaunchCommand"]
             .as_str()
             .unwrap_or_default()
@@ -65,6 +66,7 @@ pub fn config_from_form(data: &SettingsData) -> Result<LauncherConfig, String> {
         auto_update: data.auto_update,
         discord_presence: data.discord_presence,
         hide_while_playing: data.hide_while_playing,
+        server_route: data.server_route.to_string(),
         pre_launch_command: data.pre_launch.to_string(),
         post_exit_command: data.post_exit.to_string(),
         lang: DEFAULT_LANG.into(),
@@ -140,6 +142,26 @@ pub fn wire(app: &AppWindow, core: Core) {
                 form.set_data(data);
                 form.invoke_edited();
             }
+        }
+    });
+    let weak = app.as_weak();
+    app.global::<SettingsForm>().on_select_route(move |route| {
+        if let Some(app) = weak.upgrade() {
+            let form = app.global::<SettingsForm>();
+            let mut data = form.get_data();
+            if data.server_route != route {
+                data.server_route = route;
+                form.set_data(data);
+                form.invoke_edited();
+            }
+        }
+    });
+    let weak = app.as_weak();
+    let probe_core = core.clone();
+    app.global::<SettingsForm>().on_probe_routes(move || {
+        let Some(app) = weak.upgrade() else { return };
+        if let Some((state, handle)) = &probe_core {
+            crate::backend::trigger_route_probe(&app, state.clone(), handle.clone());
         }
     });
     // Game-dir/java pickers (G1): Tauri `handleBrowse` ports. Fixtures keep
@@ -314,12 +336,7 @@ pub fn wire(app: &AppWindow, core: Core) {
                 let state = state.clone();
                 let weak = app.as_weak();
                 handle.spawn(async move {
-                    let base = state
-                        .pack
-                        .read()
-                        .await
-                        .as_ref()
-                        .and_then(|p| p.info.skins.clone());
+                    let base = launcher_app::status_ops::active_skins_base(&state).await;
                     let result = if password_change {
                         launcher_net::account::change_password(
                             &state.config,

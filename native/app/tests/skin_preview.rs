@@ -125,6 +125,7 @@ fn state_with_skins(skins_base: Option<String>, username: &str) -> LauncherAppSt
         info: LauncherInfo {
             pack: "https://blockfield.pro/pack.toml".into(),
             server: "play.blockfield.pro:25565".into(),
+            routes: Vec::new(),
             skins: skins_base,
             installer: Artifact {
                 url: "https://blockfield.pro/installer.jar".into(),

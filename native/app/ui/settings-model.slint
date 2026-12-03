@@ -1,12 +1,22 @@
+export struct RouteOption {
+    id: string,
+    label: string,
+    ping: string,
+    online: bool,
+}
+
 export struct SettingsData {
     game-dir: string, java-path: string, workshop-server: string, workshop: bool,
     ram: int, max-ram: int, auto-update: bool, discord-presence: bool,
-    hide-while-playing: bool, pre-launch: string, post-exit: string, lang: string,
+    hide-while-playing: bool, server-route: string, pre-launch: string, post-exit: string, lang: string,
 }
 
 export global SettingsForm {
     in-out property <SettingsData> data;
     in-out property <[int]> presets;
+    in-out property <[RouteOption]> routes;
+    in-out property <string> active-route-label;
+    in-out property <bool> routes-probing;
     in-out property <bool> dirty;
     in-out property <bool> loading;
     in-out property <bool> saving;
@@ -23,6 +33,8 @@ export global SettingsForm {
     callback edited();
     callback commit-ram(string);
     callback set-ram(float);
+    callback select-route(string);
+    callback probe-routes();
     callback browse(string);
     callback profile(bool);
     callback save();

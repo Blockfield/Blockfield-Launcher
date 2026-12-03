@@ -1,6 +1,8 @@
-use blockfield_native::{AppWindow, SettingsForm, backend::Backend, settings_fixtures, wire_app};
+use blockfield_native::{
+    AppWindow, RouteOption, SettingsForm, backend::Backend, settings_fixtures, wire_app,
+};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use slint::{ComponentHandle, platform::PointerEventButton};
+use slint::{ComponentHandle, ModelRc, VecModel, platform::PointerEventButton};
 
 fn click(app: &AppWindow, label: &str) -> ElementHandle {
     let element = ElementHandle::find_by_accessible_label(app, label)
@@ -127,4 +129,42 @@ fn settings_controls_commit_reset_validate_and_keep_edits_across_tabs() {
         "Недостаточно памяти: для игры нужно выделить минимум 2 ГБ."
     );
     println!("PASS settings: keyboard, RAM, account, toggles, commands, save/reset/error");
+}
+
+#[test]
+fn settings_location_picker_selects_auto_and_explicit_routes() {
+    crate::init_slint();
+    let app = AppWindow::new().unwrap();
+    let (_host, _activity) = wire_app(&app, Backend::Fixtures).unwrap();
+    settings_fixtures::apply(&app, "settings-general", "default").unwrap();
+    let form = app.global::<SettingsForm>();
+    form.set_routes(ModelRc::new(VecModel::from(vec![
+        RouteOption {
+            id: "ua".into(),
+            label: "UA".into(),
+            ping: "18 мс".into(),
+            online: true,
+        },
+        RouteOption {
+            id: "ru".into(),
+            label: "RU".into(),
+            ping: "89 мс".into(),
+            online: true,
+        },
+    ])));
+    form.set_active_route_label("UA".into());
+    app.show().unwrap();
+
+    assert!(!form.get_dirty());
+    assert_eq!(form.get_data().server_route, "");
+
+    click(&app, "RU · 89 мс");
+    assert_eq!(form.get_data().server_route, "ru");
+    assert!(form.get_dirty());
+
+    click(&app, "UA · 18 мс");
+    assert_eq!(form.get_data().server_route, "ua");
+
+    click(&app, "АВТО");
+    assert_eq!(form.get_data().server_route, "");
 }

@@ -111,12 +111,12 @@ pub async fn account_status(
     let snapshot = config.read().await.clone();
     if needs_migration(&snapshot) {
         let migrated = async {
-            let base = drasl_base(skins_base.as_deref())?;
-            sign_in(
-                &base,
-                legacy_username(&snapshot).trim(),
-                &snapshot.skin_password,
-            )
+            let bases = drasl_bases(skins_base.as_deref())?;
+            with_drasl_failover(&bases, |base| {
+                let user = legacy_username(&snapshot).trim().to_string();
+                let pass = snapshot.skin_password.clone();
+                async move { sign_in(&base, &user, &pass).await }
+            })
             .await
         };
         match migrated.await {
@@ -139,8 +139,13 @@ pub async fn login(
     password: String,
 ) -> Result<AccountStatus, String> {
     let username = checked_username(&username)?.to_string();
-    let base = drasl_base(skins_base.as_deref())?;
-    let account = sign_in(&base, &username, &password).await?;
+    let bases = drasl_bases(skins_base.as_deref())?;
+    let account = with_drasl_failover(&bases, |base| {
+        let username = username.clone();
+        let password = password.clone();
+        async move { sign_in(&base, &username, &password).await }
+    })
+    .await?;
     signed_in(config, app_data_dir, skins_base, |c| {
         replace_account(c, account)
     })
@@ -155,17 +160,24 @@ pub async fn register(
     password: String,
 ) -> Result<AccountStatus, String> {
     let username = checked_username(&username)?.to_string();
-    let base = drasl_base(skins_base.as_deref())?;
-    api(client()
-        .post(format!("{base}/drasl/api/v3/users"))
-        .json(&json!({
-            "username": username,
-            "password": password,
-            "playerName": username,
-            "requestApiToken": true,
-        })))
+    let bases = drasl_bases(skins_base.as_deref())?;
+    let account = with_drasl_failover(&bases, |base| {
+        let username = username.clone();
+        let password = password.clone();
+        async move {
+            api(client()
+                .post(format!("{base}/drasl/api/v3/users"))
+                .json(&json!({
+                    "username": username,
+                    "password": password,
+                    "playerName": username,
+                    "requestApiToken": true,
+                })))
+            .await?;
+            sign_in(&base, &username, &password).await
+        }
+    })
     .await?;
-    let account = sign_in(&base, &username, &password).await?;
     signed_in(config, app_data_dir, skins_base, |c| {
         replace_account(c, account)
     })
@@ -206,14 +218,21 @@ pub async fn change_password(
     password: String,
 ) -> Result<AccountStatus, String> {
     let snapshot = config.read().await.clone();
-    let base = drasl_base(skins_base.as_deref())?;
-    api(client()
-        .patch(format!("{base}/drasl/api/v3/user"))
-        .bearer_auth(&snapshot.api_token)
-        .json(&json!({ "password": password })))
+    let bases = drasl_bases(skins_base.as_deref())?;
+    let account = with_drasl_failover(&bases, |base| {
+        let snapshot = snapshot.clone();
+        let password = password.clone();
+        async move {
+            api(client()
+                .patch(format!("{base}/drasl/api/v3/user"))
+                .bearer_auth(&snapshot.api_token)
+                .json(&json!({ "password": password })))
+            .await?;
+            // Drasl invalidates every Yggdrasil session of the user when the password changes.
+            sign_in(&base, &snapshot.username, &password).await
+        }
+    })
     .await?;
-    // Drasl invalidates every Yggdrasil session of the user when the password changes.
-    let account = sign_in(&base, &snapshot.username, &password).await?;
     update(config, app_data_dir, |c| replace_account(c, account)).await
 }
 
@@ -228,17 +247,24 @@ pub async fn game_identity(
 ) -> Result<GameIdentity, String> {
     let snapshot = config.read().await.clone();
     if !snapshot.access_token.is_empty() {
-        let base = drasl_base(skins_base.as_deref())?;
+        let bases = drasl_bases(skins_base.as_deref())?;
         let identity = |access_token| GameIdentity {
             username: snapshot.username.clone(),
             uuid: snapshot.player_uuid.clone(),
             access_token,
         };
-        let validate = send(
-            client()
-                .post(format!("{base}/auth/validate"))
-                .json(&tokens(&snapshot)),
-        )
+        let (base, validate) = with_drasl_failover(&bases, |base| {
+            let snapshot = snapshot.clone();
+            async move {
+                let response = send(
+                    client()
+                        .post(format!("{base}/auth/validate"))
+                        .json(&tokens(&snapshot)),
+                )
+                .await?;
+                Ok((base, response))
+            }
+        })
         .await?;
         if validate.status().is_success() {
             return Ok(identity(snapshot.access_token.clone()));
@@ -298,6 +324,39 @@ pub fn drasl_base(skins_base: Option<&str>) -> Result<String, String> {
         return Err("Drasl server URL must use https".to_string());
     }
     Ok(base)
+}
+
+/// Primary Drasl URL plus the RU relay mirror when using the default direct host.
+pub fn drasl_bases(skins_base: Option<&str>) -> Result<Vec<String>, String> {
+    let primary = drasl_base(skins_base)?;
+    let mut bases = vec![primary.clone()];
+    if primary.trim_end_matches('/') == super::skins::DEFAULT_SERVER {
+        bases.push(super::routes::RU_SKINS_FALLBACK.to_string());
+    }
+    Ok(bases)
+}
+
+/// Retry on transport failures (`Drasl request failed: ...`), never on real HTTP responses from Drasl.
+async fn with_drasl_failover<T, F, Fut>(bases: &[String], mut run: F) -> Result<T, String>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last_err = String::new();
+    for (idx, base) in bases.iter().enumerate() {
+        match run(base.clone()).await {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                let transport_err = err.starts_with("Drasl request failed:");
+                last_err = err;
+                if !transport_err || idx + 1 >= bases.len() {
+                    return Err(last_err);
+                }
+                log::warn!("Drasl {base} unreachable ({last_err}), trying fallback");
+            }
+        }
+    }
+    Err(last_err)
 }
 
 pub async fn api(request: reqwest::RequestBuilder) -> Result<Value, String> {
@@ -591,5 +650,20 @@ mod tests {
         }
         assert!(drasl_base(Some("https://example.com/")).is_ok());
         assert!(drasl_base(Some("http://example.com/")).is_err());
+    }
+
+    #[test]
+    fn drasl_bases_adds_ru_fallback_only_for_default_host() {
+        assert_eq!(
+            drasl_bases(None).unwrap(),
+            vec![
+                "https://skins.blockfield.pro".to_string(),
+                "https://skins-ru.blockfield.pro".to_string(),
+            ]
+        );
+        assert_eq!(
+            drasl_bases(Some("https://skins-ru.blockfield.pro")).unwrap(),
+            vec!["https://skins-ru.blockfield.pro".to_string()]
+        );
     }
 }

@@ -39,12 +39,24 @@ impl Artifact {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerRoute {
+    pub id: String,
+    pub label: String,
+    pub server: String,
+    #[serde(default)]
+    pub skins: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct LauncherInfo {
     /// Absolute URL of `pack.toml`.
     pub pack: String,
     /// `host:port` the game auto-connects to.
     pub server: String,
+    /// Optional list of selectable server routes (e.g. UA direct, RU relay).
+    #[serde(default)]
+    pub routes: Vec<ServerRoute>,
     /// Drasl skin server base URL; defaults to `skins::DEFAULT_SERVER`.
     #[serde(default)]
     pub skins: Option<String>,
@@ -87,6 +99,50 @@ impl LauncherInfo {
             }
             if is_allowed_pack_url(url, primary_origin) {
                 out.push(url);
+            }
+        }
+        out
+    }
+
+    /// Validated routes from `launcher.json`, or a single synthetic direct route from `server`.
+    pub fn effective_routes(&self) -> Vec<ServerRoute> {
+        let mut out = Vec::new();
+        for route in &self.routes {
+            let id = route.id.trim();
+            let label = route.label.trim();
+            let server = route.server.trim();
+            if id.is_empty()
+                || label.is_empty()
+                || server.is_empty()
+                || launcher_core::config::server_host(server).is_err()
+                || out
+                    .iter()
+                    .any(|r: &ServerRoute| r.id.eq_ignore_ascii_case(id))
+            {
+                continue;
+            }
+            let skins = route
+                .skins
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| crate::account::drasl_base(Some(s)).ok());
+            out.push(ServerRoute {
+                id: id.to_ascii_lowercase(),
+                label: label.to_string(),
+                server: server.to_string(),
+                skins: skins.or_else(|| self.skins.clone()),
+            });
+        }
+        if out.is_empty() {
+            let server = self.server.trim();
+            if !server.is_empty() {
+                out.push(ServerRoute {
+                    id: "ua".to_string(),
+                    label: "UA".to_string(),
+                    server: server.to_string(),
+                    skins: self.skins.clone(),
+                });
             }
         }
         out
@@ -542,8 +598,12 @@ pub async fn fetch_launcher_info_with(
     fallback_client: &reqwest::Client,
 ) -> Result<LauncherInfo, String> {
     let url = format!("{base}/launcher.json");
+    let ru_relay = ru_relay_manifest_fallback(&url);
     let fallback = github_manifest_fallback(&url);
     let mut candidates: Vec<&str> = vec![url.as_str()];
+    if let Some(ru) = ru_relay.as_deref() {
+        candidates.push(ru);
+    }
     if let Some(fallback) = fallback.as_deref() {
         candidates.push(fallback);
     }
@@ -606,10 +666,18 @@ pub async fn fetch_launcher_and_pack_with(
         }
     }
 
+    let ru_relay = sources
+        .first()
+        .and_then(|first| ru_relay_manifest_fallback(first));
     let github = sources
         .first()
         .and_then(|first| github_manifest_fallback(first));
     let mut candidates: Vec<&str> = sources.clone();
+    if let Some(ru) = ru_relay.as_deref() {
+        if !candidates.contains(&ru) {
+            candidates.push(ru);
+        }
+    }
     if let Some(github) = github.as_deref() {
         if !candidates.contains(&github) {
             candidates.push(github);
@@ -623,9 +691,9 @@ pub async fn fetch_launcher_and_pack_with(
         parse_pack_toml,
     )
     .await?;
-    let resolved_pack_source = sources
-        .contains(&answered_url.as_str())
-        .then_some(answered_url);
+    let resolved_pack_source = (sources.contains(&answered_url.as_str())
+        || ru_relay.as_deref() == Some(answered_url.as_str()))
+    .then_some(answered_url);
     Ok((info, meta, resolved_pack_source))
 }
 
@@ -650,10 +718,18 @@ pub async fn fetch_pack_meta_with_sources(
     primary_client: &reqwest::Client,
     fallback_client: &reqwest::Client,
 ) -> Result<PackMeta, String> {
+    let ru_relay = sources
+        .first()
+        .and_then(|first| ru_relay_manifest_fallback(first));
     let github = sources
         .first()
         .and_then(|first| github_manifest_fallback(first));
     let mut candidates: Vec<&str> = sources.to_vec();
+    if let Some(ru) = ru_relay.as_deref() {
+        if !candidates.contains(&ru) {
+            candidates.push(ru);
+        }
+    }
     if let Some(github) = github.as_deref() {
         if !candidates.contains(&github) {
             candidates.push(github);
@@ -708,6 +784,20 @@ pub async fn resolve_reachable_pack_url_with(
 /// stalled uplink fails the whole update before the installer even starts.
 const MANIFEST_FALLBACK_BASE: &str =
     "https://github.com/Blockfield/blockfield-pack-mirror/releases/download/manifest";
+
+const RU_RELAY_MANIFEST_BASE: &str = "https://pack-ru.blockfield.pro";
+
+/// RU relay mirror for a `blockfield.pro` manifest URL when the direct origin is blocked.
+pub fn ru_relay_manifest_fallback(url: &str) -> Option<String> {
+    let path = match url.strip_prefix("https://blockfield.pro/")? {
+        "launcher.json" => "launcher.json",
+        "pack.toml" => "pack.toml",
+        "workshop-pack/launcher.json" => "workshop-pack/launcher.json",
+        "workshop-pack/pack.toml" => "workshop-pack/pack.toml",
+        _ => return None,
+    };
+    Some(format!("{RU_RELAY_MANIFEST_BASE}/{path}"))
+}
 
 /// GitHub fallback for a pack-host manifest URL, if it has a stable copy.
 pub fn github_manifest_fallback(url: &str) -> Option<String> {
@@ -779,6 +869,60 @@ mod tests {
         assert_eq!(
             github_manifest_fallback("http://localhost:8080/launcher.json"),
             None
+        );
+        assert_eq!(
+            ru_relay_manifest_fallback("https://blockfield.pro/launcher.json").as_deref(),
+            Some("https://pack-ru.blockfield.pro/launcher.json")
+        );
+        assert_eq!(
+            ru_relay_manifest_fallback("https://blockfield.pro/workshop-pack/pack.toml").as_deref(),
+            Some("https://pack-ru.blockfield.pro/workshop-pack/pack.toml")
+        );
+        assert_eq!(
+            ru_relay_manifest_fallback("http://localhost:8080/launcher.json"),
+            None
+        );
+    }
+
+    #[test]
+    fn effective_routes_validates_dedupes_and_falls_back_to_server() {
+        let mut info = test_info("https://blockfield.pro/pack.toml", &[]);
+        assert_eq!(info.effective_routes().len(), 1);
+        assert_eq!(info.effective_routes()[0].id, "ua");
+
+        info.routes = vec![
+            ServerRoute {
+                id: "UA".into(),
+                label: "UA".into(),
+                server: "raknet;play.blockfield.pro:25566".into(),
+                skins: Some("https://skins.blockfield.pro".into()),
+            },
+            ServerRoute {
+                id: "ua".into(),
+                label: "Duplicate".into(),
+                server: "raknet;dup.blockfield.pro:25566".into(),
+                skins: None,
+            },
+            ServerRoute {
+                id: "bad".into(),
+                label: "Bad".into(),
+                server: "not a host!!".into(),
+                skins: None,
+            },
+            ServerRoute {
+                id: "ru".into(),
+                label: "RU".into(),
+                server: "raknet;ru.blockfield.pro:25566".into(),
+                skins: Some("https://skins-ru.blockfield.pro".into()),
+            },
+        ];
+        let routes = info.effective_routes();
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0].id, "ua");
+        assert_eq!(routes[1].id, "ru");
+        assert_eq!(
+            routes[1].skins.as_deref(),
+            Some("https://skins-ru.blockfield.pro")
         );
     }
 
@@ -960,6 +1104,7 @@ mod tests {
         LauncherInfo {
             pack: pack.to_string(),
             server: "x".to_string(),
+            routes: Vec::new(),
             skins: None,
             installer: artifact("https://example.invalid/a.jar", None),
             bootstrap: artifact("https://example.invalid/b.jar", None),

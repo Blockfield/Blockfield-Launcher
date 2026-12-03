@@ -71,6 +71,7 @@ fn fixed_config() -> LauncherConfig {
         post_exit_command: "echo post".into(),
         hide_while_playing: true,
         discord_presence: false,
+        server_route: String::new(),
         skin_password: "old".into(),
         skin_username: "OldName".into(),
     }

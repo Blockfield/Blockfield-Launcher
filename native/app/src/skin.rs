@@ -247,12 +247,7 @@ impl SkinController {
         let cape_path = key.cape_path;
         let slim = key.slim;
         live.handle.spawn(async move {
-            let skins_base = state
-                .pack
-                .read()
-                .await
-                .as_ref()
-                .and_then(|pack| pack.info.skins.clone());
+            let skins_base = launcher_app::status_ops::active_skins_base(&state).await;
             let skin_arg = (!skin_path.trim().is_empty()).then(|| skin_path.clone());
             let cape_arg = (!cape_path.trim().is_empty()).then(|| cape_path.clone());
             let result =

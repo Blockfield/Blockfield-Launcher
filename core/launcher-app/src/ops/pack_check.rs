@@ -446,6 +446,7 @@ mod tests {
                         source: None,
                     },
                     java: Default::default(),
+                    routes: Vec::new(),
                     skins: None,
                     pack_mirrors: Vec::new(),
                 },
@@ -487,6 +488,7 @@ mod tests {
                 source: None,
             },
             java: Default::default(),
+            routes: Vec::new(),
             skins: None,
             pack_mirrors: Vec::new(),
         };
