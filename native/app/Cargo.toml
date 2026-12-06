@@ -36,6 +36,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Native file pickers (game dir, java, skin/cape PNG): same rfd line the
 # Tauri dialog plugin already pulls in, Windows+Linux only like the shell.
 rfd = "0.16"
+# OS locale for the first-run launcher language; already in the tree through Slint.
+sys-locale = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # D-Bus session-bus single-instance election, same mechanism as the shipping

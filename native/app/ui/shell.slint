@@ -55,8 +55,8 @@ component ProfileSwitch inherits Rectangle {
     in property <bool> enabled: true;
     callback select(bool);
     accessible-role: groupbox;
-    accessible-label: "Профиль";
-    accessible-value: root.workshop ? "Мастерская" : "Игра";
+    accessible-label: @tr("Профиль");
+    accessible-value: root.workshop ? @tr("Мастерская") : @tr("Игра");
     height: Math.round(36px / 1phx) * 1phx;
     width: Math.ceil((row.preferred-width + 2 * row.x) / 1phx) * 1phx;
     background: Tokens.card;
@@ -72,7 +72,7 @@ component ProfileSwitch inherits Rectangle {
         alignment: start;
         ProfileSegment {
             height: row.height;
-            text: "ИГРА";
+            text: @tr("ИГРА");
             selected: !root.workshop;
             show-dot: !root.workshop;
             enabled: root.enabled;
@@ -84,7 +84,7 @@ component ProfileSwitch inherits Rectangle {
         }
         ProfileSegment {
             height: row.height;
-            text: "МАСТЕРСКАЯ";
+            text: @tr("МАСТЕРСКАЯ");
             selected: root.workshop;
             show-dot: root.workshop;
             enabled: root.enabled;
@@ -149,7 +149,7 @@ export component WindowChrome inherits Rectangle {
             dev-text := Text {
                 x: 8px;
                 height: parent.height;
-                text: "DEV · ТЕСТОВАЯ СБОРКА";
+                text: @tr("DEV · ТЕСТОВАЯ СБОРКА");
                 color: Tokens.background;
                 font-size: Tokens.text-small;
                 font-weight: Tokens.weight-medium;
@@ -162,9 +162,9 @@ export component WindowChrome inherits Rectangle {
             width: 104px;
             height: 24px;
             spacing: 4px;
-            ChromeButton { label: "Свернуть"; icon: @image-url("../assets/icons/minus.svg"); clicked => { root.minimize(); } }
-            ChromeButton { label: "Развернуть / восстановить"; icon: @image-url("../assets/icons/square.svg"); icon-size: 10px; clicked => { root.maximize(); } }
-            ChromeButton { label: "Закрыть"; icon: @image-url("../assets/icons/x.svg"); destructive: true; clicked => { root.request-close(); } }
+            ChromeButton { label: @tr("Свернуть"); icon: @image-url("../assets/icons/minus.svg"); clicked => { root.minimize(); } }
+            ChromeButton { label: @tr("Развернуть / восстановить"); icon: @image-url("../assets/icons/square.svg"); icon-size: 10px; clicked => { root.maximize(); } }
+            ChromeButton { label: @tr("Закрыть"); icon: @image-url("../assets/icons/x.svg"); destructive: true; clicked => { root.request-close(); } }
         }
     }
     Rectangle {
@@ -348,13 +348,13 @@ export component Shell inherits Rectangle {
                 y: 16px;
                 width: cmd-err-close-text.preferred-width;
                 height: 18px;
-                label: "Закрыть";
+                label: @tr("Закрыть");
                 clicked => { root.command-error = ""; }
                 cmd-err-close-text := Text {
                     x: 0px;
                     y: 0px;
                     height: parent.height;
-                    text: "Закрыть";
+                    text: @tr("Закрыть");
                     font-size: 12px;
                     color: parent.hovered ? Tokens.primary : Tokens.foreground;
                     vertical-alignment: center;
@@ -381,7 +381,7 @@ export component Shell inherits Rectangle {
             spacing: 12px;
             alignment: start;
             version-button := ActionArea {
-                label: "Открыть обновление лаунчера";
+                label: @tr("Открыть обновление лаунчера");
                 width: version-row.preferred-width;
                 height: 24px;
                 clicked => { root.launcher-update(); }
@@ -432,7 +432,7 @@ export component Shell inherits Rectangle {
             spacing: 12px;
             alignment: start;
             support-button := ActionArea {
-                label: "Поддержка Blockfield в Discord";
+                label: @tr("Поддержка Blockfield в Discord");
                 width: support-text.preferred-width + 17px;
                 height: 15px;
                 clicked => { root.support(); }

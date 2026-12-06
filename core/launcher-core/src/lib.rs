@@ -4,6 +4,7 @@ pub mod errors;
 pub mod fmt;
 pub mod game;
 pub mod host_env;
+pub mod i18n;
 pub mod roles;
 pub mod rooms;
 pub mod validate;

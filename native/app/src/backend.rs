@@ -199,13 +199,23 @@ fn initial_main_data() -> MainData {
 
 /// Maps canonical site role names to Tauri Shell's uppercase badge labels (`App.tsx:31-36`).
 pub fn role_label(role: Option<&str>) -> &'static str {
+    use launcher_core::tr;
     match role {
-        Some("owner") => "ВЛАДЕЛЕЦ",
-        Some("admin") => "АДМИНИСТРАТОР",
-        Some("moderator") => "МОДЕРАТОР",
-        Some("builder") => "СТРОИТЕЛЬ",
-        _ => "ИГРОК",
+        Some("owner") => tr!("ВЛАДЕЛЕЦ", "ВЛАСНИК", "OWNER"),
+        Some("admin") => tr!("АДМИНИСТРАТОР", "АДМІНІСТРАТОР", "ADMIN"),
+        Some("moderator") => tr!("МОДЕРАТОР", "МОДЕРАТОР", "MODERATOR"),
+        Some("builder") => tr!("СТРОИТЕЛЬ", "БУДІВЕЛЬНИК", "BUILDER"),
+        _ => tr!("ИГРОК", "ГРАВЕЦЬ", "PLAYER"),
     }
+}
+
+thread_local! {
+    /// Last role code from the stats lookup, so a language switch can relabel the badge.
+    static ROLE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn relabel_role(app: &AppWindow) {
+    ROLE.with(|role| app.set_role(role_label(role.borrow().as_deref()).into()));
 }
 
 /// Extract `profile.role` from a `stats_player` payload.
@@ -268,6 +278,7 @@ pub fn apply_role_outcome(app: &AppWindow, outcome: &crate::stats::StatsOutcome)
     let role = extract_player_role(outcome.data.as_ref());
     let can_workshop = has_workshop_access(role.as_deref());
     app.set_role(role_label(role.as_deref()).into());
+    ROLE.with(|cell| *cell.borrow_mut() = role.clone());
     let mut data = app.get_main_data();
     data.can_workshop = can_workshop;
     data.profile_blocked = data.profile_changing
@@ -292,6 +303,7 @@ impl Backend {
             crate::stats::wire_fixtures(app);
             crate::settings_fixtures::defaults(app);
             crate::settings_tabs::wire(app, None);
+            crate::lang::wire(app, None);
             return;
         };
         let weak = app.as_weak();
@@ -838,6 +850,10 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
         let _ = weak.upgrade_in_event_loop(move |app| {
             crate::settings_tabs::apply_response(&app, &settings);
             crate::settings_tabs::wire(
+                &app,
+                Some((settings_state.clone(), settings_handle.clone())),
+            );
+            crate::lang::wire(
                 &app,
                 Some((settings_state.clone(), settings_handle.clone())),
             );

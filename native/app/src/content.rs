@@ -7,19 +7,65 @@ use slint::{ModelRc, SharedString, VecModel, Weak};
 use tokio::runtime::Handle;
 
 use crate::{AppWindow, MainFeature};
+use launcher_core::tr;
 
-pub const LANG: &str = "ru";
+/// Content language: the launcher language picked by the player.
+pub fn lang() -> &'static str {
+    launcher_core::i18n::current().code()
+}
 
 const DEFAULT_CHROME_TITLE: &str = "BLOCKFIELD LAUNCHER";
-const DEFAULT_BRAND_SUBTITLE: &str = "КОМАНДНЫЕ БОИ";
-const DEFAULT_SUPPORT_LABEL: &str = "ПОДДЕРЖКА";
-const DEFAULT_NETWORK_LABEL: &str = "АККАУНТ BLOCKFIELD";
 const DEFAULT_SEASON: &str = "Minecraft 1.21.1 · Fabric";
-const DEFAULT_DESCRIPTION: &str = "Командные бои с захватом точек. Выбирайте доступный класс и снаряжение, занимайте позиции и сохраняйте билеты своей команды.";
-const DEFAULT_SERVER_NAME: &str = "BLOCKFIELD · ОСНОВНОЙ";
-const DEFAULT_UPDATE_DESCRIPTION: &str =
-    "Лаунчер скачает обновления и проверит файлы игры. Дождитесь завершения перед запуском.";
-const DEFAULT_SETTINGS_PREFERENCES: &str = "/ ПАРАМЕТРЫ ЛАУНЧЕРА";
+
+fn default_brand_subtitle() -> &'static str {
+    tr!("КОМАНДНЫЕ МАТЧИ", "КОМАНДНІ МАТЧІ", "TEAM MATCHES")
+}
+fn default_support_label() -> &'static str {
+    tr!("ПОДДЕРЖКА", "ПІДТРИМКА", "SUPPORT")
+}
+pub fn default_network_label() -> &'static str {
+    tr!(
+        "АККАУНТ BLOCKFIELD",
+        "АКАУНТ BLOCKFIELD",
+        "BLOCKFIELD ACCOUNT"
+    )
+}
+fn default_description() -> &'static str {
+    tr!(
+        "Командные матчи с захватом точек. Выбирай класс и снаряжение, занимай позиции и сохраняй билеты своей команды.",
+        "Командні матчі із захопленням точок. Обирай клас і спорядження, займай позиції й зберігай квитки своєї команди.",
+        "Team matches with capture points. Pick a class and loadout, take positions and keep your team's tickets."
+    )
+}
+fn default_server_name() -> &'static str {
+    tr!(
+        "BLOCKFIELD · ОСНОВНОЙ",
+        "BLOCKFIELD · ОСНОВНИЙ",
+        "BLOCKFIELD · MAIN"
+    )
+}
+fn default_update_description() -> &'static str {
+    tr!(
+        "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском.",
+        "Лаунчер завантажить оновлення й перевірить файли гри. Дочекайся завершення перед запуском.",
+        "The launcher downloads updates and verifies the game files. Wait for it to finish before launching."
+    )
+}
+fn default_settings_preferences() -> &'static str {
+    tr!(
+        "/ ПАРАМЕТРЫ ЛАУНЧЕРА",
+        "/ ПАРАМЕТРИ ЛАУНЧЕРА",
+        "/ LAUNCHER PREFERENCES"
+    )
+}
+
+pub fn nav_labels() -> [&'static str; 4] {
+    tr!(
+        ["ИГРАТЬ", "ОБНОВЛЕНИЯ", "ТОП", "НАСТРОЙКИ"],
+        ["ГРАТИ", "ОНОВЛЕННЯ", "ТОП", "НАЛАШТУВАННЯ"],
+        ["PLAY", "UPDATES", "TOP", "SETTINGS"]
+    )
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedContent {
@@ -75,7 +121,11 @@ pub fn default_brand() -> String {
 }
 
 pub fn launcher_version_label() -> String {
-    format!("ЛАУНЧЕР v{}", env!("CARGO_PKG_VERSION"))
+    tr!(
+        format!("ЛАУНЧЕР v{}", env!("CARGO_PKG_VERSION")),
+        format!("ЛАУНЧЕР v{}", env!("CARGO_PKG_VERSION")),
+        format!("LAUNCHER v{}", env!("CARGO_PKG_VERSION"))
+    )
 }
 
 /// `contentText` (`src/lib/content.ts:26-31`): first non-whitespace string at `keys`.
@@ -113,28 +163,82 @@ pub fn localized_content_text<'a>(
 }
 
 pub fn default_features() -> Vec<MainFeature> {
-    vec![
-        MainFeature {
-            icon: "flag".into(),
-            title: "ЗАХВАТ ТОЧЕК".into(),
-            description: "Сражайтесь за контроль точек и сохраняйте билеты своей команды.".into(),
-        },
-        MainFeature {
-            icon: "swords".into(),
-            title: "КЛАССЫ".into(),
-            description: "Штурмовик и марксман. Доступность инженера, снайпера и оператора FPV зависит от настроек и числа игроков.".into(),
-        },
-        MainFeature {
-            icon: "crosshair".into(),
-            title: "СНАРЯЖЕНИЕ".into(),
-            description: "Выбирайте комплект оружия из вариантов, доступных вашему классу.".into(),
-        },
-        MainFeature {
-            icon: "gamepad-2".into(),
-            title: "ИГРОВОЕ МЕНЮ".into(),
-            description: "Выбирайте режим, класс и точку высадки через планшет в игре.".into(),
-        },
-    ]
+    let items: [(&str, &str, &str); 4] = tr!(
+        [
+            (
+                "flag",
+                "ЗАХВАТ ТОЧЕК",
+                "Удерживай точки и сохраняй билеты своей команды."
+            ),
+            (
+                "swords",
+                "КЛАССЫ",
+                "Штурмовик и марксман. Инженер, снайпер и оператор FPV зависят от настроек матча и числа игроков."
+            ),
+            (
+                "crosshair",
+                "СНАРЯЖЕНИЕ",
+                "Выбери комплект оружия, доступный твоему классу."
+            ),
+            (
+                "gamepad-2",
+                "ИГРОВОЕ МЕНЮ",
+                "Режим, класс и точку высадки выбирай на планшете в игре."
+            ),
+        ],
+        [
+            (
+                "flag",
+                "ЗАХОПЛЕННЯ ТОЧОК",
+                "Утримуй точки й зберігай квитки своєї команди."
+            ),
+            (
+                "swords",
+                "КЛАСИ",
+                "Штурмовик і марксман. Інженер, снайпер і оператор FPV залежать від налаштувань матчу та кількості гравців."
+            ),
+            (
+                "crosshair",
+                "СПОРЯДЖЕННЯ",
+                "Обери комплект зброї, доступний твоєму класу."
+            ),
+            (
+                "gamepad-2",
+                "ІГРОВЕ МЕНЮ",
+                "Режим, клас і точку висадки обирай на планшеті в грі."
+            ),
+        ],
+        [
+            (
+                "flag",
+                "CAPTURE POINTS",
+                "Hold control points and keep your team's tickets."
+            ),
+            (
+                "swords",
+                "CLASSES",
+                "Assault and marksman. Engineer, sniper and FPV operator depend on match settings and player count."
+            ),
+            (
+                "crosshair",
+                "LOADOUT",
+                "Pick a weapon kit available to your class."
+            ),
+            (
+                "gamepad-2",
+                "GAME MENU",
+                "Pick the mode, class and drop point on the in-game tablet."
+            ),
+        ]
+    );
+    items
+        .into_iter()
+        .map(|(icon, title, description)| MainFeature {
+            icon: icon.into(),
+            title: title.into(),
+            description: description.into(),
+        })
+        .collect()
 }
 
 pub fn resolve_features(content: Option<&Value>, lang: &str) -> Vec<MainFeature> {
@@ -205,7 +309,7 @@ pub fn resolve(content: Option<&Value>, lang: &str) -> ResolvedContent {
             "content.brandSubtitle",
             &["brandSubtitle", "brand_subtitle"],
         )
-        .unwrap_or(DEFAULT_BRAND_SUBTITLE)
+        .unwrap_or(default_brand_subtitle())
         .to_owned(),
         support_label: localized_content_text(
             content,
@@ -213,7 +317,7 @@ pub fn resolve(content: Option<&Value>, lang: &str) -> ResolvedContent {
             "content.supportLabel",
             &["supportLabel", "support_label"],
         )
-        .unwrap_or(DEFAULT_SUPPORT_LABEL)
+        .unwrap_or(default_support_label())
         .to_owned(),
         server_ip: content_text(content, &["serverIp", "server_ip"])
             .unwrap_or(&server_ip_fallback)
@@ -230,7 +334,7 @@ pub fn resolve(content: Option<&Value>, lang: &str) -> ResolvedContent {
             .unwrap_or(DEFAULT_SEASON)
             .to_owned(),
         description: localized_content_text(content, lang, "content.description", &["description"])
-            .unwrap_or(DEFAULT_DESCRIPTION)
+            .unwrap_or(default_description())
             .to_owned(),
         server_name: localized_content_text(
             content,
@@ -238,7 +342,7 @@ pub fn resolve(content: Option<&Value>, lang: &str) -> ResolvedContent {
             "content.serverName",
             &["serverName", "server_name"],
         )
-        .unwrap_or(DEFAULT_SERVER_NAME)
+        .unwrap_or(default_server_name())
         .to_owned(),
         update_description: localized_content_text(
             content,
@@ -246,7 +350,7 @@ pub fn resolve(content: Option<&Value>, lang: &str) -> ResolvedContent {
             "content.updateDescription",
             &["updateDescription", "update_description"],
         )
-        .unwrap_or(DEFAULT_UPDATE_DESCRIPTION)
+        .unwrap_or(default_update_description())
         .to_owned(),
         settings_preferences: localized_content_text(
             content,
@@ -254,7 +358,7 @@ pub fn resolve(content: Option<&Value>, lang: &str) -> ResolvedContent {
             "content.settingsPreferences",
             &["settingsPreferences", "settings_preferences"],
         )
-        .unwrap_or(DEFAULT_SETTINGS_PREFERENCES)
+        .unwrap_or(default_settings_preferences())
         .to_owned(),
         features: resolve_features(content, lang),
     }
@@ -263,22 +367,39 @@ pub fn resolve(content: Option<&Value>, lang: &str) -> ResolvedContent {
 /// Apply Tauri-identical non-fixture defaults for real `Backend::Core` runs.
 pub fn apply_shell_defaults(app: &AppWindow) {
     app.set_username("—".into());
-    app.set_role("ИГРОК".into());
-    app.set_launcher_label(launcher_version_label().into());
-    app.set_network_label(DEFAULT_NETWORK_LABEL.into());
+    app.set_role(crate::backend::role_label(None).into());
     app.set_update_data(crate::update::default_data());
     app.set_launcher_update_data(crate::update::default_launcher_data());
+    apply_language_texts(app);
+}
+
+/// Shell labels and server content that depend on the launcher language; runs again on switch.
+pub fn apply_language_texts(app: &AppWindow) {
+    app.set_launcher_label(launcher_version_label().into());
+    app.set_network_label(default_network_label().into());
     app.set_nav_labels(ModelRc::new(VecModel::from(
-        ["ИГРАТЬ", "ОБНОВЛЕНИЯ", "ТОП", "НАСТРОЙКИ"]
-            .map(SharedString::from)
-            .to_vec(),
+        nav_labels().map(SharedString::from).to_vec(),
     )));
-    apply_cached_or_default(app);
+    let raw = raw_cache()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let resolved = resolve(raw.as_ref(), lang());
+    if raw.is_some() {
+        *cache().write().unwrap_or_else(|e| e.into_inner()) = Some(resolved.clone());
+    }
+    apply_resolved(app, &resolved);
 }
 
 pub fn apply_cached_or_default(app: &AppWindow) {
-    let resolved = cached().unwrap_or_else(|| resolve(None, LANG));
+    let resolved = cached().unwrap_or_else(|| resolve(None, lang()));
     apply_resolved(app, &resolved);
+}
+
+/// Last fetched content JSON, kept so a language switch re-resolves it without a refetch.
+fn raw_cache() -> &'static RwLock<Option<Value>> {
+    static RAW: OnceLock<RwLock<Option<Value>>> = OnceLock::new();
+    RAW.get_or_init(|| RwLock::new(None))
 }
 
 pub fn apply_resolved(app: &AppWindow, resolved: &ResolvedContent) {
@@ -322,7 +443,8 @@ pub fn spawn_fetch(weak: Weak<AppWindow>, handle: &Handle) {
         let Some(raw) = fetch_from_base(&base).await else {
             return;
         };
-        let resolved = resolve(Some(&raw), LANG);
+        let resolved = resolve(Some(&raw), lang());
+        *raw_cache().write().unwrap_or_else(|e| e.into_inner()) = Some(raw);
         *cache().write().unwrap_or_else(|e| e.into_inner()) = Some(resolved.clone());
         let _ = weak.upgrade_in_event_loop(move |app| {
             apply_resolved(&app, &resolved);

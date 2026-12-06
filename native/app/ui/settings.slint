@@ -11,6 +11,8 @@ import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
 import { SkinPreview } from "../../skin3d/src/slint_preview.slint";
 import { LauncherUpdatePanel, LauncherUpdateData } from "update.slint";
 import { DevPanel, DevData } from "dev.slint";
+import { LinkButton } from "forms.slint";
+import { LangSwitch, SiteLinks } from "lang.slint";
 
 component SettingsScroll inherits Rectangle {
     in property <length> content-height;
@@ -287,14 +289,14 @@ export component SettingsScreen inherits Rectangle {
                             y: 0px;
                             width: parent.width;
                             icon: @image-url("../assets/icons/shirt.svg");
-                            label: "СКИН";
-                            hint: ["PNG 64×64. Без загрузки на сервере", "остаётся скин лицензионного аккаунта с", "таким ником."];
+                            label: @tr("СКИН");
+                            hint: [@tr("PNG 64×64. Пока ты не загрузишь свой,"), @tr("на сервере остаётся скин лицензионного"), @tr("аккаунта с таким ником.")];
                             row-height: root.skin-row-height;
                             EditablePath {
                                 x: 0px;
                                 y: (parent.height - 24px - root.edge - self.height) / 2;
                                 width: parent.width - 284px;
-                                label: "СКИН";
+                                label: @tr("СКИН");
                                 marks-dirty: false;
                                 value <=> root.skin-path;
                                 edited => { root.skin-message = ""; }
@@ -305,14 +307,14 @@ export component SettingsScreen inherits Rectangle {
                             y: root.skin-row-height;
                             width: parent.width;
                             icon: @image-url("../assets/icons/shirt.svg");
-                            label: "ПЛАЩ";
-                            hint: ["PNG 64×32. Необязательно."];
+                            label: @tr("ПЛАЩ");
+                            hint: [@tr("PNG 64×32. Необязательно.")];
                             row-height: root.cape-row-height;
                             EditablePath {
                                 x: 0px;
                                 y: (parent.height - 24px - root.edge - self.height) / 2;
                                 width: parent.width - 284px;
-                                label: "ПЛАЩ";
+                                label: @tr("ПЛАЩ");
                                 marks-dirty: false;
                                 value <=> root.cape-path;
                                 edited => { root.skin-message = ""; }
@@ -323,16 +325,16 @@ export component SettingsScreen inherits Rectangle {
                             y: root.skin-row-height + root.cape-row-height;
                             width: parent.width;
                             icon: @image-url("../assets/icons/user-round.svg");
-                            label: "ТОНКИЕ РУКИ";
-                            hint: ["Модель Alex (3px) вместо Steve (4px)."];
+                            label: @tr("ТОНКИЕ РУКИ");
+                            hint: [@tr("Для скинов с узкими руками.")];
                             row-height: root.model-row-height;
                             SettingsToggle {
                                 x: 0px;
                                 y: (parent.height - 24px - root.edge - self.height) / 2;
-                                label: "ТОНКИЕ РУКИ";
+                                label: @tr("ТОНКИЕ РУКИ");
                                 on: root.slim;
-                                on-label: "ВКЛ";
-                                off-label: "ВЫКЛ";
+                                on-label: @tr("ВКЛ");
+                                off-label: @tr("ВЫКЛ");
                                 toggled(value) => { root.toggle-slim(value); }
                             }
                         }
@@ -343,7 +345,7 @@ export component SettingsScreen inherits Rectangle {
                             upload-button := SettingsButton {
                                 x: parent.width - self.width;
                                 y: 12px;
-                                text: root.skin-busy ? "ЗАГРУЗКА..." : "ЗАГРУЗИТЬ";
+                                text: root.skin-busy ? @tr("ЗАГРУЗКА…") : @tr("ЗАГРУЗИТЬ");
                                 icon: @image-url("../assets/icons/upload.svg");
                                 primary: true;
                                 enabled: (root.skin-path != "" || root.cape-path != "") && !root.skin-busy;
@@ -386,7 +388,7 @@ export component SettingsScreen inherits Rectangle {
                             drag-state(active) => { root.drag-state(active); }
                             drag-by(dx, dy) => { root.drag-by(dx, dy); }
                             accessible-role: image;
-                            accessible-label: "Анимированный скин Minecraft; вращайте перетаскиванием";
+                            accessible-label: @tr("Анимированный скин Minecraft, вращается перетаскиванием");
                         }
                         Text {
                             x: 8px + root.edge;
@@ -411,7 +413,7 @@ export component SettingsScreen inherits Rectangle {
                         x: 0px;
                         y: 0px;
                         width: parent.width;
-                        height: parent.height - (root.dev-data.server != "" ? 120px : 0px);
+                        height: parent.height - legal.height - 8px - (root.dev-data.server != "" ? 120px : 0px);
                         data: root.launcher-data;
                         check => { root.check(); }
                         install => { root.install(); }
@@ -422,6 +424,43 @@ export component SettingsScreen inherits Rectangle {
                         y: update-panel.y + update-panel.height + 8px;
                         width: parent.width;
                         data: root.dev-data;
+                    }
+                    // Mojang's notice stays verbatim in English (owner decision L6); other
+                    // languages add a translation below it.
+                    legal := Rectangle {
+                        x: 0px;
+                        y: parent.height - self.height;
+                        width: parent.width;
+                        height: 24px + notice.preferred-height + (LangSwitch.current != "en" ? notice-tr.preferred-height + 2px : 0px);
+                        HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            height: 19px;
+                            spacing: 20px;
+                            alignment: start;
+                            LinkButton { text: @tr("Политика конфиденциальности"); clicked => { SiteLinks.open("privacy"); } }
+                            LinkButton { text: @tr("Условия использования"); clicked => { SiteLinks.open("terms"); } }
+                        }
+                        notice := Text {
+                            x: 0px;
+                            y: 26px;
+                            width: parent.width;
+                            text: "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.";
+                            font-size: 10px;
+                            letter-spacing: 0.6px;
+                            color: Tokens.muted-foreground;
+                            wrap: word-wrap;
+                        }
+                        notice-tr := Text {
+                            visible: LangSwitch.current != "en";
+                            x: 0px;
+                            y: notice.y + notice.preferred-height + 2px;
+                            width: parent.width;
+                            text: @tr("Неофициальный продукт Minecraft. Не одобрен Mojang или Microsoft и не связан с ними.");
+                            font-size: 10px;
+                            color: Tokens.muted-foreground;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }
@@ -441,7 +480,7 @@ export component SettingsScreen inherits Rectangle {
                     save-button := FormButton {
                         x: parent.width - self.width; y: (parent.height - 40px) / 2;
                         footer: true; busy: SettingsForm.saving;
-                        text: SettingsForm.saving ? "СОХРАНЕНИЕ..." : SettingsForm.saved ? "СОХРАНЕНО" : "СОХРАНИТЬ";
+                        text: SettingsForm.saving ? @tr("СОХРАНЕНИЕ…") : SettingsForm.saved ? @tr("СОХРАНЕНО") : @tr("СОХРАНИТЬ");
                         icon: @image-url("../assets/icons/save.svg"); horizontal-padding: 24px;
                         primary: SettingsForm.dirty;
                         enabled: SettingsForm.dirty && !SettingsForm.saving && !SettingsForm.blocked;
@@ -454,7 +493,7 @@ export component SettingsScreen inherits Rectangle {
                     }
                     FormButton {
                         x: footer-error.x - 12px - self.width; y: (parent.height - 40px) / 2;
-                        text: "СБРОС"; footer: true; horizontal-padding: 20px; clicked => { SettingsForm.reset(); }
+                        text: @tr("СБРОС"); footer: true; horizontal-padding: 20px; clicked => { SettingsForm.reset(); }
                     }
                 }
             }

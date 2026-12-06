@@ -69,8 +69,27 @@ pub fn seed_game_options(game_dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(game_dir)?;
     std::fs::write(
         path,
-        "fullscreen:true\nrenderDistance:20\nsimulationDistance:20\n",
+        format!(
+            "fullscreen:true\nrenderDistance:20\nsimulationDistance:20\nlang:{}\n",
+            launcher_core::i18n::current().game_code()
+        ),
     )
+}
+
+/// The player picked a language in the launcher: the game follows it from the next start.
+/// Only the `lang:` line changes; a missing file is seeded on first launch instead.
+pub fn set_game_language(game_dir: &Path, code: &str) -> std::io::Result<()> {
+    let path = game_dir.join("options.txt");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|line| !line.starts_with("lang:"))
+        .map(String::from)
+        .collect();
+    lines.push(format!("lang:{code}"));
+    std::fs::write(path, lines.join("\n") + "\n")
 }
 
 /// Launch-time staleness verdict: Some PACK_STALE string when the installed pack
@@ -1397,6 +1416,13 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&options).unwrap(),
             "renderDistance:8\n"
+        );
+
+        std::fs::write(&options, "renderDistance:8\nlang:ru_ru\n").unwrap();
+        set_game_language(&dir, "uk_ua").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&options).unwrap(),
+            "renderDistance:8\nlang:uk_ua\n"
         );
 
         std::fs::remove_dir_all(dir).unwrap();

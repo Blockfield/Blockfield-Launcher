@@ -42,7 +42,7 @@ component RamSlider inherits Rectangle {
         root.set-value(root.minimum + Math.round((root.maximum - root.minimum) * x / Math.max(1px, bar.width)));
     }
     accessible-role: slider;
-    accessible-label: "Выделенная память, ГБ";
+    accessible-label: @tr("Выделенная память, ГБ");
     accessible-value: "\{root.value}";
     height: 36px;
     bar := Rectangle {
@@ -138,8 +138,8 @@ export component FirstRunScreen inherits Rectangle {
         alignment: center;
         spacing: 16px;
         AuthHeader {
-            title: "ПЕРВЫЙ ЗАПУСК";
-            hint: "Проверьте параметры игры. Их можно изменить позже в настройках.";
+            title: @tr("ПЕРВЫЙ ЗАПУСК");
+            hint: @tr("Проверь параметры игры. Их можно изменить позже в настройках.");
         }
         Rectangle {
             background: Tokens.card;
@@ -152,37 +152,37 @@ export component FirstRunScreen inherits Rectangle {
                 width: parent.width - 42px;
                 FieldRow {
                     icon: @image-url("../assets/icons/folder.svg");
-                    label: "ПАПКА ИГРЫ";
-                    hint: "Рекомендуемое значение по умолчанию — можно изменить.";
+                    label: @tr("ПАПКА ИГРЫ");
+                    hint: @tr("Рекомендуемая папка, можно изменить.");
                     AuthPathField {
                         width: 100%;
-                        label: "Папка игры";
+                        label: @tr("Папка игры");
                         value <=> root.game-dir;
                         browse => { root.browse-dir(); }
                     }
                 }
                 FieldRow {
                     icon: @image-url("../assets/icons/coffee.svg");
-                    label: "СРЕДА JAVA";
-                    hint: "Путь необязателен — лаунчер выберет Java автоматически.";
+                    label: @tr("СРЕДА JAVA");
+                    hint: @tr("Необязательно: лаунчер выберет Java сам.");
                     AuthPathField {
                         width: 100%;
                         label: "Java";
-                        placeholder: "Автоматически";
+                        placeholder: @tr("Автоматически");
                         value <=> root.java-path;
                         browse => { root.browse-java(); }
                     }
                 }
                 ram-row := FieldRow {
                     icon: @image-url("../assets/icons/cpu.svg");
-                    label: "ВЫДЕЛЕНИЕ RAM";
-                    hint: "\{root.ram} ГБ выделено · по умолчанию 4 ГБ";
+                    label: @tr("ВЫДЕЛЕНИЕ RAM");
+                    hint: @tr("Выделено {} ГБ · по умолчанию 4 ГБ", root.ram);
                     content-height: root.maxram < 2 ? 40px : 103px;
                     last: true;
                     if root.maxram < 2: Text {
                         x: 0px;
                         width: 100%;
-                        text: "Недостаточно памяти: для игры нужно выделить минимум 2 ГБ.";
+                        text: @tr("Недостаточно памяти: игре нужно минимум 2 ГБ.");
                         font-size: 11px;
                         color: #c98b8b;
                         vertical-alignment: center;
@@ -197,7 +197,7 @@ export component FirstRunScreen inherits Rectangle {
                             x: 0px;
                             y: 0px;
                             icon: @image-url("../assets/icons/minus.svg");
-                            tip: "Уменьшить память";
+                            tip: @tr("Уменьшить память");
                             enabled: root.ram > 2;
                             clicked => { root.ram -= 1; }
                         }
@@ -213,7 +213,7 @@ export component FirstRunScreen inherits Rectangle {
                             x: parent.width - 128px;
                             y: 0px;
                             icon: @image-url("../assets/icons/plus.svg");
-                            tip: "Увеличить память";
+                            tip: @tr("Увеличить память");
                             enabled: root.ram < root.maxram;
                             clicked => { root.ram += 1; }
                         }
@@ -222,7 +222,7 @@ export component FirstRunScreen inherits Rectangle {
                             y: 0px;
                             width: 48px;
                             field-height: 36px;
-                            field-label: "Память, ГБ";
+                            field-label: @tr("Память, ГБ");
                             numeric: true;
                             text-color: Tokens.foreground;
                             value: "\{root.ram}";
@@ -255,7 +255,7 @@ export component FirstRunScreen inherits Rectangle {
                             y: 88px;
                             width: parent.width;
                             height: 15px;
-                            text: "Доступно для игры: 2–\{root.maxram} ГБ";
+                            text: @tr("Доступно для игры: 2–{} ГБ", root.maxram);
                             font-size: 10px;
                             color: #a89373;
                             horizontal-alignment: right;
@@ -272,7 +272,7 @@ export component FirstRunScreen inherits Rectangle {
         HorizontalLayout {
             alignment: end;
             FormButton {
-                text: "ПРОДОЛЖИТЬ";
+                text: @tr("ПРОДОЛЖИТЬ");
                 icon: @image-url("../assets/icons/arrow-right.svg");
                 busy: root.saving;
                 enabled: !root.saving && root.maxram >= 2;

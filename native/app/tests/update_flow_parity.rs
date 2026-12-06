@@ -404,7 +404,7 @@ fn test_f22_file_progress_hint_banner() {
     assert!(
         has_text(
             &app,
-            "Крупные файлы скачиваются дольше. Текущий файл, объём и зеркало показаны ниже."
+            "Крупные файлы скачиваются дольше. Текущий файл, объём и зеркало — ниже."
         ),
         "F22: files-mode downloading renders fileProgressHint banner"
     );

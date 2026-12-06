@@ -202,6 +202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let app = AppWindow::new()?;
+    blockfield_native::lang::apply(&app, blockfield_native::lang::startup(harness_run));
     let mut state = std::env::var("BLOCKFIELD_CAPTURE_STATE").unwrap_or_else(|_| "main".into());
     let mut scenario = "default".to_string();
     let mut capture_dir = None;

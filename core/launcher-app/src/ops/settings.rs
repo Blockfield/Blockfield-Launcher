@@ -71,6 +71,7 @@ pub fn save_settings(
         ram_mb: config.ram_mb,
         auto_update: config.auto_update,
         lang: config.lang,
+        ui_lang: config.ui_lang,
         pre_launch_command: config.pre_launch_command,
         post_exit_command: config.post_exit_command,
         hide_while_playing: config.hide_while_playing,

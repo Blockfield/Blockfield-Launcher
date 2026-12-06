@@ -127,10 +127,7 @@ fn main_pager_join_verify_and_status_contract() {
     assert_eq!(app.get_main_data().progress, -1);
     button(&app, "ПРОВЕРИТЬ ФАЙЛЫ").invoke_accessible_default_action();
     assert!(app.get_main_data().checking);
-    assert_eq!(
-        button(&app, "ПРОВЕРКА...").accessible_enabled(),
-        Some(false)
-    );
+    assert_eq!(button(&app, "ПРОВЕРКА…").accessible_enabled(), Some(false));
     assert_eq!(
         button(&app, "Войти в лобби").accessible_enabled(),
         Some(false)

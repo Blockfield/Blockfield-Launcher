@@ -58,6 +58,10 @@ pub struct LauncherConfig {
     /// Account `skin_password` belongs to, set once another account signs in; empty means `username`.
     #[serde(default)]
     pub skin_username: String,
+    /// Launcher and game language picked by the player ("ru", "uk", "en"). Empty until the
+    /// first start of a launcher that has the setting; the legacy `lang` field was never chosen.
+    #[serde(default)]
+    pub ui_lang: String,
 }
 
 impl Default for LauncherConfig {
@@ -100,6 +104,7 @@ impl Default for LauncherConfig {
             discord_presence: true,
             skin_password: String::new(),
             skin_username: String::new(),
+            ui_lang: String::new(),
         }
     }
 }

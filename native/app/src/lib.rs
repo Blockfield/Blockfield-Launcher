@@ -8,6 +8,7 @@ pub mod deep_link;
 pub mod e2e;
 pub mod fixtures;
 pub mod idle_self_check;
+pub mod lang;
 mod main_e2e;
 pub mod main_ops;
 pub mod pickers;

@@ -73,6 +73,7 @@ fn fixed_config() -> LauncherConfig {
         discord_presence: false,
         skin_password: "old".into(),
         skin_username: "OldName".into(),
+        ui_lang: "uk".into(),
     }
 }
 

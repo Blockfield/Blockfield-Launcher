@@ -513,6 +513,7 @@ dependencies = [
  "skin3d",
  "slint",
  "slint-build",
+ "sys-locale",
  "tar",
  "tauri-winres",
  "tempfile",

@@ -676,7 +676,7 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
         }
         _ => {
             data.phase = "downloading".into();
-            data.status_message = "ЗАГРУЗКА МОДПАКА".into();
+            data.status_message = "ЗАГРУЗКА ПАКА".into();
             data.can_cancel = true;
             data.progress = 42.5;
             data.file_index = 18;
