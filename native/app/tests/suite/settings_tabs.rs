@@ -38,7 +38,7 @@ fn settings_controls_commit_reset_validate_and_keep_edits_across_tabs() {
     form.invoke_change_password();
     assert_eq!(
         form.get_account_error(),
-        "Пароль слишком короткий — нужно не меньше 8 символов."
+        "Пароль слишком короткий: нужно не меньше 8 символов."
     );
     form.set_password("fixture-password".into());
     form.invoke_change_password();
@@ -124,7 +124,7 @@ fn settings_controls_commit_reset_validate_and_keep_edits_across_tabs() {
     form.invoke_save();
     assert_eq!(
         form.get_error(),
-        "Недостаточно памяти: для игры нужно выделить минимум 2 ГБ."
+        "Недостаточно памяти: игре нужно минимум 2 ГБ."
     );
     println!("PASS settings: keyboard, RAM, account, toggles, commands, save/reset/error");
 }

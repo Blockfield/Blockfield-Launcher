@@ -10,6 +10,7 @@
 //! is a silent no-op on both screens, exactly like Tauri's `if (selected)`
 //! guard; only FirstRun dialog *errors* surface in the UI, and `rfd` folds
 //! failures into `None`, so there is no error path to mirror here.
+use launcher_core::tr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{AppWindow, SettingsForm};
@@ -45,8 +46,13 @@ where
 }
 
 /// Tauri FirstRun/Settings error text for a failed browse.
-pub const BROWSE_ERROR: &str =
-    "Не удалось открыть выбор файла. Укажите путь вручную или повторите.";
+pub fn browse_error() -> &'static str {
+    tr!(
+        "Не удалось открыть выбор файла. Укажи путь вручную или повтори.",
+        "Не вдалося відкрити вибір файлу. Вкажи шлях вручну або повтори.",
+        "Couldn't open the file picker. Enter the path manually or try again."
+    )
+}
 
 const PACK_VERSION_MARKER: &str = ".blockfield-pack-version";
 const GAME_DIR_MARKERS: &[&str] = &[

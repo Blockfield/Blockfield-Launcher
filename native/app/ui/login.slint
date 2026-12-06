@@ -2,6 +2,7 @@ import { Tokens } from "tokens.slint";
 import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
 import { AuthHeader, FieldRow, FormButton, LinkButton, TextField } from "forms.slint";
 import { FormError } from "settings-inputs.slint";
+import { LangPicker } from "lang.slint";
 
 // Native port of src/app/components/LoginScreen.tsx: same titles, hints,
 // fields, icons, focus and mode toggle, driven by native/app/src/auth.rs.
@@ -25,6 +26,7 @@ export component LoginScreen inherits Rectangle {
     background: Tokens.background;
     TopoBackdrop { x: 0px; y: 0px; }
     GridBackdrop { x: 0px; y: 0px; intensity: 0.4; }
+    LangPicker { x: parent.width - self.width - 24px; y: 24px; }
     VerticalLayout {
         x: (parent.width - self.width) / 2;
         y: Math.max(24px, (parent.height - self.preferred-height) / 2);
@@ -33,8 +35,8 @@ export component LoginScreen inherits Rectangle {
         alignment: center;
         spacing: 16px;
         AuthHeader {
-            title: root.set-password ? "НОВЫЙ ПАРОЛЬ" : (root.mode == "register" ? "РЕГИСТРАЦИЯ" : "ВХОД");
-            hint: root.set-password ? "Лаунчер перенёс ваш аккаунт. Задайте свой пароль — он понадобится для входа на других устройствах." : "Войдите в аккаунт Blockfield или создайте новый — никнейм станет вашим именем в игре.";
+            title: root.set-password ? @tr("НОВЫЙ ПАРОЛЬ") : (root.mode == "register" ? @tr("РЕГИСТРАЦИЯ") : @tr("ВХОД"));
+            hint: root.set-password ? @tr("Аккаунт перенесён в новый лаунчер. Задай пароль, чтобы входить с других устройств.") : @tr("Войди в аккаунт Blockfield или создай новый. Никнейм станет твоим именем в игре.");
         }
         Rectangle {
             background: Tokens.card;
@@ -47,11 +49,11 @@ export component LoginScreen inherits Rectangle {
                 width: parent.width - 42px;
                 if !root.set-password: FieldRow {
                     icon: @image-url("../assets/icons/user-round.svg");
-                    label: "НИКНЕЙМ";
-                    hint: "3–16 латинских букв, цифр или _.";
+                    label: @tr("НИКНЕЙМ");
+                    hint: @tr("3–16 латинских букв, цифр или _.");
                     name-field := TextField {
                         width: 100%;
-                        field-label: "НИКНЕЙМ";
+                        field-label: @tr("НИКНЕЙМ");
                         value <=> root.username;
                         invalid: root.username != "" && !root.name-valid;
                         auto-focus: !root.set-password && root.username == "";
@@ -62,12 +64,12 @@ export component LoginScreen inherits Rectangle {
                 }
                 FieldRow {
                     icon: @image-url("../assets/icons/key-round.svg");
-                    label: "ПАРОЛЬ";
-                    hint: "Не меньше 8 символов.";
+                    label: @tr("ПАРОЛЬ");
+                    hint: @tr("Не меньше 8 символов.");
                     last: true;
                     pass-field := TextField {
                         width: 100%;
-                        field-label: "ПАРОЛЬ";
+                        field-label: @tr("ПАРОЛЬ");
                         value <=> root.password;
                         password: true;
                         auto-focus: root.set-password || root.username != "";
@@ -88,22 +90,22 @@ export component LoginScreen inherits Rectangle {
             if root.set-password: LinkButton {
                 x: 0px;
                 y: (parent.height - self.height) / 2;
-                text: "Выйти";
-                accessible-label: "Выйти";
+                text: @tr("Выйти");
+                accessible-label: @tr("Выйти");
                 enabled: !root.busy;
                 clicked => { root.logout(); }
             }
             if !root.set-password: LinkButton {
                 x: 0px;
                 y: (parent.height - self.height) / 2;
-                text: root.mode == "register" ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться";
-                accessible-label: root.mode == "register" ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться";
+                text: root.mode == "register" ? @tr("Уже есть аккаунт? Войти") : @tr("Нет аккаунта? Зарегистрироваться");
+                accessible-label: root.mode == "register" ? @tr("Уже есть аккаунт? Войти") : @tr("Нет аккаунта? Зарегистрироваться");
                 clicked => { root.toggle-mode(); }
             }
             FormButton {
                 x: parent.width - self.width;
                 y: 0px;
-                text: root.set-password ? "СОХРАНИТЬ ПАРОЛЬ" : (root.mode == "register" ? "ЗАРЕГИСТРИРОВАТЬСЯ" : "ВОЙТИ");
+                text: root.set-password ? @tr("СОХРАНИТЬ ПАРОЛЬ") : (root.mode == "register" ? @tr("ЗАРЕГИСТРИРОВАТЬСЯ") : @tr("ВОЙТИ"));
                 icon: @image-url("../assets/icons/arrow-right.svg");
                 busy: root.busy;
                 enabled: root.can-submit && !root.busy;

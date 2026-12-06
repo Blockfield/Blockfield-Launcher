@@ -400,7 +400,11 @@ pub async fn fetch_rooms(base: &str) -> Option<RoomsResponse> {
         .timeout(TIMEOUT)
         .build()
         .ok()?
-        .get(format!("{base}/api/rooms"))
+        // The site redirects to CP with the query kept; CP localizes the maintenance text.
+        .get(format!(
+            "{base}/api/rooms?lang={}",
+            launcher_core::i18n::current().code()
+        ))
         .send()
         .await
         .ok()?

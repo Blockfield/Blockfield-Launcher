@@ -30,8 +30,18 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::{AppWindow, LauncherUpdateData, UpdateData, UpdateLogLine};
+use launcher_core::tr;
 
+/// Error key from the installer branch; the panel shows [`unsupported_install_message`].
 const UNSUPPORTED_INSTALL_MSG: &str = "Эта установка не поддерживает встроенное обновление";
+
+fn unsupported_install_message() -> &'static str {
+    tr!(
+        "Эта установка не поддерживает встроенное обновление.",
+        "Це встановлення не підтримує вбудоване оновлення.",
+        "This install doesn't support built-in updates."
+    )
+}
 const MAX_LOG_LINES: usize = 50;
 const SPEED_UPDATE_INTERVAL: Duration = Duration::from_millis(750);
 
@@ -187,7 +197,7 @@ fn set_update_error(data: &mut UpdateData, raw: String, context: ErrorContext) {
 
 fn set_panel_error(data: &mut LauncherUpdateData, raw: String) {
     if raw.contains(UNSUPPORTED_INSTALL_MSG) {
-        data.error = UNSUPPORTED_INSTALL_MSG.into();
+        data.error = unsupported_install_message().into();
         data.error_raw = "".into();
         return;
     }
@@ -200,21 +210,34 @@ fn set_panel_error(data: &mut LauncherUpdateData, raw: String) {
 /// self-update panel phase into the Shell footer button.
 pub fn footer_update_label(data: &LauncherUpdateData) -> String {
     if data.installed {
-        return "Перезапустить".into();
+        return tr!("Перезапустить", "Перезапустити", "Restart").into();
     }
     match data.phase.as_str() {
-        "available" => format!("Доступна {}", data.update_version),
+        "available" => tr!(
+            format!("Доступна {}", data.update_version),
+            format!("Доступна {}", data.update_version),
+            format!("{} available", data.update_version)
+        ),
         "downloading" => {
             if data.has_total {
-                format!("Загрузка {}%", data.percent.clamp(0, 100))
+                tr!(
+                    format!("Загрузка {}%", data.percent.clamp(0, 100)),
+                    format!("Завантаження {}%", data.percent.clamp(0, 100)),
+                    format!("Downloading {}%", data.percent.clamp(0, 100))
+                )
             } else {
-                "Загрузка …".into()
+                tr!("Загрузка…", "Завантаження…", "Downloading…").into()
             }
         }
-        "checking" => "Проверка…".into(),
-        "verifying" => "Проверка подписи…".into(),
-        "installing" => "Установка…".into(),
-        "error" => "Ошибка обновления".into(),
+        "checking" => tr!("Проверка…", "Перевірка…", "Checking…").into(),
+        "verifying" => tr!(
+            "Проверка подписи…",
+            "Перевірка підпису…",
+            "Verifying signature…"
+        )
+        .into(),
+        "installing" => tr!("Установка…", "Встановлення…", "Installing…").into(),
+        "error" => tr!("Ошибка обновления", "Помилка оновлення", "Update failed").into(),
         _ => String::new(),
     }
 }
@@ -287,16 +310,20 @@ pub(crate) fn apply_game_status(app: &AppWindow, status: &GameStatus) {
     }
     .into();
     data.game_label = match status.phase {
-        GamePhase::Idle => "ИГРАТЬ",
-        GamePhase::Launching => "ЗАПУСК",
-        GamePhase::Running => "В ИГРЕ",
-        GamePhase::Finishing => "ЗАВЕРШЕНИЕ",
+        GamePhase::Idle => tr!("ИГРАТЬ", "ГРАТИ", "PLAY"),
+        GamePhase::Launching => tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING"),
+        GamePhase::Running => tr!("В ИГРЕ", "У ГРІ", "IN GAME"),
+        GamePhase::Finishing => tr!("ЗАВЕРШЕНИЕ", "ЗАВЕРШЕННЯ", "FINISHING"),
     }
     .into();
     data.game_sub = match status.phase {
         GamePhase::Idle => "",
-        GamePhase::Running => "Игра запущена",
-        GamePhase::Launching | GamePhase::Finishing => "Дождитесь завершения",
+        GamePhase::Running => tr!("Игра запущена", "Гру запущено", "Game is running"),
+        GamePhase::Launching | GamePhase::Finishing => tr!(
+            "Дождись завершения",
+            "Дочекайся завершення",
+            "Wait until it finishes"
+        ),
     }
     .into();
     app.set_update_data(data);
@@ -330,8 +357,8 @@ pub(crate) fn apply_status(app: &AppWindow, status: &LauncherStatusPayload) {
         "setup" | "java" | "loader" | "prune" | "modpack" => {
             data.phase = "downloading".into();
             if status.phase == "modpack"
-                && (status.message == "Файлы модпака готовы"
-                    || status.message == "Файлы модпака уже установлены")
+                && (status.message == launcher_app::ops::install::pack_ready_status()
+                    || status.message == launcher_app::ops::install::pack_installed_status())
             {
                 data.step1 = 2;
             } else if data.step1 == 0 {
@@ -384,7 +411,7 @@ pub(crate) fn apply_mirror(app: &AppWindow, mirror: &DownloadMirrorPayload) {
     if !display_name.is_empty() {
         data.mirror_name = display_name.into();
     }
-    data.mirror_status = "ОНЛАЙН".into();
+    data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
     data.mirror_speed = speed_label.unwrap_or_default().into();
     data.mirror_bad = false;
     data.speed = "—".into();
@@ -541,7 +568,7 @@ pub(crate) fn invalidate_sync(app: &AppWindow) {
         .unwrap_or_else(|e| e.into_inner()) = None;
     reset_mirror_state();
     let mut data = app.get_update_data();
-    data.patch = "/ ПАТЧ ...".into();
+    data.patch = tr!("/ ПАТЧ …", "/ ПАТЧ …", "/ PATCH …").into();
     app.set_update_data(data);
 }
 
@@ -552,7 +579,12 @@ pub(crate) fn invalidate_sync(app: &AppWindow) {
 pub(crate) fn apply_version_patch(app: &AppWindow, version: &VersionCheckResult) {
     if !version.remote_version.is_empty() {
         let mut data = app.get_update_data();
-        data.patch = format!("/ ПАТЧ {}", version.remote_version).into();
+        data.patch = tr!(
+            format!("/ ПАТЧ {}", version.remote_version),
+            format!("/ ПАТЧ {}", version.remote_version),
+            format!("/ PATCH {}", version.remote_version)
+        )
+        .into();
         app.set_update_data(data);
     }
     if !visited_flag().load(Ordering::Acquire) || active_run().load(Ordering::Acquire) {
@@ -616,7 +648,12 @@ pub fn attach_fixtures(app: &AppWindow) {
             }
             data.phase = "error".into();
             data.can_cancel = false;
-            data.error = "Загрузка отменена".into();
+            data.error = tr!(
+                "Загрузка отменена",
+                "Завантаження скасовано",
+                "Download cancelled"
+            )
+            .into();
             data.error_raw = "".into();
             data.log = crate::fixtures::cancelled_log();
             app.set_update_data(data);
@@ -631,7 +668,7 @@ pub fn attach_fixtures(app: &AppWindow) {
             }
             data.launching = true;
             data.phase = "launching".into();
-            data.status_message = "ЗАПУСК".into();
+            data.status_message = tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING").into();
             data.step3 = 1;
             app.set_update_data(data);
         }
@@ -848,7 +885,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
             let mut data = app.get_update_data();
             data.launching = true;
             data.phase = "launching".into();
-            data.status_message = "ЗАПУСК".into();
+            data.status_message = tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING").into();
             data.step3 = 1;
             app.set_update_data(data);
             let weak = weak.clone();
@@ -1067,7 +1104,12 @@ fn on_launcher_check(
     if cfg!(debug_assertions) {
         let mut data = app.get_launcher_update_data();
         data.phase = "error".into();
-        data.error = "Обновления доступны в установленной release-версии лаунчера".into();
+        data.error = tr!(
+            "Обновления работают в установленной release-версии лаунчера.",
+            "Оновлення працюють у встановленій release-версії лаунчера.",
+            "Updates work in an installed release build of the launcher."
+        )
+        .into();
         data.error_raw = "".into();
         set_launcher_data(&app, data);
         return;
@@ -1111,7 +1153,12 @@ fn on_launcher_install(
     if launcher_core::dev::is_dev_build() {
         let mut data = app.get_launcher_update_data();
         data.phase = "error".into();
-        data.error = "Автоматические обновления недоступны в DEV-версии лаунчера".into();
+        data.error = tr!(
+            "В DEV-версии лаунчера автообновления нет.",
+            "У DEV-версії лаунчера автооновлення немає.",
+            "The DEV launcher build has no automatic updates."
+        )
+        .into();
         data.error_raw = "".into();
         set_launcher_data(&app, data);
         return;
@@ -1127,7 +1174,12 @@ fn on_launcher_install(
     if state.game.is_busy() {
         let mut data = app.get_launcher_update_data();
         data.phase = "error".into();
-        data.error = "Закройте игру перед обновлением лаунчера".into();
+        data.error = tr!(
+            "Закрой игру перед обновлением лаунчера.",
+            "Закрий гру перед оновленням лаунчера.",
+            "Close the game before updating the launcher."
+        )
+        .into();
         data.error_raw = "".into();
         set_launcher_data(&app, data);
         return;
@@ -1240,7 +1292,12 @@ fn on_launcher_restart(
     if state.game.is_busy() {
         let mut data = app.get_launcher_update_data();
         data.phase = "error".into();
-        data.error = "Закройте игру перед перезапуском лаунчера".into();
+        data.error = tr!(
+            "Закрой игру перед перезапуском лаунчера.",
+            "Закрий гру перед перезапуском лаунчера.",
+            "Close the game before restarting the launcher."
+        )
+        .into();
         data.error_raw = "".into();
         set_launcher_data(&app, data);
         return;
@@ -1271,9 +1328,17 @@ fn on_launcher_restart(
 /// matching Tauri `LauncherUpdatePanel.tsx:bytes`.
 fn fmt_launcher_bytes(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
-        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+        tr!(
+            format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0)),
+            format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0)),
+            format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+        )
     } else {
-        format!("{} КБ", ((bytes as f64) / 1024.0).round() as u64)
+        tr!(
+            format!("{} КБ", ((bytes as f64) / 1024.0).round() as u64),
+            format!("{} КБ", ((bytes as f64) / 1024.0).round() as u64),
+            format!("{} KB", ((bytes as f64) / 1024.0).round() as u64)
+        )
     }
 }
 
@@ -1373,14 +1438,24 @@ fn mark_download_started(app: &AppWindow, version: &VersionCheckResult) {
     data.phase = "downloading".into();
     data.can_cancel = true;
     if !version.remote_version.is_empty() {
-        data.patch = format!("/ ПАТЧ {}", version.remote_version).into();
+        data.patch = tr!(
+            format!("/ ПАТЧ {}", version.remote_version),
+            format!("/ ПАТЧ {}", version.remote_version),
+            format!("/ PATCH {}", version.remote_version)
+        )
+        .into();
     }
     data.mirror_name = host.into();
-    data.mirror_status = "ОНЛАЙН".into();
+    data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
     data.mirror_speed = "".into();
     data.mirror_bad = false;
     data.file_count = version.file_count.min(i32::MAX as usize) as i32;
-    data.current_file = "Подготовка установки".into();
+    data.current_file = tr!(
+        "Подготовка установки",
+        "Підготовка встановлення",
+        "Preparing the install"
+    )
+    .into();
     data.downloaded = "—".into();
     data.total = "".into();
     data.remaining = "—".into();
@@ -1417,7 +1492,12 @@ fn try_begin_cancel(data: &mut crate::UpdateData) -> bool {
         return false;
     }
     data.can_cancel = false;
-    data.status_message = "Отмена загрузки...".into();
+    data.status_message = tr!(
+        "Отмена загрузки…",
+        "Скасування завантаження…",
+        "Cancelling the download…"
+    )
+    .into();
     true
 }
 
@@ -1483,10 +1563,15 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.progress_unit = "bytes".into();
             data.progress = 100.0;
             if !version.remote_version.is_empty() {
-                data.patch = format!("/ ПАТЧ {}", version.remote_version).into();
+                data.patch = tr!(
+                    format!("/ ПАТЧ {}", version.remote_version),
+                    format!("/ ПАТЧ {}", version.remote_version),
+                    format!("/ PATCH {}", version.remote_version)
+                )
+                .into();
             }
             data.mirror_name = host.into();
-            data.mirror_status = "ОНЛАЙН".into();
+            data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
             data.mirror_bad = false;
             data.file_count = version.file_count.min(i32::MAX as usize) as i32;
             data.downloaded = format_bytes(version.total_size).into();
@@ -1530,10 +1615,15 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.progress_unit = "bytes".into();
             data.progress = 100.0;
             if !version.remote_version.is_empty() {
-                data.patch = format!("/ ПАТЧ {}", version.remote_version).into();
+                data.patch = tr!(
+                    format!("/ ПАТЧ {}", version.remote_version),
+                    format!("/ ПАТЧ {}", version.remote_version),
+                    format!("/ PATCH {}", version.remote_version)
+                )
+                .into();
             }
             data.mirror_name = host.into();
-            data.mirror_status = "ОНЛАЙН".into();
+            data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
             data.mirror_bad = false;
             let (run_downloaded, run_total) = {
                 let mut tracker = weighted_progress()
@@ -1581,7 +1671,12 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
         RetryOutcome::Cancelled => {
             data.phase = "error".into();
             data.status_message = "".into();
-            data.error = "Загрузка отменена".into();
+            data.error = tr!(
+                "Загрузка отменена",
+                "Завантаження скасовано",
+                "Download cancelled"
+            )
+            .into();
             data.error_raw = "".into();
             data.step0 = 2;
             data.step1 = 1;
@@ -1590,7 +1685,7 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
         RetryOutcome::CheckFailed(error) => {
             let line = format!("ERROR: Failed to fetch manifest — {error}");
             data.phase = "error".into();
-            data.mirror_status = "ОФЛАЙН".into();
+            data.mirror_status = tr!("ОФЛАЙН", "ОФЛАЙН", "OFFLINE").into();
             data.mirror_bad = true;
             set_update_error(&mut data, error, ErrorContext::ModpackCheck);
             data.step0 = 1;
@@ -2846,7 +2941,7 @@ pub fn default_data() -> crate::UpdateData {
         phase: "checking".into(),
         progress_unit: "bytes".into(),
         operation: "BLOCKFIELD".into(),
-        patch: "/ ПАТЧ ...".into(),
+        patch: "/ ПАТЧ …".into(),
         description:
             "Лаунчер скачает обновления и проверит файлы игры. Дождитесь завершения перед запуском."
                 .into(),
@@ -2916,7 +3011,7 @@ mod tests {
         let data = app.get_update_data();
         assert_eq!(data.phase, "error");
         // Tauri ErrorDetail: friendly message up front, raw behind the spoiler.
-        assert_eq!(data.error, "Не удалось проверить обновление модпака.");
+        assert_eq!(data.error, "Не удалось проверить обновление пака.");
         assert_eq!(data.error_raw, "manifest down");
         assert_eq!(data.step0, 1);
         super::apply_retry_outcome(
@@ -2925,7 +3020,7 @@ mod tests {
         );
         let data = app.get_update_data();
         assert_eq!(data.phase, "error");
-        assert_eq!(data.error, "Не удалось скачать обновление модпака.");
+        assert_eq!(data.error, "Не удалось скачать обновление пака.");
         assert_eq!(data.error_raw, "connection reset");
         assert_eq!((data.step0, data.step1), (2, 1));
         assert_eq!(
@@ -3006,7 +3101,7 @@ mod tests {
         // F23: Linux non-AppImage/non-marker message stays visible up front.
         let mut data = default_launcher_data();
         super::set_panel_error(&mut data, super::UNSUPPORTED_INSTALL_MSG.into());
-        assert_eq!(data.error, super::UNSUPPORTED_INSTALL_MSG);
+        assert_eq!(data.error, super::unsupported_install_message());
         assert_eq!(data.error_raw, "");
         // Other errors still map through friendly_error with raw preserved.
         super::set_panel_error(&mut data, "boom".into());
@@ -3041,7 +3136,7 @@ mod tests {
         assert_eq!(super::footer_update_label(&data), "Доступна 2.0.2");
         data.phase = "downloading".into();
         data.has_total = false;
-        assert_eq!(super::footer_update_label(&data), "Загрузка …");
+        assert_eq!(super::footer_update_label(&data), "Загрузка…");
         data.has_total = true;
         data.percent = 42;
         assert_eq!(super::footer_update_label(&data), "Загрузка 42%");
@@ -3165,7 +3260,7 @@ mod tests {
         app.set_update_data(data);
         super::invalidate_sync(&app);
         assert!(!super::visited_flag().load(Ordering::SeqCst));
-        assert_eq!(app.get_update_data().patch, "/ ПАТЧ ...");
+        assert_eq!(app.get_update_data().patch, "/ ПАТЧ …");
     }
 
     #[test]
@@ -3274,7 +3369,7 @@ mod tests {
         // Real initial state, no fixtures: Tauri's exact pre-version patch
         // placeholder and an empty log.
         app.set_update_data(super::default_data());
-        assert_eq!(app.get_update_data().patch, "/ ПАТЧ ...");
+        assert_eq!(app.get_update_data().patch, "/ ПАТЧ …");
         assert_eq!(app.get_update_data().log.row_count(), 0);
         let before: String = chrono::Local::now().format("%H:%M:%S").to_string();
         super::reset_for_run(&app);

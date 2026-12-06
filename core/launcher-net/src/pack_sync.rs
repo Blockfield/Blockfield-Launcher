@@ -24,6 +24,7 @@ use crate::pack_manifest::{
     fetch_manifest_and_mirrors, PackManifestFile, ResolvedMirror, SmallBundleMeta,
 };
 use futures_util::StreamExt;
+use launcher_core::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -471,7 +472,15 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     let progress = Arc::new(LocalProgressThrottle::new(opts.on_progress.clone()));
     progress.emit_now(SyncStage::Prepare, "pack-manifest.json", 5, 100, true);
-    (opts.on_status)("modpack", "Загрузка манифеста модпака", true);
+    (opts.on_status)(
+        "modpack",
+        tr!(
+            "Загрузка манифеста пака",
+            "Завантаження маніфесту пака",
+            "Downloading the pack manifest"
+        ),
+        true,
+    );
     let (manifest, mirrors, base_dir) = fetch_manifest_and_mirrors(
         opts.pack_url,
         opts.expected_version,
@@ -850,7 +859,15 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     let total_transfer_files = missing_large.len() + usize::from(use_small_bundle);
     if total_transfer_files > 0 {
-        (opts.on_status)("modpack", "Загрузка файлов модпака", true);
+        (opts.on_status)(
+            "modpack",
+            tr!(
+                "Загрузка файлов пака",
+                "Завантаження файлів пака",
+                "Downloading pack files"
+            ),
+            true,
+        );
     }
 
     // 5. Run small-bundle extraction and large/individual file downloads concurrently!
@@ -1044,7 +1061,14 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             progress.emit_now(SyncStage::Apply, item, done, 100, apply_has_net);
         }
     };
-    emit_apply("Очистка устаревших файлов", 75);
+    emit_apply(
+        tr!(
+            "Очистка устаревших файлов",
+            "Очищення застарілих файлів",
+            "Removing outdated files"
+        ),
+        75,
+    );
 
     // 6. Prune obsolete files from previous state (including any pending removals or legacy packwiz.json).
     let active_paths: HashSet<String> = new_state_files.keys().cloned().collect();
@@ -1100,7 +1124,14 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     // 7. Persist unified state FIRST (before deleting legacy packwiz.json), then clean up
     // legacy artifacts, record launcher-owned files in installed-files.json, and run CAS GC.
-    emit_apply("Сохранение состояния сборки", 84);
+    emit_apply(
+        tr!(
+            "Сохранение состояния сборки",
+            "Збереження стану збірки",
+            "Saving build state"
+        ),
+        84,
+    );
     let final_state = PackLocalState {
         schema: 1,
         version: manifest.version.clone(),
@@ -1133,7 +1164,14 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         let _ = fs::remove_file(legacy_cache);
     }
 
-    emit_apply("Обновление индекса файлов", 90);
+    emit_apply(
+        tr!(
+            "Обновление индекса файлов",
+            "Оновлення індексу файлів",
+            "Updating the file index"
+        ),
+        90,
+    );
     let mut newly_written_pairs = Vec::new();
     let mut existing_matched_pairs = Vec::new();
     for (rel, entry) in &new_state_files {
@@ -1153,7 +1191,10 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     );
 
     // Run CAS LRU GC in background-safe blocking task so unreferenced objects stay <= 2 GiB.
-    emit_apply("Очистка кеша", 95);
+    emit_apply(
+        tr!("Очистка кеша", "Очищення кешу", "Clearing the cache"),
+        95,
+    );
     let mut referenced: HashSet<String> = final_state
         .files
         .values()

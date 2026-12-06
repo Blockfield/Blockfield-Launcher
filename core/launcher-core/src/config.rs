@@ -1,3 +1,4 @@
+use crate::tr;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -58,6 +59,10 @@ pub struct LauncherConfig {
     /// Account `skin_password` belongs to, set once another account signs in; empty means `username`.
     #[serde(default)]
     pub skin_username: String,
+    /// Launcher and game language picked by the player ("ru", "uk", "en"). Empty until the
+    /// first start of a launcher that has the setting; the legacy `lang` field was never chosen.
+    #[serde(default)]
+    pub ui_lang: String,
 }
 
 impl Default for LauncherConfig {
@@ -100,6 +105,7 @@ impl Default for LauncherConfig {
             discord_presence: true,
             skin_password: String::new(),
             skin_username: String::new(),
+            ui_lang: String::new(),
         }
     }
 }
@@ -173,7 +179,11 @@ impl LauncherConfig {
                 return Ok(Some(server.to_owned()));
             }
             return Err(
-                "Нет связи с сервером: свой адрес мастерской проверяется онлайн. Подключитесь к сети или верните стандартный адрес."
+                tr!(
+                    "Нет связи с сервером: свой адрес мастерской проверяется онлайн. Подключись к сети или верни стандартный адрес.",
+                    "Немає зв'язку із сервером: власна адреса майстерні перевіряється онлайн. Підключися до мережі або поверни стандартну адресу.",
+                    "No connection: a custom workshop address is checked online. Connect to the network or restore the default address."
+                )
                     .into(),
             );
         }

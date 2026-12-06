@@ -101,7 +101,7 @@ export component EditablePath inherits Rectangle {
         x: parent.width - self.width;
         y: 0px;
         width: 67px;
-        text: "ОБЗОР";
+        text: @tr("ОБЗОР");
         clicked => { root.browse(); }
     }
     // Declared after browse-btn so the 4-sided focus border paints cleanly over the shared 1px seam.
@@ -145,7 +145,7 @@ export component FormToggle inherits ActionArea {
         animate x { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
         animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     }
-    Text { y: 35px; width: 56px; height: 12px; text: root.on ? "ВКЛ" : "ВЫКЛ"; font-size: 9px; letter-spacing: 1.44px;
+    Text { y: 35px; width: 56px; height: 12px; text: root.on ? @tr("ВКЛ") : @tr("ВЫКЛ"); font-size: 9px; letter-spacing: 1.44px;
         color: root.on ? Tokens.primary : (root.hovered ? Tokens.secondary-foreground : Tokens.muted-foreground);
         animate color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
         horizontal-alignment: right;
@@ -160,10 +160,10 @@ export component FormError inherits Rectangle {
     message-text := Text { x: 0px; y: 0px; width: parent.width; text: root.message; font-size: 11px; color: #c98b8b; wrap: word-wrap; }
     ActionArea {
         y: message-text.preferred-height + 4px; height: 15px; width: parent.width;
-        visible: root.raw != ""; label: "Подробности";
+        visible: root.raw != ""; label: @tr("Подробности");
         clicked => { root.expanded = !root.expanded; }
         Image { y: 2px; width: 10px; height: 10px; source: @image-url("../assets/icons/chevron-right.svg"); colorize: Tokens.muted-foreground; transform-rotation: root.expanded ? 90deg : 0deg; }
-        Text { x: 13px; height: 15px; text: "Подробности"; font-size: 10px; letter-spacing: 1px; color: Tokens.muted-foreground; }
+        Text { x: 13px; height: 15px; text: @tr("Подробности"); font-size: 10px; letter-spacing: 1px; color: Tokens.muted-foreground; }
     }
     raw-text := Text { y: message-text.preferred-height + 23px; width: parent.width; visible: root.expanded;
         text: root.raw; font-size: 10px; font-family: Tokens.mono; color: Tokens.muted-foreground; wrap: word-wrap;

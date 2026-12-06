@@ -7,23 +7,23 @@ export component SettingsRuntime inherits Rectangle {
     height: 196px;
     SettingRow {
         x: 0px; y: 0px; width: parent.width; row-height: 75px;
-        icon: @image-url("../assets/icons/coffee.svg"); label: "СРЕДА JAVA";
-        hint: ["Путь необязателен — лаунчер выберет", "Java автоматически."];
-        EditablePath { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: "СРЕДА JAVA"; placeholder: "Автоматически"; value <=> SettingsForm.data.java-path; browse => { SettingsForm.browse("java"); } }
+        icon: @image-url("../assets/icons/coffee.svg"); label: @tr("СРЕДА JAVA");
+        hint: [@tr("Необязательно: лаунчер выберет"), @tr("Java сам.")];
+        EditablePath { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: @tr("СРЕДА JAVA"); placeholder: @tr("Автоматически"); value <=> SettingsForm.data.java-path; browse => { SettingsForm.browse("java"); } }
     }
     SettingRow {
         y: 75px; width: parent.width; row-height: 121px; last: true;
-        icon: @image-url("../assets/icons/cpu.svg"); label: "ВЫДЕЛЕНИЕ RAM";
-        hint: [SettingsForm.data.ram + " ГБ выделено · по умолчанию 4 ГБ"];
-        if SettingsForm.data.max-ram < 2: Text { width: parent.width; text: "Недостаточно памяти: для игры нужно выделить минимум 2 ГБ."; color: Tokens.foreground; wrap: word-wrap; }
+        icon: @image-url("../assets/icons/cpu.svg"); label: @tr("ВЫДЕЛЕНИЕ RAM");
+        hint: [@tr("Выделено {} ГБ · по умолчанию 4 ГБ", SettingsForm.data.ram)];
+        if SettingsForm.data.max-ram < 2: Text { width: parent.width; text: @tr("Недостаточно памяти: игре нужно минимум 2 ГБ."); color: Tokens.foreground; wrap: word-wrap; }
         if SettingsForm.data.max-ram >= 2: Rectangle {
             x: 0px; y: 0px; width: parent.width - 284px; height: parent.height - 25px;
-            FormButton { x: 0px; y: 0px; width: 36px; height: 36px; text: ""; icon: @image-url("../assets/icons/minus.svg"); label: "Уменьшить память"; enabled: SettingsForm.data.ram > 2; clicked => { SettingsForm.set-ram(SettingsForm.data.ram - 1); } }
+            FormButton { x: 0px; y: 0px; width: 36px; height: 36px; text: ""; icon: @image-url("../assets/icons/minus.svg"); label: @tr("Уменьшить память"); enabled: SettingsForm.data.ram > 2; clicked => { SettingsForm.set-ram(SettingsForm.data.ram - 1); } }
             slider := Rectangle {
                 x: 48px; y: 15px; width: parent.width - 188px; height: 6px;
                 private property <float> fraction: (SettingsForm.data.ram - 2) / Math.max(1, SettingsForm.data.max-ram - 2);
                 background: Tokens.chrome; border-width: 1phx; border-color: Tokens.border;
-                accessible-role: AccessibleRole.slider; accessible-label: "Выделенная память, ГБ";
+                accessible-role: AccessibleRole.slider; accessible-label: @tr("Выделенная память, ГБ");
                 accessible-action-increment => { SettingsForm.set-ram(SettingsForm.data.ram + 1); }
                 accessible-action-decrement => { SettingsForm.set-ram(SettingsForm.data.ram - 1); }
                 accessible-value: SettingsForm.data.ram; accessible-value-minimum: 2; accessible-value-maximum: SettingsForm.data.max-ram;
@@ -49,9 +49,9 @@ export component SettingsRuntime inherits Rectangle {
                     }
                 }
             }
-            FormButton { x: parent.width - 128px; y: 0px; width: 36px; height: 36px; text: ""; icon: @image-url("../assets/icons/plus.svg"); label: "Увеличить память"; enabled: SettingsForm.data.ram < SettingsForm.data.max-ram; clicked => { SettingsForm.set-ram(SettingsForm.data.ram + 1); } }
+            FormButton { x: parent.width - 128px; y: 0px; width: 36px; height: 36px; text: ""; icon: @image-url("../assets/icons/plus.svg"); label: @tr("Увеличить память"); enabled: SettingsForm.data.ram < SettingsForm.data.max-ram; clicked => { SettingsForm.set-ram(SettingsForm.data.ram + 1); } }
             ram-box := FormInput {
-                x: parent.width - 70px; y: 0px; width: 48px; height: 36px; label: "Память, ГБ"; numeric: true;
+                x: parent.width - 70px; y: 0px; width: 48px; height: 36px; label: @tr("Память, ГБ"); numeric: true;
                 property <int> committed: SettingsForm.data.ram;
                 value: self.committed;
                 changed committed => { self.value = self.committed; }
@@ -69,7 +69,7 @@ export component SettingsRuntime inherits Rectangle {
                     clicked => { SettingsForm.set-ram(preset); }
                 }
             }
-            Text { y: 88px; width: parent.width; height: 15px; text: "Доступно для игры: 2–" + SettingsForm.data.max-ram + " ГБ"; font-size: 10px; color: #a89373; horizontal-alignment: right; }
+            Text { y: 88px; width: parent.width; height: 15px; text: @tr("Доступно для игры: 2–{} ГБ", SettingsForm.data.max-ram); font-size: 10px; color: #a89373; horizontal-alignment: right; }
         }
     }
 }

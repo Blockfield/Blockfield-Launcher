@@ -1,0 +1,56 @@
+import { Tokens } from "tokens.slint";
+import { ActionArea } from "controls.slint";
+
+// Launcher language: `current` is "ru", "uk" or "en"; `pick` switches at once and saves it
+// (native/app/src/lang.rs). Slint text follows through @tr and lang/*.po.
+export global LangSwitch {
+    in-out property <string> current: "ru";
+    callback pick(string);
+}
+
+// Site pages in the launcher language: "privacy" or "terms" (native/app/src/lang.rs).
+export global SiteLinks {
+    callback open(string);
+}
+
+component LangOption inherits ActionArea {
+    in property <string> code;
+    in property <string> caption;
+    width: 36px;
+    height: 28px;
+    label: root.caption;
+    clicked => { LangSwitch.pick(root.code); }
+    private property <bool> active: LangSwitch.current == root.code;
+    Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height - 2px;
+        text: root.caption;
+        font-family: Tokens.mono;
+        font-size: 11px;
+        letter-spacing: 1.6px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.active ? Tokens.foreground : (root.hovered ? Tokens.primary : Tokens.muted-foreground);
+    }
+    if root.active: Rectangle {
+        x: 6px;
+        y: parent.height - 2px;
+        width: parent.width - 12px;
+        height: 2px;
+        background: Tokens.primary;
+    }
+}
+
+// RU / UK / EN in the languages' own names for screen readers.
+export component LangPicker inherits Rectangle {
+    width: 3 * 36px;
+    height: 28px;
+    HorizontalLayout {
+        spacing: 0px;
+        LangOption { code: "ru"; caption: "RU"; accessible-label: "Русский"; }
+        LangOption { code: "uk"; caption: "UK"; accessible-label: "Українська"; }
+        LangOption { code: "en"; caption: "EN"; accessible-label: "English"; }
+    }
+}

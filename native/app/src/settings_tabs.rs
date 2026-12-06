@@ -14,7 +14,24 @@ use crate::{AppWindow, SettingsData, SettingsForm};
 
 type Core = Option<(Arc<LauncherAppState>, Handle)>;
 
-const DEFAULT_LANG: &str = "ru";
+use launcher_core::tr;
+
+/// Settings tab names and title; runs again on a language switch.
+pub fn apply_texts(app: &AppWindow) {
+    let tabs: [&str; 5] = tr!(
+        ["ОБЩИЕ", "JAVA И ПАМЯТЬ", "КОМАНДЫ", "СКИН", "ЛАУНЧЕР"],
+        ["ЗАГАЛЬНІ", "JAVA І ПАМ'ЯТЬ", "КОМАНДИ", "СКІН", "ЛАУНЧЕР"],
+        ["GENERAL", "JAVA & MEMORY", "COMMANDS", "SKIN", "LAUNCHER"]
+    );
+    app.set_settings_tabs(ModelRc::new(VecModel::from(
+        tabs.map(slint::SharedString::from).to_vec(),
+    )));
+    app.set_settings_title(tr!("НАСТРОЙКИ", "НАЛАШТУВАННЯ", "SETTINGS").into());
+}
+
+fn current_lang() -> slint::SharedString {
+    launcher_core::i18n::current().code().into()
+}
 
 pub fn apply_response(app: &AppWindow, value: &serde_json::Value) {
     let max = ram_limit_gb(value["maxRamMb"].as_f64().unwrap_or(0.0));
@@ -33,7 +50,7 @@ pub fn apply_response(app: &AppWindow, value: &serde_json::Value) {
             .unwrap_or_default()
             .into(),
         post_exit: value["postExitCommand"].as_str().unwrap_or_default().into(),
-        lang: DEFAULT_LANG.into(),
+        lang: current_lang(),
     });
     let form = app.global::<SettingsForm>();
     form.set_presets(ModelRc::new(VecModel::from(
@@ -50,7 +67,12 @@ pub fn apply_response(app: &AppWindow, value: &serde_json::Value) {
 
 pub fn config_from_form(data: &SettingsData) -> Result<LauncherConfig, String> {
     if data.max_ram < 2 {
-        return Err("Недостаточно памяти: для игры нужно выделить минимум 2 ГБ.".into());
+        return Err(tr!(
+            "Недостаточно памяти: игре нужно минимум 2 ГБ.",
+            "Недостатньо пам'яті: грі потрібно щонайменше 2 ГБ.",
+            "Not enough memory: the game needs at least 2 GB."
+        )
+        .into());
     }
     Ok(LauncherConfig {
         active_profile: if data.workshop {
@@ -67,7 +89,9 @@ pub fn config_from_form(data: &SettingsData) -> Result<LauncherConfig, String> {
         hide_while_playing: data.hide_while_playing,
         pre_launch_command: data.pre_launch.to_string(),
         post_exit_command: data.post_exit.to_string(),
-        lang: DEFAULT_LANG.into(),
+        lang: "ru".into(),
+        // The picker switches the language at once; the form only carries it through.
+        ui_lang: current_lang().to_string(),
         ..LauncherConfig::default()
     })
 }
@@ -79,7 +103,7 @@ fn save_result(app: &AppWindow, result: Result<(), String>) {
         Ok(()) => {
             form.set_dirty(false);
             form.set_saved(true);
-            if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+            if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                 app.set_command_error("".into());
             }
             let weak = app.as_weak();
@@ -98,13 +122,7 @@ fn save_result(app: &AppWindow, result: Result<(), String>) {
 }
 
 pub fn wire(app: &AppWindow, core: Core) {
-    app.set_settings_tabs(ModelRc::new(VecModel::from(
-        ["ОБЩИЕ", "JAVA И ПАМЯТЬ", "КОМАНДЫ", "СКИН", "ЛАУНЧЕР"]
-            .map(slint::SharedString::from)
-            .to_vec(),
-    )));
-    app.set_settings_title("НАСТРОЙКИ".into());
-    app.set_settings_subtitle("/ ПАРАМЕТРЫ ЛАУНЧЕРА".into());
+    apply_texts(app);
     let saved = Rc::new(RefCell::new(app.global::<SettingsForm>().get_data()));
     let weak = app.as_weak();
     app.global::<SettingsForm>().on_edited(move || {
@@ -182,11 +200,11 @@ pub fn wire(app: &AppWindow, core: Core) {
                 return;
             }
             if form.get_dirty() {
-                app.set_command_error(crate::backend::DIRTY_PROFILE_SWITCH_ERROR.into());
+                app.set_command_error(crate::backend::dirty_profile_switch_error().into());
                 app.set_workshop(form.get_data().workshop);
                 return;
             }
-            if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+            if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                 app.set_command_error("".into());
             }
             let mut data = form.get_data();
@@ -277,7 +295,7 @@ pub fn wire(app: &AppWindow, core: Core) {
                             value["workshopServer"].as_str().unwrap_or_default(),
                         );
                         apply_response(&app, &value);
-                        if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+                        if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                             app.set_command_error("".into());
                         }
                     }
@@ -291,7 +309,7 @@ pub fn wire(app: &AppWindow, core: Core) {
             form.set_saved(false);
             form.set_error("".into());
             form.set_raw_error("".into());
-            if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+            if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                 app.set_command_error("".into());
             }
         }

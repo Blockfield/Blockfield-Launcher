@@ -41,6 +41,25 @@ pub async fn select_profile(
     Ok(settings_response(current.active()))
 }
 
+/// Saves the launcher language and points both game folders' `options.txt` at it.
+/// Errors are reported per step; a missing options file is seeded on first launch instead.
+pub fn save_language(state: &LauncherAppState, lang: launcher_core::i18n::Lang) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut config = state.config.blocking_write();
+    config.ui_lang = lang.code().into();
+    if let Err(error) = launcher_core::config::save_config(&state.app_data_dir, &config) {
+        errors.push(format!("launcher config: {error}"));
+    }
+    for dir in [&config.game_dir, &config.workshop_game_dir] {
+        if !dir.is_empty() {
+            if let Err(error) = super::launch::set_game_language(Path::new(dir), lang.game_code()) {
+                errors.push(format!("{dir}/options.txt: {error}"));
+            }
+        }
+    }
+    errors
+}
+
 pub fn save_settings(
     state: &LauncherAppState,
     app_data_dir: &PathBuf,
@@ -71,6 +90,7 @@ pub fn save_settings(
         ram_mb: config.ram_mb,
         auto_update: config.auto_update,
         lang: config.lang,
+        ui_lang: config.ui_lang,
         pre_launch_command: config.pre_launch_command,
         post_exit_command: config.post_exit_command,
         hide_while_playing: config.hide_while_playing,
@@ -238,5 +258,31 @@ mod tests {
         assert_eq!(active.ram_mb, LauncherConfig::default().ram_mb);
         assert_eq!(load_config(&dir).ram_mb, active.ram_mb);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_language_writes_config_and_both_game_options() {
+        let dir = temp_dir("lang");
+        let game = dir.join("game");
+        let workshop = dir.join("workshop");
+        for path in [&game, &workshop] {
+            std::fs::create_dir_all(path).unwrap();
+            std::fs::write(path.join("options.txt"), "lang:ru_ru\nfov:0.0\n").unwrap();
+        }
+        let config = LauncherConfig {
+            game_dir: game.to_string_lossy().into(),
+            workshop_game_dir: workshop.to_string_lossy().into(),
+            ..LauncherConfig::default()
+        };
+        let state = test_state(dir.clone(), config);
+        assert!(save_language(&state, launcher_core::i18n::Lang::Uk).is_empty());
+        assert_eq!(load_config(&dir).ui_lang, "uk");
+        for path in [&game, &workshop] {
+            let options = std::fs::read_to_string(path.join("options.txt")).unwrap();
+            assert!(
+                options.contains("lang:uk_ua") && !options.contains("lang:ru_ru"),
+                "{options}"
+            );
+        }
     }
 }

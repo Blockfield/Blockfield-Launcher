@@ -1,0 +1,748 @@
+# Russian is the source language of the .slint files. Folder names avoid locale
+# auto-matching, so the launcher alone picks the language (native/app/src/lang.rs).
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid " · размер неизвестен"
+msgstr " · size unknown"
+
+msgid "3–16 латинских букв, цифр или _."
+msgstr "3–16 Latin letters, digits or _."
+
+msgid "BLOCKFIELD · ОСНОВНОЙ"
+msgstr "BLOCKFIELD · MAIN"
+
+msgid "DEV · ТЕСТОВАЯ СБОРКА"
+msgstr "DEV · TEST BUILD"
+
+msgid "DEV-сборка"
+msgstr "DEV build"
+
+msgid "Java сам."
+msgstr "Java automatically."
+
+msgid "PNG 64×32. Необязательно."
+msgstr "PNG 64×32. Optional."
+
+msgid "PNG 64×64. Без загрузки на сервере"
+msgstr "PNG 64×64. Until you upload one, the"
+
+msgid "АДРЕС МАСТЕРСКОЙ"
+msgstr "WORKSHOP ADDRESS"
+
+msgid "АККАУНТ"
+msgstr "ACCOUNT"
+
+msgid "АКТУАЛЕН"
+msgstr "UP TO DATE"
+
+msgid "АКТУАЛЬНО"
+msgstr "UP TO DATE"
+
+msgid "Автоматически"
+msgstr "Automatic"
+
+msgid "Адрес в настройках профиля"
+msgstr "Address in profile settings"
+
+msgid "Аккаунт перенесён в новый лаунчер. Задай пароль, чтобы входить с других устройств."
+msgstr "Your account was moved to the new launcher. Set a password to sign in on other devices."
+
+msgid "Анимированный скин Minecraft, вращается перетаскиванием"
+msgstr "Animated Minecraft skin; drag to rotate"
+
+msgid "Без команды"
+msgstr "No command"
+
+msgid "Брифинг"
+msgstr "Briefing"
+
+msgid "В ИГРЕ"
+msgstr "IN GAME"
+
+msgid "В ОЧЕРЕДИ"
+msgstr "QUEUED"
+
+msgid "В РАБОТЕ"
+msgstr "IN PROGRESS"
+
+msgid "ВЕРСИЯ ПРОВЕРЕНА"
+msgstr "VERSION CHECKED"
+
+msgid "ВКЛ"
+msgstr "ON"
+
+msgid "ВОЙТИ"
+msgstr "SIGN IN"
+
+msgid "ВХОД"
+msgstr "SIGN IN"
+
+msgid "ВЫДЕЛЕНИЕ RAM"
+msgstr "RAM ALLOCATION"
+
+msgid "ВЫЙТИ"
+msgstr "SIGN OUT"
+
+msgid "ВЫКЛ"
+msgstr "OFF"
+
+msgid "Версия {} установлена. Перезапусти лаунчер."
+msgstr "Version {} installed. Restart the launcher."
+
+msgid "Войди в аккаунт Blockfield или создай новый. Никнейм станет твоим именем в игре."
+msgstr "Sign in to your Blockfield account or create one. Your nickname is your in-game name."
+
+msgid "Войти в лобби"
+msgstr "Join lobby"
+
+msgid "Войти могут участники мастерской, пока открыта сессия. Адрес подключения задаётся в настройках этого профиля."
+msgstr "Workshop members can join while a session is open. Set the server address in this profile's settings."
+
+msgid "Выбери комплект оружия, доступный твоему классу."
+msgstr "Pick a weapon kit available to your class."
+
+msgid "Выбрать матч"
+msgstr "Choose a match"
+
+msgid "Выделенная память, ГБ"
+msgstr "Allocated memory, GB"
+
+msgid "Выделено {} ГБ · по умолчанию 4 ГБ"
+msgstr "{} GB allocated · default 4 GB"
+
+msgid "Выйти"
+msgstr "Sign out"
+
+msgid "Выполняется перед Minecraft. Ошибка"
+msgstr "Runs before Minecraft. A failed"
+
+msgid "Выполняется после завершения"
+msgstr "Runs after the Minecraft process"
+
+msgid "ГОТОВО"
+msgstr "DONE"
+
+msgid "ДОСТУПНО ОБНОВЛЕНИЕ"
+msgstr "UPDATE AVAILABLE"
+
+msgid "Далее"
+msgstr "Next"
+
+msgid "Для скинов с узкими руками."
+msgstr "For skins with slim arms."
+
+msgid "Доступна версия {}"
+msgstr "Version {} available"
+
+msgid "Доступно для игры: 2–{} ГБ"
+msgstr "Available for the game: 2–{} GB"
+
+msgid "Есть приглашение в игру. Чтобы войти, выбери профиль «Игра»."
+msgstr "You have a game invite. Switch to the Game profile to join."
+
+msgid "ЖУРНАЛ ОБНОВЛЕНИЯ"
+msgstr "UPDATE LOG"
+
+msgid "ЗАВЕРШЕНИЕ"
+msgstr "FINISHING"
+
+msgid "ЗАГРУЖЕНО"
+msgstr "DOWNLOADED"
+
+msgid "ЗАГРУЗИТЬ"
+msgstr "UPLOAD"
+
+msgid "ЗАГРУЗКА ОБНОВЛЕНИЯ"
+msgstr "DOWNLOADING UPDATE"
+
+msgid "ЗАГРУЗКА ПАКА"
+msgstr "DOWNLOADING PACK"
+
+msgid "ЗАГРУЗКА…"
+msgstr "UPLOADING…"
+
+msgid "ЗАПУСК"
+msgstr "LAUNCHING"
+
+msgid "ЗАРЕГИСТРИРОВАТЬСЯ"
+msgstr "SIGN UP"
+
+msgid "ЗАХВАТ ТОЧЕК"
+msgstr "CAPTURE POINTS"
+
+msgid "ЗЕРКАЛО"
+msgstr "MIRROR"
+
+msgid "За этот период результатов ещё нет"
+msgstr "No results for this period yet"
+
+msgid "Загрузка обновления…"
+msgstr "Downloading the update…"
+
+msgid "Загрузка статистики"
+msgstr "Loading stats"
+
+msgid "Закрыть"
+msgstr "Close"
+
+msgid "Захваты"
+msgstr "Captures"
+
+msgid "ИГРА"
+msgstr "GAME"
+
+msgid "ИГРАТЬ"
+msgstr "PLAY"
+
+msgid "ИГРОВОЕ МЕНЮ"
+msgstr "GAME MENU"
+
+msgid "ИГРОКИ"
+msgstr "PLAYERS"
+
+msgid "ИДЁТ ОБНОВЛЕНИЕ"
+msgstr "UPDATE IN PROGRESS"
+
+msgid "Игра"
+msgstr "Game"
+
+msgid "Игра запущена"
+msgstr "Game is running"
+
+msgid "Игровой сервер обновляется, лобби открыто"
+msgstr "The game server is updating; the lobby is open"
+
+msgid "Игровой сервер обновляется, лобби открыто. Нажми «Играть» — тебя перенесёт в игру, когда сервер запустится."
+msgstr "The game server is updating; the lobby is open. Press Play and you will be moved to the game once the server is up."
+
+msgid "Игрок"
+msgstr "Player"
+
+msgid "Игроков: {}"
+msgstr "Players: {}"
+
+msgid "КЛАССЫ"
+msgstr "CLASSES"
+
+msgid "Кампании / победы"
+msgstr "Campaigns / wins"
+
+msgid "Командные матчи с захватом точек. Выбирай класс и снаряжение, занимай позиции и сохраняй билеты своей команды."
+msgstr "Team matches with capture points. Pick a class and loadout, take positions and keep your team's tickets."
+
+msgid "Команды выполняются в папке игры через sh (Linux) или cmd (Windows). Доступны INST_DIR, INST_MC_DIR, INST_JAVA и после выхода INST_EXIT_CODE. В sh — $INST_DIR, в cmd — %INST_DIR%. Вывод: logs/launcher-hooks.log."
+msgstr "Commands run in the game folder via sh (Linux) or cmd (Windows). Available: INST_DIR, INST_MC_DIR, INST_JAVA, and INST_EXIT_CODE after exit. Use $INST_DIR in sh, %INST_DIR% in cmd. Output: logs/launcher-hooks.log."
+
+msgid "Команды после выхода"
+msgstr "Post-exit commands"
+
+msgid "Красные: {}"
+msgstr "Red: {}"
+
+msgid "Крупные файлы скачиваются дольше. Текущий файл, объём и зеркало — ниже."
+msgstr "Large files take longer. The current file, size and mirror are shown below."
+
+msgid "ЛИДЕРБОРД"
+msgstr "LEADERBOARD"
+
+msgid "Лаунчер и игра. Игра переключится"
+msgstr "Launcher and game. The game switches"
+
+msgid "МАСТЕРСКАЯ"
+msgstr "WORKSHOP"
+
+msgid "Мастерская"
+msgstr "Workshop"
+
+msgid "Мастерская карт"
+msgstr "Map workshop"
+
+msgid "Матчи"
+msgstr "Matches"
+
+msgid "Матчи / победы"
+msgstr "Matches / wins"
+
+msgid "Место"
+msgstr "Rank"
+
+msgid "НЕ ПРОВЕРЕН"
+msgstr "NOT CHECKED"
+
+msgid "НЕДОСТУПЕН"
+msgstr "OFFLINE"
+
+msgid "НИКНЕЙМ"
+msgstr "NICKNAME"
+
+msgid "НОВЫЙ ПАРОЛЬ"
+msgstr "NEW PASSWORD"
+
+msgid "НУЖНА ПОДГОТОВКА"
+msgstr "SETUP NEEDED"
+
+msgid "Назад"
+msgstr "Back"
+
+msgid "Настройки берутся из переменных окружения при запуске лаунчера"
+msgstr "Settings come from environment variables at launcher start"
+
+msgid "Настройки, клавиши, миры и логи"
+msgstr "Workshop settings, keys, worlds and"
+
+msgid "Не меньше 8 символов."
+msgstr "At least 8 characters."
+
+msgid "Недостаточно памяти: игре нужно минимум 2 ГБ."
+msgstr "Not enough memory: the game needs at least 2 GB."
+
+msgid "Необязательно: лаунчер выберет"
+msgstr "Optional: the launcher picks"
+
+msgid "Необязательно: лаунчер выберет Java сам."
+msgstr "Optional: the launcher picks Java automatically."
+
+msgid "Нет аккаунта? Зарегистрироваться"
+msgstr "No account? Sign up"
+
+msgid "Никнейм в игре. Пароль нужен для"
+msgstr "In-game nickname. The password signs"
+
+msgid "Новые версии проверяются при запуске лаунчера. Установка — только по твоей команде."
+msgstr "New versions are checked when the launcher starts. Installation starts when you choose."
+
+msgid "Новый пароль"
+msgstr "New password"
+
+msgid "ОБЗОР"
+msgstr "BROWSE"
+
+msgid "ОБНОВИТЬ"
+msgstr "UPDATE"
+
+msgid "ОБНОВЛЕНИЕ ПАКА"
+msgstr "PACK UPDATE"
+
+msgid "ОБНОВЛЯЕТСЯ"
+msgstr "UPDATING"
+
+msgid "ОБРАБОТАНО ФАЙЛОВ"
+msgstr "FILES PROCESSED"
+
+msgid "ОНЛАЙН"
+msgstr "ONLINE"
+
+msgid "ОСТАЛОСЬ"
+msgstr "REMAINING"
+
+msgid "ОТМЕНА"
+msgstr "CANCEL"
+
+msgid "ОШИБКА"
+msgstr "ERROR"
+
+msgid "Обновить статистику"
+msgstr "Refresh stats"
+
+msgid "Обновление выполняется"
+msgstr "Updating"
+
+msgid "Обновление завершено."
+msgstr "Update complete."
+
+msgid "Обновление лаунчера"
+msgstr "Launcher update"
+
+msgid "Обновление не завершилось"
+msgstr "The update failed"
+
+msgid "Ожидание подключения…"
+msgstr "Waiting for connection…"
+
+msgid "Окно вернётся после выхода. Открыть"
+msgstr "The window returns when you quit."
+
+msgid "Отдельный хост подключения к"
+msgstr "Separate host for joining the"
+
+msgid "Открыть на сайте"
+msgstr "Open on the website"
+
+msgid "Открыть обновление лаунчера"
+msgstr "Open launcher update"
+
+msgid "Очки"
+msgstr "Score"
+
+msgid "ПАК"
+msgstr "PACK"
+
+msgid "ПАПКА ИГРЫ"
+msgstr "GAME FOLDER"
+
+msgid "ПАПКА МАСТЕРСКОЙ"
+msgstr "WORKSHOP FOLDER"
+
+msgid "ПАРОЛЬ"
+msgstr "PASSWORD"
+
+msgid "ПАРОЛЬ ИЗМЕНЁН"
+msgstr "PASSWORD CHANGED"
+
+msgid "ПЕРВЫЙ ЗАПУСК"
+msgstr "FIRST LAUNCH"
+
+msgid "ПЕРЕД ЗАПУСКОМ"
+msgstr "BEFORE LAUNCH"
+
+msgid "ПИНГ"
+msgstr "PING"
+
+msgid "ПЛАЩ"
+msgstr "CAPE"
+
+msgid "ПО АККАУНТУ"
+msgstr "BY ACCOUNT"
+
+msgid "ПОВТОРИТЬ"
+msgstr "RETRY"
+
+msgid "ПОВТОРИТЬ ОБНОВЛЕНИЕ"
+msgstr "RETRY THE UPDATE"
+
+msgid "ПОДГОТОВИТЬ"
+msgstr "SET UP"
+
+msgid "ПОДГОТОВКА MINECRAFT"
+msgstr "PREPARING MINECRAFT"
+
+msgid "ПОДГОТОВКА ИГРЫ"
+msgstr "PREPARING GAME"
+
+msgid "ПОДГОТОВКА МАСТЕРСКОЙ"
+msgstr "PREPARING WORKSHOP"
+
+msgid "ПОДКЛЮЧЕНИЕ К СЕРВЕРУ"
+msgstr "CONNECT TO SERVER"
+
+msgid "ПОСЛЕ ВЫХОДА ИЗ ИГРЫ"
+msgstr "AFTER THE GAME EXITS"
+
+msgid "ПОСЛЕДНИЙ"
+msgstr "LATEST"
+
+msgid "ПРОВЕРИТЬ ФАЙЛЫ"
+msgstr "VERIFY FILES"
+
+msgid "ПРОВЕРКА ОБНОВЛЕНИЙ…"
+msgstr "CHECKING FOR UPDATES…"
+
+msgid "ПРОВЕРКА ПЕРЕД ЗАПУСКОМ"
+msgstr "CHECK BEFORE LAUNCH"
+
+msgid "ПРОВЕРКА ФАЙЛОВ"
+msgstr "VERIFYING FILES"
+
+msgid "ПРОВЕРКА…"
+msgstr "CHECKING…"
+
+msgid "ПРОВЕРЬ ЕЩЁ РАЗ"
+msgstr "CHECK AGAIN"
+
+msgid "ПРОГРЕСС"
+msgstr "PROGRESS"
+
+msgid "ПРОДОЛЖИТЬ"
+msgstr "CONTINUE"
+
+msgid "Память, ГБ"
+msgstr "Memory, GB"
+
+msgid "Папка игры"
+msgstr "Game folder"
+
+msgid "Перезапуск лаунчера…"
+msgstr "Restarting the launcher…"
+
+msgid "Перезапустить лаунчер"
+msgstr "Restart launcher"
+
+msgid "Повторить"
+msgstr "Retry"
+
+msgid "Поддержка Blockfield в Discord"
+msgstr "Blockfield support on Discord"
+
+msgid "Подробности"
+msgstr "Details"
+
+msgid "Подробности ниже"
+msgstr "Details below"
+
+msgid "Показывать активность в Discord"
+msgstr "Show activity in Discord"
+
+msgid "Показывать в Discord состояние игры,"
+msgstr "Show the game state, map and match"
+
+msgid "Последние матчи"
+msgstr "Recent matches"
+
+msgid "Последняя проверка: {}"
+msgstr "Last checked: {}"
+
+msgid "Предыдущий матч"
+msgstr "Previous match"
+
+msgid "Проверить обновления"
+msgstr "Check for updates"
+
+msgid "Проверка обновлений…"
+msgstr "Checking for updates…"
+
+msgid "Проверка подписи…"
+msgstr "Verifying the signature…"
+
+msgid "Проверки ещё не было"
+msgstr "Not checked yet"
+
+msgid "Проверь параметры игры. Их можно изменить позже в настройках."
+msgstr "Check the game settings. You can change them later in Settings."
+
+msgid "Проверять и восстанавливать файлы"
+msgstr "Verify and repair the installed"
+
+msgid "Профиль"
+msgstr "Profile"
+
+msgid "Профиль {} на сайте"
+msgstr "{} profile on the website"
+
+msgid "РАЗМЕР"
+msgstr "SIZE"
+
+msgid "РЕГИОН"
+msgstr "REGION"
+
+msgid "РЕГИСТРАЦИЯ"
+msgstr "SIGN UP"
+
+msgid "Развернуть / восстановить"
+msgstr "Maximize / restore"
+
+msgid "Расположение всех игровых файлов и"
+msgstr "Location of all game files and"
+
+msgid "Режим, класс и точку высадки выбирай на планшете в игре."
+msgstr "Pick the mode, class and drop point on the in-game tablet."
+
+msgid "Рейтинг"
+msgstr "Rating"
+
+msgid "Рекомендуемая папка, можно изменить."
+msgstr "Recommended default; you can change it."
+
+msgid "СБРОС"
+msgstr "RESET"
+
+msgid "СЕРВЕР"
+msgstr "SERVER"
+
+msgid "СКИН"
+msgstr "SKIN"
+
+msgid "СКОРОСТЬ"
+msgstr "SPEED"
+
+msgid "СКРЫВАТЬ ВО ВРЕМЯ ИГРЫ"
+msgstr "HIDE WHILE PLAYING"
+
+msgid "СМЕНИТЬ ПАРОЛЬ"
+msgstr "CHANGE PASSWORD"
+
+msgid "СНАРЯЖЕНИЕ"
+msgstr "LOADOUT"
+
+msgid "СОСТОЯНИЕ"
+msgstr "STATE"
+
+msgid "СОХРАНЕНИЕ…"
+msgstr "SAVING…"
+
+msgid "СОХРАНЕНО"
+msgstr "SAVED"
+
+msgid "СОХРАНИТЬ"
+msgstr "SAVE"
+
+msgid "СОХРАНИТЬ ПАРОЛЬ"
+msgstr "SAVE PASSWORD"
+
+msgid "СРЕДА JAVA"
+msgstr "JAVA RUNTIME"
+
+msgid "СТАТУС ПАКА"
+msgstr "PACK STATUS"
+
+msgid "СТРОИТЬ"
+msgstr "BUILD"
+
+msgid "Свернуть"
+msgstr "Minimize"
+
+msgid "Сейчас матчей нет. Нажми «Играть» и выбери режим в лобби: Casual или Ranked."
+msgstr "No matches right now. Press Play and pick a mode in the lobby: Casual or Ranked."
+
+msgid "Синие: {}"
+msgstr "Blue: {}"
+
+msgid "Скрывать лаунчер во время игры"
+msgstr "Hide the launcher while playing"
+
+msgid "Следующие точки захвата"
+msgstr "Next capture points"
+
+msgid "Следующий матч"
+msgstr "Next match"
+
+msgid "Список матчей недоступен. Повтор автоматически."
+msgstr "Match list unavailable. Retrying automatically."
+
+msgid "Статистика недоступна. Попробуй позже."
+msgstr "Stats are unavailable. Try again later."
+
+msgid "Стр. {} из {} · игроков: {}"
+msgstr "Page {} of {} · {} players"
+
+msgid "Строительство карт с отдельными настройками и папкой игры."
+msgstr "Map building with its own settings and game folder."
+
+msgid "Сыгранных матчей пока нет"
+msgstr "No matches played yet"
+
+msgid "ТЕКУЩИЙ ФАЙЛ"
+msgstr "CURRENT FILE"
+
+msgid "ТЕХРАБОТЫ"
+msgstr "MAINTENANCE"
+
+msgid "ТОНКИЕ РУКИ"
+msgstr "SLIM ARMS"
+
+msgid "ТОП"
+msgstr "TOP"
+
+msgid "Твоя статистика недоступна."
+msgstr "Your stats are unavailable."
+
+msgid "Текущая версия: {}"
+msgstr "Current version: {}"
+
+msgid "Ты"
+msgstr "You"
+
+msgid "УСТАНОВЛЕН"
+msgstr "INSTALLED"
+
+msgid "Увеличить память"
+msgstr "Increase memory"
+
+msgid "Удерживай точки и сохраняй билеты своей команды."
+msgstr "Hold control points and keep your team's tickets."
+
+msgid "Уже есть аккаунт? Войти"
+msgstr "Have an account? Sign in"
+
+msgid "Уменьшить память"
+msgstr "Decrease memory"
+
+msgid "Установить {}"
+msgstr "Install {}"
+
+msgid "Установить обновление"
+msgstr "Install update"
+
+msgid "Установка обновления…"
+msgstr "Installing the update…"
+
+msgid "Установлена актуальная версия"
+msgstr "Latest version installed"
+
+msgid "ФАЙЛЫ ПРОВЕРЕНЫ"
+msgstr "FILES VERIFIED"
+
+msgid "Хост или хост:порт"
+msgstr "Host or host:port"
+
+msgid "Штурмовик и марксман. Инженер, снайпер и оператор FPV зависят от настроек матча и числа игроков."
+msgstr "Assault and marksman. Engineer, sniper and FPV operator depend on match settings and player count."
+
+msgid "ЭТАПЫ ЗАПУСКА"
+msgstr "LAUNCH STEPS"
+
+msgid "ЯЗЫК"
+msgstr "LANGUAGE"
+
+msgid "таким ником."
+msgstr "skin with this nickname."
+
+msgid "входа в лаунчер."
+msgstr "you in to the launcher."
+
+msgid "доступ к строительству."
+msgstr "building access."
+
+msgid "его раньше можно через ярлык"
+msgstr "Open it earlier from the launcher"
+
+msgid "игры."
+msgstr "starts."
+
+msgid "карту и матч."
+msgstr "in Discord."
+
+msgid "команды не отменяет запуск."
+msgstr "command does not cancel the launch."
+
+msgid "лаунчера."
+msgstr "shortcut."
+
+msgid "мастерской хранятся отдельно от игры."
+msgstr "logs are kept apart from the game."
+
+msgid "мастерской. Аккаунту нужен"
+msgstr "workshop. The account needs"
+
+msgid "остаётся скин лицензионного аккаунта с"
+msgstr "server keeps the licensed account's"
+
+msgid "открытым."
+msgstr "open."
+
+msgid "при следующем запуске."
+msgstr "on its next start."
+
+msgid "профилей игрока."
+msgstr "player profiles."
+
+msgid "процесса Minecraft, в том числе при"
+msgstr "ends, including after a crash."
+
+msgid "сбое. Лаунчер должен оставаться"
+msgstr "The launcher has to stay"
+
+msgid "установленной сборки перед запуском"
+msgstr "build's files before the game"
+
+msgid "Политика конфиденциальности"
+msgstr "Privacy policy"
+
+msgid "Условия использования"
+msgstr "Terms of use"
+
+msgid "Неофициальный продукт Minecraft. Не одобрен Mojang или Microsoft и не связан с ними."
+msgstr "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft."

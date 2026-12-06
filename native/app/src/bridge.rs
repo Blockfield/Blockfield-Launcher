@@ -86,7 +86,7 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
         LauncherEvent::AccountExpired => {
             // Tauri answers `account://expired` with the login screen; the
             // stored username stays so the user can sign straight back in.
-            app.set_role("ИГРОК".into());
+            app.set_role(crate::backend::role_label(None).into());
             data.can_workshop = false;
             data.profile_blocked = false;
             data.profile_error = "".into();

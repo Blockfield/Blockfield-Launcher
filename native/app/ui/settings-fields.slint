@@ -73,7 +73,8 @@ export component SettingsToggle inherits Rectangle {
     accessible-label: root.label;
     accessible-checked: root.on;
     accessible-action-default => { root.toggled(!root.on); }
-    width: 64px;
+    // The state label sits left of the track on the same line: below it, it spilled out of the row.
+    width: 104px;
     height: 28px;
     track := TouchArea {
         x: 0px;
@@ -89,7 +90,7 @@ export component SettingsToggle inherits Rectangle {
         clicked => { root.toggled(!root.on); }
     }
     Rectangle {
-        x: 0px;
+        x: 48px;
         y: 0px;
         width: 56px;
         height: 28px;
@@ -112,8 +113,8 @@ export component SettingsToggle inherits Rectangle {
     }
     Text {
         x: 0px;
-        y: 35px;
-        width: 56px;
+        y: 8px;
+        width: 40px;
         height: 12px;
         text: root.on ? root.on-label : root.off-label;
         font-size: 9px;

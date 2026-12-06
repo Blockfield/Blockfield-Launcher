@@ -149,7 +149,7 @@ fn scenario_settings_each_tab() {
     when_click_label(&app, "СКИН");
     let preview = ElementHandle::find_by_accessible_label(
         &app,
-        "Анимированный скин Minecraft; вращайте перетаскиванием",
+        "Анимированный скин Minecraft, вращается перетаскиванием",
     )
     .next();
     assert!(preview.is_some(), "skin preview exposes its label");
@@ -185,7 +185,7 @@ fn scenario_skin_tab_controls() {
     // …also through a real pointer drag over the preview element.
     if let Some(preview) = ElementHandle::find_by_accessible_label(
         &app,
-        "Анимированный скин Minecraft; вращайте перетаскиванием",
+        "Анимированный скин Minecraft, вращается перетаскиванием",
     )
     .next()
     {

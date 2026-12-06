@@ -182,7 +182,7 @@ fn f14_voluntary_logout_preserves_username_without_expired_error() {
     assert_eq!(app.get_role().as_str(), "ИГРОК");
     assert_eq!(
         app.get_login_error().as_str(),
-        "Сессия истекла — войдите снова."
+        "Сессия истекла. Войди снова."
     );
 }
 
@@ -341,12 +341,10 @@ fn visual_password_alignment_and_login_firstrun_geometry_and_focus() {
         app.show().unwrap();
         slint::platform::update_timers_and_animations();
 
-        let dir_hint = ElementHandle::find_by_accessible_label(
-            &app,
-            "Рекомендуемое значение по умолчанию — можно изменить.",
-        )
-        .next()
-        .expect("firstrun game dir hint");
+        let dir_hint =
+            ElementHandle::find_by_accessible_label(&app, "Рекомендуемая папка, можно изменить.")
+                .next()
+                .expect("firstrun game dir hint");
         assert!(
             dir_hint.size().height > 20.0,
             "item 5: firstrun game dir hint must wrap onto 2 lines, got height {}",

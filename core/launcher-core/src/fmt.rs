@@ -4,6 +4,8 @@
 //! `formatMirror`, `formatBytes`), `stats.ts:164-180`, `game-state.ts:66`.
 //! Proven equal by `tests/parity.rs` over JSON fixtures recorded from the TS.
 
+use crate::tr;
+
 /// `Math.round`: ties go up (toward +inf). `f64::round` goes away from zero,
 /// which differs for negative ties, so spell out the JS semantics.
 pub(crate) fn js_round(value: f64) -> f64 {
@@ -178,11 +180,11 @@ pub fn format_stats_time(ms: i64, tz_offset_minutes: i32) -> String {
 /// TS union cannot hold.
 pub fn game_state_label(phase: &str) -> Option<&'static str> {
     match phase {
-        "running" => Some("В ИГРЕ"),
-        "launching" => Some("ЗАПУСК"),
-        "finishing" => Some("ЗАВЕРШЕНИЕ"),
-        "unknown" => Some("ПРОВЕРКА…"),
-        "idle" => Some("ИГРАТЬ"),
+        "running" => Some(tr!("В ИГРЕ", "У ГРІ", "IN GAME")),
+        "launching" => Some(tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING")),
+        "finishing" => Some(tr!("ЗАВЕРШЕНИЕ", "ЗАВЕРШЕННЯ", "FINISHING")),
+        "unknown" => Some(tr!("ПРОВЕРКА…", "ПЕРЕВІРКА…", "CHECKING…")),
+        "idle" => Some(tr!("ИГРАТЬ", "ГРАТИ", "PLAY")),
         _ => None,
     }
 }

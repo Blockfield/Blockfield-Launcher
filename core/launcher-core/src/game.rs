@@ -1,3 +1,4 @@
+use crate::tr;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
@@ -50,7 +51,12 @@ impl GameState {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if status.phase != GamePhase::Idle {
-            return Err("Игра уже запущена или готовится к запуску".into());
+            return Err(tr!(
+                "Игра уже запущена или запускается.",
+                "Гра вже запущена або запускається.",
+                "The game is already running or starting."
+            )
+            .into());
         }
         status.phase = GamePhase::Launching;
         status.revision += 1;

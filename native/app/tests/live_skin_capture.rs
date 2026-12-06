@@ -144,7 +144,7 @@ fn live_skin_capture_red_drasl_preview() {
         move || {
             let app = weak.upgrade().expect("capture window");
             // Live custom skin resolved and the 3D host is animating it.
-            if app.get_skin_caption() == "ВАШ СКИН" && poll_host.delivered() >= start_delivered + 5
+            if app.get_skin_caption() == "ТВОЙ СКИН" && poll_host.delivered() >= start_delivered + 5
             {
                 let pixels = app.window().take_snapshot().expect("renderer snapshot");
                 let path = out_dir.join("settings-skin-live.ppm");

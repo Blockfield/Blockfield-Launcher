@@ -131,7 +131,7 @@ fn test_f04_bridge_updates_update_screen() {
 fn test_f04_default_update_data_matches_tauri() {
     let data = update::default_data();
     assert_eq!(
-        data.patch, "/ ПАТЧ ...",
+        data.patch, "/ ПАТЧ …",
         "F28: ASCII ellipsis in initial patch"
     );
     assert_eq!(data.downloaded, "0 B", "F04: initial downloaded bytes");
@@ -343,7 +343,7 @@ fn test_f11_main_screen_errors_use_friendly_error() {
     assert!(
         has_text(
             &app,
-            "Нет доступа к серверу сборки blockfield.pro — проверьте интернет и повторите."
+            "Нет связи с blockfield.pro. Проверь интернет и повтори."
         ),
         "F11: check_error renders network friendly_error message"
     );
@@ -356,7 +356,7 @@ fn test_f11_main_screen_errors_use_friendly_error() {
     assert!(
         has_text(
             &app,
-            "Файлы игры повреждены — откройте «Обновления», чтобы восстановить их."
+            "Файлы игры повреждены. Открой «Обновления», чтобы восстановить их."
         ),
         "F11: launch_error renders PACK_REPAIR friendly_error message"
     );
@@ -374,7 +374,7 @@ fn test_f19_fatal_init_error_dedicated_screen_with_retry() {
     assert!(
         has_text(
             &app,
-            "Не удалось загрузить настройки. Проверьте доступ к папке настроек и повторите."
+            "Не удалось загрузить настройки. Проверь доступ к папке настроек и повтори."
         ),
         "F19: fatal init error shows SettingsLoad friendly message"
     );
@@ -404,7 +404,7 @@ fn test_f22_file_progress_hint_banner() {
     assert!(
         has_text(
             &app,
-            "Крупные файлы скачиваются дольше. Текущий файл, объём и зеркало показаны ниже."
+            "Крупные файлы скачиваются дольше. Текущий файл, объём и зеркало — ниже."
         ),
         "F22: files-mode downloading renders fileProgressHint banner"
     );
@@ -543,7 +543,10 @@ fn test_global_profile_switch_and_unfocus() {
         app.get_workshop(),
         "dirty settings must prevent switching away from workshop"
     );
-    assert_eq!(app.get_command_error(), backend::DIRTY_PROFILE_SWITCH_ERROR);
+    assert_eq!(
+        app.get_command_error(),
+        backend::dirty_profile_switch_error()
+    );
 
     // Global unfocus on Escape and outside click (LoginScreen TextField):
     // verify real focus by typing characters and checking whether login_username receives them.

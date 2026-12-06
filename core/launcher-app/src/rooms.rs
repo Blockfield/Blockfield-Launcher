@@ -9,6 +9,7 @@ use crate::{LauncherAppState, LauncherEvent};
 use launcher_core::config::ClientProfile;
 use launcher_core::game::GamePhase;
 pub use launcher_core::rooms::{parse_link, parse_secret, valid_target};
+use launcher_core::tr;
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -45,10 +46,20 @@ pub fn select_room(
     id: Option<String>,
 ) -> Result<(), String> {
     if id.is_some() && state.config.blocking_read().active_profile != ClientProfile::Game {
-        return Err("Для приглашения выберите профиль «Игра».".into());
+        return Err(tr!(
+            "Чтобы принять приглашение, выбери профиль «Игра».",
+            "Щоб прийняти запрошення, обери профіль «Гра».",
+            "Switch to the Game profile to accept the invite."
+        )
+        .into());
     }
     if id.as_ref().is_some_and(|id| !valid_target(id)) {
-        return Err("Некорректное приглашение".into());
+        return Err(tr!(
+            "Ссылка-приглашение повреждена.",
+            "Посилання-запрошення пошкоджене.",
+            "The invite link is broken."
+        )
+        .into());
     }
     *pending.0.lock().unwrap() = id;
     Ok(())
@@ -56,7 +67,12 @@ pub fn select_room(
 
 pub fn write_request(state: &LauncherAppState, id: &str) -> Result<(), String> {
     if !valid_target(id) {
-        return Err("Некорректное приглашение".into());
+        return Err(tr!(
+            "Ссылка-приглашение повреждена.",
+            "Посилання-запрошення пошкоджене.",
+            "The invite link is broken."
+        )
+        .into());
     }
     std::fs::create_dir_all(&state.app_data_dir).map_err(|e| e.to_string())?;
     let request = serde_json::json!({"room": id, "createdAt": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()});
@@ -77,10 +93,20 @@ pub fn write_request(state: &LauncherAppState, id: &str) -> Result<(), String> {
 
 pub fn join_running_room(state: &LauncherAppState, id: String) -> Result<(), String> {
     if state.config.blocking_read().active_profile != ClientProfile::Game {
-        return Err("Приглашения в матчи доступны в профиле «Игра».".into());
+        return Err(tr!(
+            "Приглашения в матчи работают в профиле «Игра».",
+            "Запрошення в матчі працюють у профілі «Гра».",
+            "Match invites work in the Game profile."
+        )
+        .into());
     }
     if state.game.snapshot().phase != GamePhase::Running {
-        return Err("Дождитесь запуска игры".into());
+        return Err(tr!(
+            "Дождись запуска игры.",
+            "Дочекайся запуску гри.",
+            "Wait for the game to start."
+        )
+        .into());
     }
     write_request(state, &id)
 }

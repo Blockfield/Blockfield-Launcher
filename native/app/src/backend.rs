@@ -14,6 +14,7 @@ use launcher_app::{
     ops::{pack_check, settings},
     status_ops,
 };
+use launcher_core::tr;
 use launcher_core::{
     config::ClientProfile,
     errors::{ErrorContext, friendly_error},
@@ -200,12 +201,21 @@ fn initial_main_data() -> MainData {
 /// Maps canonical site role names to Tauri Shell's uppercase badge labels (`App.tsx:31-36`).
 pub fn role_label(role: Option<&str>) -> &'static str {
     match role {
-        Some("owner") => "ВЛАДЕЛЕЦ",
-        Some("admin") => "АДМИНИСТРАТОР",
-        Some("moderator") => "МОДЕРАТОР",
-        Some("builder") => "СТРОИТЕЛЬ",
-        _ => "ИГРОК",
+        Some("owner") => tr!("ВЛАДЕЛЕЦ", "ВЛАСНИК", "OWNER"),
+        Some("admin") => tr!("АДМИНИСТРАТОР", "АДМІНІСТРАТОР", "ADMIN"),
+        Some("moderator") => tr!("МОДЕРАТОР", "МОДЕРАТОР", "MODERATOR"),
+        Some("builder") => tr!("СТРОИТЕЛЬ", "БУДІВЕЛЬНИК", "BUILDER"),
+        _ => tr!("ИГРОК", "ГРАВЕЦЬ", "PLAYER"),
     }
+}
+
+thread_local! {
+    /// Last role code from the stats lookup, so a language switch can relabel the badge.
+    static ROLE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn relabel_role(app: &AppWindow) {
+    ROLE.with(|role| app.set_role(role_label(role.borrow().as_deref()).into()));
 }
 
 /// Extract `profile.role` from a `stats_player` payload.
@@ -225,7 +235,12 @@ pub fn format_footer_server_label(
     if !profile_blocked && workshop {
         let addr = workshop_server.trim();
         if addr.is_empty() {
-            "Адрес мастерской не задан".to_owned()
+            tr!(
+                "Адрес мастерской не задан",
+                "Адресу майстерні не задано",
+                "Workshop address not set"
+            )
+            .to_owned()
         } else {
             format!("IP · {addr}")
         }
@@ -268,6 +283,7 @@ pub fn apply_role_outcome(app: &AppWindow, outcome: &crate::stats::StatsOutcome)
     let role = extract_player_role(outcome.data.as_ref());
     let can_workshop = has_workshop_access(role.as_deref());
     app.set_role(role_label(role.as_deref()).into());
+    ROLE.with(|cell| *cell.borrow_mut() = role.clone());
     let mut data = app.get_main_data();
     data.can_workshop = can_workshop;
     data.profile_blocked = data.profile_changing
@@ -292,6 +308,7 @@ impl Backend {
             crate::stats::wire_fixtures(app);
             crate::settings_fixtures::defaults(app);
             crate::settings_tabs::wire(app, None);
+            crate::lang::wire(app, None);
             return;
         };
         let weak = app.as_weak();
@@ -541,8 +558,13 @@ pub fn probe_background(app: &AppWindow, state: Arc<LauncherAppState>, handle: H
     trigger_pack_check(app, state, handle, true);
 }
 
-pub const DIRTY_PROFILE_SWITCH_ERROR: &str =
-    "Сохраните или отмените изменения перед сменой профиля.";
+pub fn dirty_profile_switch_error() -> &'static str {
+    tr!(
+        "Сохрани или отмени изменения перед сменой профиля.",
+        "Збережи або скасуй зміни перед зміною профілю.",
+        "Save or discard your changes before switching the profile."
+    )
+}
 
 /// Switch active profile (`Game` / `Workshop`), resyncing pack check, server status, and footer IP;
 /// on error revert `app.workshop` and surface `main_data.profile_error` + `Shell.command-error` (F16).
@@ -566,7 +588,7 @@ pub fn select_profile(
     }
     if form.get_dirty() {
         set_workshop_quietly(app, form.get_data().workshop);
-        app.set_command_error(DIRTY_PROFILE_SWITCH_ERROR.into());
+        app.set_command_error(dirty_profile_switch_error().into());
         return;
     }
     if main.profile_changing
@@ -841,6 +863,10 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
                 &app,
                 Some((settings_state.clone(), settings_handle.clone())),
             );
+            crate::lang::wire(
+                &app,
+                Some((settings_state.clone(), settings_handle.clone())),
+            );
             crate::content::apply_cached_or_default(&app);
             crate::skin_upload::wire_upload(&app, settings_state.clone(), settings_handle.clone());
             app.set_username(settings["username"].as_str().unwrap_or_default().into());
@@ -1009,11 +1035,15 @@ fn room_description(room: &GameRoom) -> String {
         _ => None,
     };
     let phase = match room.phase.as_str() {
-        "IDLE" => "Ожидание игроков",
-        "VOTING" => "Голосование",
-        "PREPARING" => "Подготовка",
-        "GAME" => "Бой",
-        "MATCH_END" => "Матч завершён",
+        "IDLE" => tr!(
+            "Ожидание игроков",
+            "Очікування гравців",
+            "Waiting for players"
+        ),
+        "VOTING" => tr!("Голосование", "Голосування", "Voting"),
+        "PREPARING" => tr!("Подготовка", "Підготовка", "Preparing"),
+        "GAME" => tr!("Идёт матч", "Іде матч", "In progress"),
+        "MATCH_END" => tr!("Матч завершён", "Матч завершено", "Match over"),
         other => other,
     };
     let mut parts = Vec::with_capacity(4);
@@ -1170,13 +1200,17 @@ pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
                 ready: room
                     .ready
                     .map_or(String::new(), |r| {
-                        format!("Готовы: {}/{}", r.ready, r.required)
+                        tr!(
+                            format!("Готовы: {}/{}", r.ready, r.required),
+                            format!("Готові: {}/{}", r.ready, r.required),
+                            format!("Ready: {}/{}", r.ready, r.required)
+                        )
                     })
                     .into(),
                 join: match room.admission.as_deref() {
-                    Some("waiting") => "Встать в очередь",
-                    Some("closed") => "Мест нет",
-                    _ => "Войти",
+                    Some("waiting") => tr!("Встать в очередь", "Стати в чергу", "Join queue"),
+                    Some("closed") => tr!("Мест нет", "Місць немає", "Full"),
+                    _ => tr!("Войти", "Увійти", "Join"),
                 }
                 .into(),
                 joinable: room.joinable && room.admission.as_deref() != Some("closed"),
@@ -1193,14 +1227,22 @@ pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
                                 point.owner.clone()
                             };
                             let owner = match team.as_str() {
-                                "RED" => "Красные",
-                                "BLUE" => "Синие",
-                                _ => "Нейтральная",
+                                "RED" => tr!("Красные", "Червоні", "Red"),
+                                "BLUE" => tr!("Синие", "Сині", "Blue"),
+                                _ => tr!("Нейтральная", "Нейтральна", "Neutral"),
                             };
                             let action = if point.capturing != "NONE" && point.capturing != team {
                                 match point.capturing.as_str() {
-                                    "RED" => " · Красные нейтрализуют",
-                                    "BLUE" => " · Синие нейтрализуют",
+                                    "RED" => tr!(
+                                        " · Красные нейтрализуют",
+                                        " · Червоні нейтралізують",
+                                        " · Red neutralizing"
+                                    ),
+                                    "BLUE" => tr!(
+                                        " · Синие нейтрализуют",
+                                        " · Сині нейтралізують",
+                                        " · Blue neutralizing"
+                                    ),
                                     _ => "",
                                 }
                             } else {
@@ -1268,7 +1310,7 @@ mod tests {
         );
         assert_eq!(
             room_description(&subtitle_room(Some("casual"), "room", "Map", "GAME")),
-            "Casual · room · Map · Бой"
+            "Casual · room · Map · Идёт матч"
         );
         assert_eq!(
             room_description(&subtitle_room(

@@ -317,7 +317,7 @@ pub fn apply_settings(app: &AppWindow) -> Result<(), String> {
     app.set_skin_path("".into());
     app.set_cape_path("".into());
     app.set_slim(false);
-    app.set_skin_caption("ВАШ СКИН".into());
+    app.set_skin_caption("ТВОЙ СКИН".into());
     app.set_skin_error("".into());
     app.set_skin_message("".into());
     app.set_skin_raw_error("".into());
@@ -676,7 +676,7 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
         }
         _ => {
             data.phase = "downloading".into();
-            data.status_message = "ЗАГРУЗКА МОДПАКА".into();
+            data.status_message = "ЗАГРУЗКА ПАКА".into();
             data.can_cancel = true;
             data.progress = 42.5;
             data.file_index = 18;

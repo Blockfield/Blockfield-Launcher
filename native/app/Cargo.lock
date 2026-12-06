@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "blockfield-native"
-version = "2.0.11"
+version = "2.1.0"
 dependencies = [
  "ar",
  "base64",
@@ -513,6 +513,7 @@ dependencies = [
  "skin3d",
  "slint",
  "slint-build",
+ "sys-locale",
  "tar",
  "tauri-winres",
  "tempfile",

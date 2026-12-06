@@ -16,6 +16,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
 use crate::AppWindow;
+use launcher_core::tr;
 
 const RAM_MIN_GB: i32 = 2;
 const RAM_PRESETS_GB: [i32; 6] = [4, 6, 8, 12, 16, 24];
@@ -109,7 +110,7 @@ fn show_login(app: &AppWindow, mode: &str, set_password: bool, username: &str) {
     if !set_password {
         // Tauri App.tsx clears staff on any !loggedIn: drop the role badge
         // and Workshop access so the next account starts clean (D1 fields).
-        app.set_role("ИГРОК".into());
+        app.set_role(crate::backend::role_label(None).into());
         let mut data = app.get_main_data();
         data.can_workshop = false;
         data.profile_blocked = false;
@@ -438,7 +439,14 @@ pub fn show_login_expired(app: &AppWindow) {
         username
     };
     show_login(app, "login", false, &kept);
-    app.set_login_error("Сессия истекла — войдите снова.".into());
+    app.set_login_error(
+        tr!(
+            "Сессия истекла. Войди снова.",
+            "Сесія завершилася. Увійди знову.",
+            "Session expired. Sign in again."
+        )
+        .into(),
+    );
 }
 
 /// Decide the entry screen after startup, mirroring App.tsx: capture first-run

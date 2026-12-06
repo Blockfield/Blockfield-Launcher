@@ -1,7 +1,7 @@
 //! F03 fail-before test: opening the Skin tab in live mode must fetch the
 //! player's real Drasl skin/cape/slim off the UI thread via
 //! `launcher_net::skins::preview_skin` and derive `skin-caption` from
-//! `preview.source` (never hardcoding Steve + "ВАШ СКИН").
+//! `preview.source` (never hardcoding Steve + "ТВОЙ СКИН").
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -186,7 +186,7 @@ fn f03_skin_tab_fetches_real_drasl_skin_and_sets_source_caption() {
     app.invoke_settings_tab_changed(3);
 
     // Review item 5 (sync half): hiding the pre-load host sets the
-    // not-found fallback at once, never the fixture "ВАШ СКИН".
+    // not-found fallback at once, never the fixture "ТВОЙ СКИН".
     // (Tauri SkinPreview shows `fallback` while `data?.skin` is null.)
     assert_eq!(
         app.get_skin_caption().as_str(),
@@ -214,7 +214,7 @@ fn f03_skin_tab_fetches_real_drasl_skin_and_sets_source_caption() {
                         // permitted): five rapid keystrokes must coalesce
                         // into one profile lookup (review item 4, 300 ms
                         // debounce like Tauri SettingsScreen); only the last
-                        // name ("DraslHero") may fetch and set "ВАШ СКИН".
+                        // name ("DraslHero") may fetch and set "ТВОЙ СКИН".
                         profiles_base.store(profiles.load(Ordering::SeqCst), Ordering::SeqCst);
                         for name in ["Typist02", "Typist03", "Typist04", "Typist05", "DraslHero"] {
                             app.set_username(name.into());
@@ -225,7 +225,7 @@ fn f03_skin_tab_fetches_real_drasl_skin_and_sets_source_caption() {
                     }
                 }
                 1 if hits_check.load(Ordering::SeqCst) >= 1
-                    && app.get_skin_caption() == "ВАШ СКИН" =>
+                    && app.get_skin_caption() == "ТВОЙ СКИН" =>
                 {
                     assert_eq!(
                         profiles.load(Ordering::SeqCst) - profiles_base.load(Ordering::SeqCst),

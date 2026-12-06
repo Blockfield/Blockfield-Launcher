@@ -182,7 +182,7 @@ fn f17_room_maintenance_banner_no_double_print() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &app,
-            "Идут технические работы. Матчи откроются после завершения работ.",
+            "Идут технические работы. Матчи откроются после их завершения.",
         )
         .next()
         .is_some(),
@@ -196,7 +196,7 @@ fn f17_room_maintenance_banner_no_double_print() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &app,
-            "Идут технические работы: Обновляем карту. Матчи откроются после завершения работ.",
+            "Идут технические работы: Обновляем карту. Матчи откроются после их завершения.",
         )
         .next()
         .is_some(),
@@ -278,7 +278,7 @@ fn f13_f30_commands_and_dev_panel_copy_parity() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &app,
-            "Команды выполняются в папке игры через sh (Linux) или cmd (Windows). Доступны INST_DIR, INST_MC_DIR, INST_JAVA и INST_EXIT_CODE после выхода. Обращение к переменным: $INST_DIR в sh, %INST_DIR% в cmd. Вывод: logs/launcher-hooks.log.",
+            "Команды выполняются в папке игры через sh (Linux) или cmd (Windows). Доступны INST_DIR, INST_MC_DIR, INST_JAVA и после выхода INST_EXIT_CODE. В sh — $INST_DIR, в cmd — %INST_DIR%. Вывод: logs/launcher-hooks.log.",
         )
         .next()
         .is_some(),

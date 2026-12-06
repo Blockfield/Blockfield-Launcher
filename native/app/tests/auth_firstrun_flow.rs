@@ -154,7 +154,7 @@ fn first_login_runs_firstrun_with_bundled_java_friendly_errors_and_clean_logout(
                     }
                     assert_eq!(
                         app.get_firstrun_error().as_str(),
-                        "Выбранный файл Java не найден. Очистите поле для автоматического выбора или укажите существующий файл.",
+                        "Выбранный файл Java не найден. Очисти поле для автовыбора или укажи существующий файл.",
                         "F12: FirstRun save error must pass through friendly_error"
                     );
                     assert_eq!(
