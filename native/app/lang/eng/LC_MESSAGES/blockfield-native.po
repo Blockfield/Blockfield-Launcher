@@ -27,7 +27,7 @@ msgstr "Java automatically."
 msgid "PNG 64×32. Необязательно."
 msgstr "PNG 64×32. Optional."
 
-msgid "PNG 64×64. Пока ты не загрузишь свой,"
+msgid "PNG 64×64. Без загрузки на сервере"
 msgstr "PNG 64×64. Until you upload one, the"
 
 msgid "АДРЕС МАСТЕРСКОЙ"
@@ -687,7 +687,7 @@ msgstr "LAUNCH STEPS"
 msgid "ЯЗЫК"
 msgstr "LANGUAGE"
 
-msgid "аккаунта с таким ником."
+msgid "таким ником."
 msgstr "skin with this nickname."
 
 msgid "входа в лаунчер."
@@ -717,7 +717,7 @@ msgstr "logs are kept apart from the game."
 msgid "мастерской. Аккаунту нужен"
 msgstr "workshop. The account needs"
 
-msgid "на сервере остаётся скин лицензионного"
+msgid "остаётся скин лицензионного аккаунта с"
 msgstr "server keeps the licensed account's"
 
 msgid "открытым."
