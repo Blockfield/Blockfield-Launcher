@@ -710,6 +710,9 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
     // its three panel callbacks like the TS `pending` guard. Cloned up front:
     // the pack-sync launch callback below moves `handle` into its closure.
     let launcher = LauncherPending::default();
+    *active_launcher_pending()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(launcher.clone());
     let launcher_handle = handle.clone();
     {
         // Ensure the panel always carries the real launcher version (never "—").
@@ -955,6 +958,94 @@ struct LauncherPending {
     installed_exe: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
 }
 
+fn active_launcher_pending() -> &'static Mutex<Option<LauncherPending>> {
+    static PENDING: OnceLock<Mutex<Option<LauncherPending>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+fn launcher_update_busy_or_installed(data: &LauncherUpdateData) -> bool {
+    data.installed
+        || matches!(
+            data.phase.as_str(),
+            "checking" | "downloading" | "verifying" | "installing" | "restarting"
+        )
+}
+
+/// Silent background launcher self-update check (used after game exit).
+/// Skips debug/dev builds, already-installed updates, and in-flight runs;
+/// ignores transient network errors so a healthy state stays intact.
+pub(crate) fn trigger_silent_launcher_check(app: &AppWindow, handle: &Handle) {
+    if cfg!(debug_assertions) || launcher_core::dev::is_dev_build() {
+        return;
+    }
+    let Some(pending) = active_launcher_pending()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    else {
+        return;
+    };
+    let data = app.get_launcher_update_data();
+    if launcher_update_busy_or_installed(&data) {
+        return;
+    }
+    if pending.busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let weak = app.as_weak();
+    handle.spawn(async move {
+        let outcome = self_update::check_for_update().await;
+        let release_pending = pending.clone();
+        if weak
+            .upgrade_in_event_loop(move |app| {
+                apply_launcher_check_outcome(&app, &pending, outcome, true);
+                pending.busy.store(false, Ordering::SeqCst);
+            })
+            .is_err()
+        {
+            release_pending.busy.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+fn apply_launcher_check_outcome(
+    app: &AppWindow,
+    pending: &LauncherPending,
+    outcome: Result<Option<self_update::Release>, String>,
+    silent: bool,
+) {
+    let mut data = app.get_launcher_update_data();
+    if silent && launcher_update_busy_or_installed(&data) {
+        return;
+    }
+    match outcome {
+        Ok(Some(release)) => {
+            data.phase = "available".into();
+            data.update_version = release.version.clone().into();
+            data.update_body = release.body.clone().into();
+            data.error = "".into();
+            data.error_raw = "".into();
+            data.checked_at = checked_at_stamp().into();
+            *pending.release.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+        }
+        Ok(None) => {
+            data.phase = "current".into();
+            data.update_version = "".into();
+            data.update_body = "".into();
+            data.error = "".into();
+            data.error_raw = "".into();
+            data.checked_at = checked_at_stamp().into();
+            *pending.release.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        Err(_) if silent => return,
+        Err(error) => {
+            data.phase = "error".into();
+            set_panel_error(&mut data, error);
+        }
+    }
+    set_launcher_data(app, data);
+}
+
 /// Tauri `checkLauncherUpdate`: checking → available/current/error. DEV builds
 /// report the current version with no check; debug builds refuse like the
 /// Tauri `check_launcher_update` command.
@@ -994,31 +1085,16 @@ fn on_launcher_check(
     let pending = pending.clone();
     handle.spawn(async move {
         let outcome = self_update::check_for_update().await;
-        let _ = weak.upgrade_in_event_loop(move |app| {
-            pending.busy.store(false, Ordering::SeqCst);
-            let mut data = app.get_launcher_update_data();
-            match outcome {
-                Ok(Some(release)) => {
-                    data.phase = "available".into();
-                    data.update_version = release.version.clone().into();
-                    data.update_body = release.body.clone().into();
-                    data.checked_at = checked_at_stamp().into();
-                    *pending.release.lock().unwrap() = Some(release);
-                }
-                Ok(None) => {
-                    data.phase = "current".into();
-                    data.update_version = "".into();
-                    data.update_body = "".into();
-                    data.checked_at = checked_at_stamp().into();
-                    *pending.release.lock().unwrap() = None;
-                }
-                Err(error) => {
-                    data.phase = "error".into();
-                    set_panel_error(&mut data, error);
-                }
-            }
-            set_launcher_data(&app, data);
-        });
+        let release_pending = pending.clone();
+        if weak
+            .upgrade_in_event_loop(move |app| {
+                apply_launcher_check_outcome(&app, &pending, outcome, false);
+                pending.busy.store(false, Ordering::SeqCst);
+            })
+            .is_err()
+        {
+            release_pending.busy.store(false, Ordering::SeqCst);
+        }
     });
 }
 
@@ -3399,5 +3475,61 @@ mod tests {
         let data = app.get_update_data();
         assert!((data.progress - 82.0).abs() < 0.01);
         assert_eq!(data.downloaded, "—");
+    }
+
+    #[test]
+    fn silent_launcher_check_updates_state_and_preserves_installed_and_errors() {
+        let _serial = crate::main_ops::test_serial();
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        let pending = super::LauncherPending::default();
+        let release = super::self_update::Release {
+            version: "2.1.0".into(),
+            body: "New launcher release".into(),
+            url: "https://example.invalid/launcher".into(),
+            signature: "sig".into(),
+        };
+
+        // Finding a release updates panel + footer and clears any earlier check error.
+        let mut initial = super::default_launcher_data();
+        initial.phase = "error".into();
+        initial.error = "old error".into();
+        super::set_launcher_data(&app, initial);
+        super::apply_launcher_check_outcome(&app, &pending, Ok(Some(release.clone())), true);
+        let data = app.get_launcher_update_data();
+        assert_eq!(data.phase, "available");
+        assert_eq!(data.update_version, "2.1.0");
+        assert_eq!(data.error, "");
+        assert_eq!(app.get_update_label(), "Доступна 2.1.0");
+        assert_eq!(*pending.release.lock().unwrap(), Some(release.clone()));
+
+        // Transient error on a silent check leaves the known available state untouched.
+        super::apply_launcher_check_outcome(&app, &pending, Err("offline".into()), true);
+        assert_eq!(app.get_launcher_update_data().phase, "available");
+        assert_eq!(app.get_update_label(), "Доступна 2.1.0");
+
+        // Up-to-date result transitions cleanly to current and drops the staged release.
+        super::apply_launcher_check_outcome(&app, &pending, Ok(None), true);
+        assert_eq!(app.get_launcher_update_data().phase, "current");
+        assert_eq!(app.get_update_label(), "");
+        assert!(pending.release.lock().unwrap().is_none());
+
+        // Active download/install or already-installed update is never clobbered.
+        for active_phase in ["downloading", "verifying", "installing"] {
+            let mut active = app.get_launcher_update_data();
+            active.phase = active_phase.into();
+            active.installed = false;
+            super::set_launcher_data(&app, active);
+            super::apply_launcher_check_outcome(&app, &pending, Ok(Some(release.clone())), true);
+            assert_eq!(app.get_launcher_update_data().phase, active_phase);
+            assert!(pending.release.lock().unwrap().is_none());
+        }
+        let mut installed = app.get_launcher_update_data();
+        installed.phase = "installed".into();
+        installed.installed = true;
+        super::set_launcher_data(&app, installed);
+        super::apply_launcher_check_outcome(&app, &pending, Ok(Some(release)), true);
+        assert_eq!(app.get_launcher_update_data().phase, "installed");
+        assert_eq!(app.get_update_label(), "Перезапустить");
     }
 }
