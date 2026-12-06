@@ -17,6 +17,18 @@ use std::{
 use tokio::time::Instant;
 
 pub const APPLICATION_ID: &str = "1548300877125779456";
+const PRESENCE_STALE_MS: u64 = 60_000;
+const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(4);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_CONSECUTIVE_ERRORS: u8 = 3;
+
+#[derive(Debug, PartialEq)]
+enum PresenceRead {
+    Fresh(Value),
+    Hold,
+    Absent,
+}
 
 pub fn application_id() -> String {
     std::env::var("BLOCKFIELD_DISCORD_APPLICATION_ID")
@@ -42,10 +54,12 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_activity = Value::Null;
-    let mut last_sent = Instant::now() - Duration::from_secs(10);
+    let mut last_presence: Option<(Value, Instant)> = None;
+    let mut last_sent = Instant::now() - HEARTBEAT_INTERVAL;
     let mut last_reply = Instant::now();
     let mut started = 0;
     let mut native_invites = false;
+    let mut consecutive_errors: u8 = 0;
     loop {
         tokio::select! {
             frame = connection.next() => {
@@ -55,16 +69,22 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                     3 => connection.send(4, &value).await?,
                     2 => return Err(io::ErrorKind::ConnectionAborted.into()),
                     1 if confirms_join_subscription(&value) => {
+                        consecutive_errors = 0;
                         native_invites = true;
+                        last_sent = Instant::now() - MIN_UPDATE_INTERVAL;
                     }
                     1 if value["evt"] == "ERROR" && value["cmd"] == "SUBSCRIBE" => {
                         log::info!("Discord client does not support native invitations; using room links");
                     }
                     1 if value["evt"] == "ERROR" => {
+                        consecutive_errors = consecutive_errors.saturating_add(1);
                         log::warn!("Discord rejected {} (code {})", value["cmd"], value["data"]["code"]);
-                        return Err(io::Error::other("Discord rejected RPC command"));
+                        if consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
+                            return Err(io::Error::other("Discord rejected RPC command"));
+                        }
                     }
                     1 => {
+                        consecutive_errors = 0;
                         if let Some(target) = join_target(&value) {
                             if state.config.read().await.discord_presence {
                                 rooms::receive_target(state, pending, &target);
@@ -79,7 +99,7 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                     connection.command("SET_ACTIVITY", json!({"pid":std::process::id(),"activity":null}), None).await?;
                     return Ok(());
                 }
-                if last_reply.elapsed() > Duration::from_secs(30) {
+                if last_reply.elapsed() > REPLY_TIMEOUT {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
                 let phase = state.game.snapshot().phase;
@@ -88,15 +108,19 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                 if phase == GamePhase::Running && started == 0 { started = now(); }
                 if phase == GamePhase::Idle { started = 0; }
                 let data = if phase == GamePhase::Running {
-                    read_presence(&config.bridge_dir(&state.app_data_dir).join("game-presence.json"))
-                } else { None };
+                    let read = read_presence(&config.bridge_dir(&state.app_data_dir).join("game-presence.json"));
+                    resolve_presence(read, &mut last_presence, Instant::now())
+                } else {
+                    last_presence = None;
+                    None
+                };
                 let mut activity = activity(phase, data.as_ref(), started, native_invites && !workshop);
                 if workshop {
                     activity.as_object_mut().unwrap().remove("buttons");
                     if phase == GamePhase::Running { activity["details"] = "В мастерской".into(); }
                 }
                 drop(config);
-                if (activity != last_activity && last_sent.elapsed() >= Duration::from_secs(2)) || last_sent.elapsed() >= Duration::from_secs(10) {
+                if (activity != last_activity && last_sent.elapsed() >= MIN_UPDATE_INTERVAL) || last_sent.elapsed() >= HEARTBEAT_INTERVAL {
                     connection.command("SET_ACTIVITY", json!({"pid":std::process::id(),"activity":activity}), None).await?;
                     last_activity = activity;
                     last_sent = Instant::now();
@@ -106,13 +130,58 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
     }
 }
 
-fn read_presence(path: &std::path::Path) -> Option<Value> {
-    if std::fs::metadata(path).ok()?.len() > 16_384 {
-        return None;
+fn read_presence(path: &std::path::Path) -> PresenceRead {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return PresenceRead::Absent,
+        Err(_) => return PresenceRead::Hold,
+    };
+    if meta.len() > 16_384 {
+        return PresenceRead::Absent;
     }
-    let data: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let timestamp = data["updatedAt"].as_i64()?;
-    ((now() * 1000).abs_diff(timestamp) < 15_000).then_some(data)
+    let Ok(bytes) = std::fs::read(path) else {
+        return PresenceRead::Hold;
+    };
+    let Ok(data) = serde_json::from_slice::<Value>(&bytes) else {
+        return PresenceRead::Hold;
+    };
+    let Some(timestamp) = data["updatedAt"].as_i64() else {
+        return PresenceRead::Hold;
+    };
+    if (now() * 1000).abs_diff(timestamp) < PRESENCE_STALE_MS {
+        PresenceRead::Fresh(data)
+    } else {
+        PresenceRead::Absent
+    }
+}
+
+fn resolve_presence(
+    read: PresenceRead,
+    cached: &mut Option<(Value, Instant)>,
+    at: Instant,
+) -> Option<Value> {
+    match read {
+        PresenceRead::Fresh(data) => {
+            *cached = Some((data.clone(), at));
+            Some(data)
+        }
+        PresenceRead::Hold => match cached {
+            Some((data, saved_at))
+                if at.saturating_duration_since(*saved_at)
+                    < Duration::from_millis(PRESENCE_STALE_MS) =>
+            {
+                Some(data.clone())
+            }
+            _ => {
+                *cached = None;
+                None
+            }
+        },
+        PresenceRead::Absent => {
+            *cached = None;
+            None
+        }
+    }
 }
 
 fn confirms_join_subscription(value: &Value) -> bool {
@@ -168,28 +237,60 @@ fn activity(phase: GamePhase, data: Option<&Value>, started: i64, native_invites
     if started > 0 {
         result["timestamps"] = json!({"start":started});
     }
-    let target = data["id"].as_str().filter(|id| rooms::valid_target(id));
-    let joinable = native_invites && phase == GamePhase::Running && data["joinable"] == true;
-    if let (true, Some(target), Some(players), Some(capacity)) = (
-        joinable,
-        target,
-        data["players"].as_u64(),
-        data["capacity"].as_u64(),
-    ) {
-        if players > 0 && capacity > players && capacity <= 100_000 {
-            result["party"] =
-                json!({"id":format!("blockfield:{target}"),"size":[players,capacity],"privacy":1});
-            result["secrets"] = json!({"join":format!("bf1:{target}")});
-        }
+    let room_target = data["id"].as_str().filter(|id| rooms::valid_target(id));
+    // Prefer the server's stable per-player inviteId so party.id and secrets.join stay
+    // unchanged across lobby -> room -> voting -> match transitions instead of expiring invites.
+    let invite_target = data["inviteId"]
+        .as_str()
+        .filter(|id| rooms::valid_target(id));
+    let (party_target, joinable, party_size) = if let Some(invite_id) = invite_target {
+        let server_joinable = data["serverJoinable"]
+            .as_bool()
+            .unwrap_or(data["joinable"] == true);
+        let in_room = room_target.is_some_and(|id| id != "lobby");
+        let room_players = data["players"].as_u64().filter(|&n| n > 0);
+        let room_capacity = data["capacity"].as_u64();
+        let server_players = data["serverPlayers"].as_u64().or(room_players).unwrap_or(1);
+        let server_capacity = data["serverCapacity"]
+            .as_u64()
+            .or(room_capacity)
+            .unwrap_or(server_players);
+        let (players, capacity) = match (in_room, room_players, room_capacity) {
+            (true, Some(p), Some(c)) if c >= p => (p, c),
+            _ => {
+                let p = server_players.max(1);
+                (p, server_capacity.max(p))
+            }
+        };
+        (
+            Some(invite_id),
+            native_invites && phase == GamePhase::Running && server_joinable,
+            (players > 0 && capacity >= players && capacity <= 100_000)
+                .then_some([players, capacity]),
+        )
+    } else {
+        let size = match (data["players"].as_u64(), data["capacity"].as_u64()) {
+            (Some(p), Some(c)) if p > 0 && c > p && c <= 100_000 => Some([p, c]),
+            _ => None,
+        };
+        (
+            room_target,
+            native_invites && phase == GamePhase::Running && data["joinable"] == true,
+            size,
+        )
+    };
+    if let (true, Some(target), Some(size)) = (joinable, party_target, party_size) {
+        result["party"] = json!({"id":format!("blockfield:{target}"),"size":size,"privacy":1});
+        result["secrets"] = json!({"join":format!("bf1:{target}")});
     }
     // Discord custom buttons replace the native Join action in some clients.
     if result.get("secrets").is_none() {
-        let url = target
+        let url = room_target
             .map(|target| format!("https://blockfield.pro/?room={target}#rooms"))
             .unwrap_or_else(|| "https://blockfield.pro/#rooms".into());
-        let label = if target == Some("lobby") {
+        let label = if room_target == Some("lobby") {
             "Войти в лобби"
-        } else if target.is_some() {
+        } else if room_target.is_some() {
             "Войти в комнату"
         } else {
             "Игровые комнаты"
@@ -313,5 +414,119 @@ mod tests {
         value["cmd"] = "DISPATCH".into();
         value["data"]["secret"] = "bf1:../../evil".into();
         assert_eq!(join_target(&value), None);
+    }
+
+    #[test]
+    fn stable_invite_survives_lobby_room_voting_and_match_end_transitions() {
+        let player = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let room = "12345678-1234-1234-1234-123456789abc";
+        let lobby = json!({
+            "id": "lobby",
+            "inviteId": player,
+            "state": "В лобби",
+            "name": "Лобби сервера",
+            "players": 1,
+            "capacity": 40,
+            "joinable": true,
+            "serverPlayers": 3,
+            "serverCapacity": 40,
+            "serverJoinable": true
+        });
+        let voting = json!({
+            "id": room,
+            "inviteId": player,
+            "state": "голосование · игроков: 1",
+            "name": "Комната 1",
+            "mode": "Захват точек",
+            "map": "",
+            "players": 1,
+            "capacity": 38,
+            "joinable": true,
+            "serverPlayers": 3,
+            "serverCapacity": 40,
+            "serverJoinable": true
+        });
+        let match_end = json!({
+            "id": room,
+            "inviteId": player,
+            "state": "Степи Донбасса · матч завершён · игроков: 2",
+            "name": "Комната 1",
+            "mode": "Каждый сам за себя",
+            "map": "Степи Донбасса",
+            "players": 2,
+            "capacity": 38,
+            "joinable": false,
+            "serverPlayers": 4,
+            "serverCapacity": 40,
+            "serverJoinable": true
+        });
+        let full_server = json!({
+            "id": room,
+            "inviteId": player,
+            "state": "Степи Донбасса · бой · игроков: 40",
+            "name": "Комната 1",
+            "players": 40,
+            "capacity": 40,
+            "joinable": false,
+            "serverPlayers": 40,
+            "serverCapacity": 40,
+            "serverJoinable": true
+        });
+        for snapshot in [&lobby, &voting, &match_end, &full_server] {
+            let value = activity(GamePhase::Running, Some(snapshot), 1, true);
+            assert_eq!(value["party"]["id"], format!("blockfield:{player}"));
+            assert_eq!(value["secrets"]["join"], format!("bf1:{player}"));
+            assert!(value.get("buttons").is_none());
+        }
+        assert_eq!(
+            activity(GamePhase::Running, Some(&full_server), 1, true)["party"]["size"],
+            json!([40, 40])
+        );
+
+        // Non-native fallback button still links to the room, not the player UUID.
+        let fallback = activity(GamePhase::Running, Some(&voting), 1, false);
+        assert_eq!(
+            fallback["buttons"][0]["url"],
+            format!("https://blockfield.pro/?room={room}#rooms")
+        );
+
+        // Maintenance drain or leaving the server cleanly ends invites.
+        let mut draining = voting.clone();
+        draining["serverJoinable"] = false.into();
+        assert!(activity(GamePhase::Running, Some(&draining), 1, true)
+            .get("secrets")
+            .is_none());
+        let menu = json!({"state": "В главном меню"});
+        assert!(activity(GamePhase::Running, Some(&menu), 1, true)
+            .get("secrets")
+            .is_none());
+    }
+
+    #[test]
+    fn transient_read_miss_holds_cached_presence_until_grace_expires() {
+        let t0 = Instant::now();
+        let data = json!({"id": "lobby", "inviteId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"});
+        let mut cache = None;
+        assert_eq!(
+            resolve_presence(PresenceRead::Fresh(data.clone()), &mut cache, t0),
+            Some(data.clone())
+        );
+        assert_eq!(
+            resolve_presence(PresenceRead::Hold, &mut cache, t0 + Duration::from_secs(30)),
+            Some(data)
+        );
+        assert_eq!(
+            resolve_presence(
+                PresenceRead::Hold,
+                &mut cache,
+                t0 + Duration::from_millis(PRESENCE_STALE_MS),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_presence(PresenceRead::Fresh(json!({"state": "x"})), &mut cache, t0),
+            Some(json!({"state": "x"}))
+        );
+        assert_eq!(resolve_presence(PresenceRead::Absent, &mut cache, t0), None);
     }
 }
