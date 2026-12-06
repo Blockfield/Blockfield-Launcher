@@ -23,8 +23,10 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
     // dep change; arm the one-shot retry below for the events that change
     // readiness on this thread (the rest retry at their own set_main_data).
     let was_busy = matches!(data.phase.as_str(), "launching" | "running" | "finishing");
+    let was_in_game = matches!(data.phase.as_str(), "running" | "finishing");
     let mut retry = false;
     let mut game_became_idle = false;
+    let mut game_exited = false;
     match event {
         LauncherEvent::Status(status) => {
             if status.phase == "hook-error" {
@@ -49,6 +51,7 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
                 data.progress = -1;
             }
             game_became_idle = was_busy && status.phase == GamePhase::Idle;
+            game_exited = was_in_game && status.phase == GamePhase::Idle;
             crate::update::apply_game_status(app, &status);
             retry = true;
         }
@@ -93,6 +96,9 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
     app.set_main_data(data);
     if game_became_idle {
         crate::backend::retry_pending_profile_if_idle(app);
+    }
+    if game_exited {
+        crate::backend::check_updates_after_game_exit(app);
     }
     if retry {
         retry_pending_join(app);

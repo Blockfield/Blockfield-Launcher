@@ -710,6 +710,24 @@ pub fn retry_pending_profile_if_idle(app: &AppWindow) {
     select_profile(app, state, handle, workshop);
 }
 
+/// Re-check modpack and launcher updates as soon as a game session exits to `Idle`.
+pub fn check_updates_after_game_exit(app: &AppWindow) {
+    if !app.get_show_main() {
+        return;
+    }
+    let session = {
+        active_session()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    };
+    let Some((state, handle)) = session else {
+        return;
+    };
+    trigger_pack_check(app, state, handle.clone(), true);
+    crate::update::trigger_silent_launcher_check(app, &handle);
+}
+
 /// Resync footer IP, modpack check, and server status after saving Settings (F16).
 pub fn on_settings_saved(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
     sync_footer_server_label(app);
@@ -1685,5 +1703,142 @@ mod tests {
         switched.server_latency_ms = Some(15);
         super::apply_ping(&app, Ok(switched));
         assert_eq!(app.get_main_data().server_address, "workshop.example:25567");
+    }
+
+    #[test]
+    fn game_exit_triggers_pack_update_check_only_after_running_or_finishing() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        use std::time::{Duration, Instant};
+
+        struct RestoreEnv(Option<String>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(val) => std::env::set_var("VITE_BLOCKFIELD_PACK_URL", val),
+                        None => std::env::remove_var("VITE_BLOCKFIELD_PACK_URL"),
+                    }
+                }
+            }
+        }
+
+        let _serial = crate::main_ops::test_serial();
+        let _restore_env = RestoreEnv(std::env::var("VITE_BLOCKFIELD_PACK_URL").ok());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_hits = hits.clone();
+        let server_stop = stop.clone();
+        let server = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if server_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                server_hits.fetch_add(1, Ordering::AcqRel);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        // SAFETY: serialized by `test_serial()` and restored by `RestoreEnv`.
+        unsafe {
+            std::env::set_var("VITE_BLOCKFIELD_PACK_URL", format!("http://{addr}"));
+        }
+
+        i_slint_backend_testing::init_no_event_loop();
+        let rt = crate::runtime::new().unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        let temp_dir = std::env::temp_dir().join(format!("bf-exit-check-{}", std::process::id()));
+        let downloader = Arc::new(launcher_net::download::Downloader::new(
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            launcher_net::download::noop_guard_sink(),
+        ));
+        let state = Arc::new(launcher_app::LauncherAppState {
+            cancel_flag: downloader.cancel_flag.clone(),
+            downloader,
+            pack: tokio::sync::RwLock::new(None),
+            config: tokio::sync::RwLock::new(launcher_core::config::LauncherConfig::default()),
+            app_data_dir: temp_dir.clone(),
+            game: Arc::new(launcher_core::game::GameState::new(|_| {})),
+            operation: tokio::sync::Mutex::new(()),
+            events: Arc::new(|_| {}),
+        });
+        *super::active_session().lock().unwrap() = Some((state, rt.handle().clone()));
+        app.set_show_main(true);
+        let mut data = app.get_main_data();
+        data.phase = "idle".into();
+        data.checked = true;
+        data.checking = false;
+        app.set_main_data(data);
+
+        let send_idle = |rev: u64| {
+            crate::bridge::apply(
+                &app,
+                launcher_app::LauncherEvent::GameStatus(launcher_core::game::GameStatus {
+                    phase: launcher_core::game::GamePhase::Idle,
+                    revision: rev,
+                }),
+            );
+        };
+
+        // Idle -> Idle and failed launch (Launching -> Idle) must not trigger a check.
+        send_idle(1);
+        assert!(!super::pack_probe_in_flight().load(Ordering::Acquire));
+        assert_eq!(hits.load(Ordering::Acquire), 0);
+
+        let mut data = app.get_main_data();
+        data.phase = "launching".into();
+        app.set_main_data(data);
+        send_idle(2);
+        assert!(!super::pack_probe_in_flight().load(Ordering::Acquire));
+        assert_eq!(hits.load(Ordering::Acquire), 0);
+
+        let wait_for_hits = |expected: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if hits.load(Ordering::Acquire) >= expected
+                    && !super::pack_probe_in_flight().load(Ordering::Acquire)
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!(
+                "timed out waiting for {expected} pack check hits (got {}, in_flight={})",
+                hits.load(Ordering::Acquire),
+                super::pack_probe_in_flight().load(Ordering::Acquire)
+            );
+        };
+
+        // Finishing -> Idle (normal game exit) triggers a pack update check.
+        let mut data = app.get_main_data();
+        data.phase = "finishing".into();
+        app.set_main_data(data);
+        send_idle(3);
+        wait_for_hits(1);
+
+        // Running -> Idle also triggers a pack update check.
+        let mut data = app.get_main_data();
+        data.phase = "running".into();
+        app.set_main_data(data);
+        send_idle(4);
+        wait_for_hits(2);
+
+        *super::active_session().lock().unwrap() = None;
+        stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(addr);
+        let _ = server.join();
+        rt.shutdown_timeout(Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(temp_dir);
     }
 }
