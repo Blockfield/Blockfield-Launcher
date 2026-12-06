@@ -27,11 +27,26 @@ fn settings_controls_commit_reset_validate_and_keep_edits_across_tabs() {
     app.show().unwrap();
     let form = app.global::<SettingsForm>();
     assert!(!form.get_dirty());
+    click(&app, "Подключаться к серверу по TCP");
+    assert!(form.get_data().force_tcp);
+    assert!(form.get_dirty());
     click(&app, "Показывать активность в Discord");
     assert!(form.get_data().discord_presence);
-    assert!(form.get_dirty());
+    // The 6th row sits below the initial SettingsScroll fold; scroll down to reach it.
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(500.0, 300.0),
+            delta_x: 0.0,
+            delta_y: -200.0,
+        });
     click(&app, "Скрывать лаунчер во время игры");
     assert!(form.get_data().hide_while_playing);
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(500.0, 300.0),
+            delta_x: 0.0,
+            delta_y: 200.0,
+        });
     click(&app, "СМЕНИТЬ ПАРОЛЬ");
     assert!(form.get_password_open());
     form.set_password("short".into());

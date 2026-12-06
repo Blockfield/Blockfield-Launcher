@@ -289,6 +289,7 @@ fn speculative_raknet_endpoint(
     app_data_dir: &Path,
 ) -> Option<(String, u16)> {
     if config.active_profile != ClientProfile::Game
+        || config.force_tcp
         || launcher_core::dev::server_override().is_some()
     {
         return None;
@@ -614,17 +615,25 @@ async fn launch_with_identity_prefetched(
             &game_server,
             from_dev_override,
         ) {
-            let fallback_state =
-                launcher_net::tcp_fallback::FallbackState::load(&state.app_data_dir);
-            let now = launcher_net::tcp_fallback::now_secs();
-            let resolved =
-                launcher_net::tcp_fallback::resolve_target(&target, &fallback_state, now);
-            if resolved != target {
-                quick_play = Some(resolved);
-                via_tcp_fallback = true;
-            } else if let Some((host, port)) = launcher_net::tcp_fallback::raknet_endpoint(&target)
-            {
-                pending_raknet_probe = Some((target, host, port, fallback_state, now));
+            if config.force_tcp {
+                if let Some(tcp) = launcher_net::tcp_fallback::tcp_target_for(&target) {
+                    quick_play = Some(tcp);
+                    via_tcp_fallback = true;
+                }
+            } else {
+                let fallback_state =
+                    launcher_net::tcp_fallback::FallbackState::load(&state.app_data_dir);
+                let now = launcher_net::tcp_fallback::now_secs();
+                let resolved =
+                    launcher_net::tcp_fallback::resolve_target(&target, &fallback_state, now);
+                if resolved != target {
+                    quick_play = Some(resolved);
+                    via_tcp_fallback = true;
+                } else if let Some((host, port)) =
+                    launcher_net::tcp_fallback::raknet_endpoint(&target)
+                {
+                    pending_raknet_probe = Some((target, host, port, fallback_state, now));
+                }
             }
         }
     }
@@ -1008,6 +1017,44 @@ mod tests {
             game_server,
             true
         ));
+    }
+
+    #[test]
+    fn force_tcp_skips_speculative_raknet_probe() {
+        let dir =
+            std::env::temp_dir().join(format!("blockfield-force-tcp-probe-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let artifact = || launcher_net::pack::Artifact {
+            url: "https://example.invalid/tool.jar".into(),
+            sha256: "0".repeat(64),
+            source: None,
+        };
+        let pack = PackState {
+            profile: ClientProfile::Game,
+            info: launcher_net::pack::LauncherInfo {
+                pack: "https://example.invalid/pack.toml".into(),
+                server: "raknet;play.example:25566".into(),
+                skins: None,
+                installer: artifact(),
+                bootstrap: artifact(),
+                java: Default::default(),
+                pack_mirrors: Vec::new(),
+            },
+            meta: launcher_net::pack::PackMeta {
+                version: "1.0.0".into(),
+                index_hash: "0".repeat(64),
+                minecraft: "1.21.1".into(),
+                loader: Some("0.16.14".into()),
+            },
+        };
+        let mut cfg = LauncherConfig::default();
+        assert_eq!(
+            speculative_raknet_endpoint(&cfg, Some(&pack), &dir),
+            Some(("play.example".into(), 25566))
+        );
+        cfg.force_tcp = true;
+        assert_eq!(speculative_raknet_endpoint(&cfg, Some(&pack), &dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Offline Workshop launch after a profile switch: the manifest is
