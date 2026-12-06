@@ -38,7 +38,7 @@ fn settings_controls_commit_reset_validate_and_keep_edits_across_tabs() {
     form.invoke_change_password();
     assert_eq!(
         form.get_account_error(),
-        "Пароль слишком короткий — нужно не меньше 8 символов."
+        "Пароль слишком короткий: нужно не меньше 8 символов."
     );
     form.set_password("fixture-password".into());
     form.invoke_change_password();

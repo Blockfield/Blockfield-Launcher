@@ -8,6 +8,7 @@ use crate::LauncherAppState;
 use launcher_core::config::ClientProfile;
 use launcher_core::dev::{self, DevStatus};
 use launcher_core::game::GameStatus;
+use launcher_core::tr;
 use launcher_net::pack;
 use launcher_net::status::{self, ServerStatus};
 use std::collections::BTreeMap;
@@ -40,9 +41,11 @@ async fn resolve_probe_target(
                 Some(pack) => pack.info.server.clone(),
                 None => pack::fetch_launcher_info(&base).await?.server,
             };
-            config
-                .target(&game_target)?
-                .ok_or("Адрес игрового сервера не настроен.")?
+            config.target(&game_target)?.ok_or(tr!(
+                "Адрес игрового сервера не задан.",
+                "Адресу ігрового сервера не задано.",
+                "The game server address isn't set."
+            ))?
         }
     };
     let (host, port) = status::split_host_port(&target);

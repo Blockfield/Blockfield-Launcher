@@ -182,7 +182,7 @@ fn f17_room_maintenance_banner_no_double_print() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &app,
-            "Идут технические работы. Матчи откроются после завершения работ.",
+            "Идут технические работы. Матчи откроются после их завершения.",
         )
         .next()
         .is_some(),
@@ -196,7 +196,7 @@ fn f17_room_maintenance_banner_no_double_print() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &app,
-            "Идут технические работы: Обновляем карту. Матчи откроются после завершения работ.",
+            "Идут технические работы: Обновляем карту. Матчи откроются после их завершения.",
         )
         .next()
         .is_some(),

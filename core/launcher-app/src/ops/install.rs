@@ -13,6 +13,7 @@ use crate::{
     SyncProgressPayload,
 };
 use launcher_core::config::ClientProfile;
+use launcher_core::tr;
 use launcher_net::download::Downloader;
 use launcher_net::pack::{JavaInfo, PackMeta};
 use launcher_net::pack_sync::{
@@ -21,6 +22,22 @@ use launcher_net::pack_sync::{
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Pack phase statuses the native update screen also matches to finish the download step.
+pub fn pack_ready_status() -> &'static str {
+    tr!(
+        "Файлы пака готовы",
+        "Файли пака готові",
+        "Pack files are ready"
+    )
+}
+pub fn pack_installed_status() -> &'static str {
+    tr!(
+        "Файлы пака уже установлены",
+        "Файли пака вже встановлено",
+        "Pack files are already installed"
+    )
+}
 
 const BRANCH_JAVA: u8 = 1 << 0;
 const BRANCH_MODPACK: u8 = 1 << 1;
@@ -306,7 +323,16 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         })
         .map_or(0, |j| j.size);
     state.downloader.add_grand_total(java_wire_bytes);
-    emit_status(&state.events, "setup", "Подготовка установки", true);
+    emit_status(
+        &state.events,
+        "setup",
+        tr!(
+            "Подготовка установки",
+            "Підготовка встановлення",
+            "Preparing the install"
+        ),
+        true,
+    );
     let cancel_tracker = ParallelCancelTracker::new(state.events.clone());
 
     // Branch 1: Java runtime (CAS-backed archive download + extraction).
@@ -315,7 +341,12 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         let _guard = java_tracker.guard(BRANCH_JAVA);
         if let Some(java_info) = java {
             if java_runtime_ready(&game_dir, &java_info.version) {
-                java_tracker.emit(BRANCH_JAVA, "java", "Java установлена", false);
+                java_tracker.emit(
+                    BRANCH_JAVA,
+                    "java",
+                    tr!("Java установлена", "Java встановлено", "Java installed"),
+                    false,
+                );
                 Ok::<_, String>(None)
             } else {
                 let java_exe = install_java(state, &game_dir, &java_info, &java_tracker).await?;
@@ -338,12 +369,25 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
             modpack_tracker.emit(
                 BRANCH_MODPACK,
                 "modpack",
-                "Dev: пак заморожен, файлы не трогаем",
+                tr!(
+                    "Dev: пак заморожен, файлы не трогаем",
+                    "Dev: пак заморожено, файли не змінюються",
+                    "Dev: pack frozen, files untouched"
+                ),
                 false,
             );
             return Ok::<_, String>(());
         }
-        modpack_tracker.emit(BRANCH_MODPACK, "modpack", "Проверка файлов модпака", true);
+        modpack_tracker.emit(
+            BRANCH_MODPACK,
+            "modpack",
+            tr!(
+                "Проверка файлов пака",
+                "Перевірка файлів пака",
+                "Checking pack files"
+            ),
+            true,
+        );
         let (marker_matches, has_manifest, bad_files) = {
             let (check_data, check_dir, expected_hash) = (
                 state.app_data_dir.clone(),
@@ -361,12 +405,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         };
 
         if marker_matches && has_manifest && bad_files.is_empty() {
-            modpack_tracker.emit(
-                BRANCH_MODPACK,
-                "modpack",
-                "Файлы модпака уже установлены",
-                false,
-            );
+            modpack_tracker.emit(BRANCH_MODPACK, "modpack", pack_installed_status(), false);
             return Ok(());
         }
 
@@ -375,7 +414,11 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
             modpack_tracker.emit(
                 BRANCH_MODPACK,
                 "modpack",
-                format!("Восстановление {} файлов", bad_files.len()),
+                tr!(
+                    format!("Восстановление файлов: {}", bad_files.len()),
+                    format!("Відновлення файлів: {}", bad_files.len()),
+                    format!("Repairing {} files", bad_files.len())
+                ),
                 true,
             );
         }
@@ -426,7 +469,12 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         if !verify_has_net || state.downloader.is_network_done() {
             (state.events)(LauncherEvent::SyncProgress(SyncProgressPayload {
                 stage: SyncStage::Apply,
-                item: "Финальная проверка файлов".to_string(),
+                item: tr!(
+                    "Финальная проверка файлов",
+                    "Фінальна перевірка файлів",
+                    "Final file check"
+                )
+                .to_string(),
                 done: 98,
                 total: 100,
                 has_network_bytes: verify_has_net,
@@ -438,7 +486,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
                     .to_string(),
             );
         }
-        modpack_tracker.emit(BRANCH_MODPACK, "modpack", "Файлы модпака готовы", false);
+        modpack_tracker.emit(BRANCH_MODPACK, "modpack", pack_ready_status(), false);
         Ok(())
     };
 
@@ -460,7 +508,16 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
                     loader,
                 )
                 .await?;
-                runtime_tracker.emit(BRANCH_RUNTIME, "loader", "Fabric установлен", true);
+                runtime_tracker.emit(
+                    BRANCH_RUNTIME,
+                    "loader",
+                    tr!(
+                        "Fabric установлен",
+                        "Fabric встановлено",
+                        "Fabric installed"
+                    ),
+                    true,
+                );
                 Some(launcher_net::minecraft::loader_version_id(
                     &pack.meta.minecraft,
                     loader,
@@ -526,7 +583,12 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         config.java_path = java_path.clone();
         let _ = launcher_core::config::save_config(&state.app_data_dir, &cfg);
         log::info!("Java installed, path saved: {java_path}");
-        emit_status(&state.events, "java", "Java установлена", false);
+        emit_status(
+            &state.events,
+            "java",
+            tr!("Java установлена", "Java встановлено", "Java installed"),
+            false,
+        );
     }
 
     java_res?;
@@ -538,7 +600,16 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         return Err("No Java runtime available for this platform".to_string());
     }
 
-    emit_status(&state.events, "ready", "Игра готова к запуску", false);
+    emit_status(
+        &state.events,
+        "ready",
+        tr!(
+            "Игра готова к запуску",
+            "Гра готова до запуску",
+            "Game is ready to launch"
+        ),
+        false,
+    );
     Ok(())
 }
 
@@ -565,7 +636,16 @@ async fn install_java(
     if cached_hit {
         if let Some(obj) = launcher_net::cas::object_path(&cas_root, &java.sha256) {
             log::info!("Using cached Java {} archive from CAS", java.version);
-            tracker.emit(BRANCH_JAVA, "java", "Распаковка Java из кеша", false);
+            tracker.emit(
+                BRANCH_JAVA,
+                "java",
+                tr!(
+                    "Распаковка Java из кеша",
+                    "Розпакування Java з кешу",
+                    "Unpacking Java from cache"
+                ),
+                false,
+            );
             let archive_for_extract = archive_path.clone();
             let game_dir_for_extract = game_dir.to_path_buf();
             let version = java.version.clone();
@@ -594,7 +674,11 @@ async fn install_java(
     tracker.emit(
         BRANCH_JAVA,
         "java",
-        format!("Загрузка Java {}", java.version),
+        tr!(
+            format!("Загрузка Java {}", java.version),
+            format!("Завантаження Java {}", java.version),
+            format!("Downloading Java {}", java.version)
+        ),
         true,
     );
     let partial = launcher_net::download::partial_path(&archive_path);
@@ -648,7 +732,12 @@ async fn install_java(
         )
         .map_err(|e| format!("Failed to activate Java archive: {e}"))?;
     }
-    tracker.emit(BRANCH_JAVA, "java", "Распаковка Java", false);
+    tracker.emit(
+        BRANCH_JAVA,
+        "java",
+        tr!("Распаковка Java", "Розпакування Java", "Unpacking Java"),
+        false,
+    );
     let archive_for_extract = archive_path.clone();
     let game_dir_for_extract = game_dir.to_path_buf();
     let version = java.version.clone();

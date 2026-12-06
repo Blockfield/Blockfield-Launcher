@@ -9,6 +9,7 @@ use super::install::pack_phase_done;
 use super::java::java_runtime_ready;
 use crate::{LauncherAppState, PackState, VersionCheckResult};
 use launcher_core::config::ClientProfile;
+use launcher_core::tr;
 use launcher_net::pack::{LauncherInfo, PackMeta};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -223,7 +224,12 @@ async fn resolve_check(
     let config = state.config.read().await.active();
     ensure_profile_unchanged(profile, config.active_profile)?;
     if Path::new(&config.game_dir) != game_dir.as_path() {
-        return Err("Настройки изменились. Повторите проверку.".into());
+        return Err(tr!(
+            "Настройки изменились. Повтори проверку.",
+            "Налаштування змінилися. Повтори перевірку.",
+            "Settings changed. Check again."
+        )
+        .into());
     }
     log::info!(
         "[check_modpack_version] pack={} remote={} installed={} needs_update={needs_update}",
@@ -691,7 +697,7 @@ mod tests {
                 if switch {
                     "Профиль изменился. Повторите проверку."
                 } else {
-                    "Настройки изменились. Повторите проверку."
+                    "Настройки изменились. Повтори проверку."
                 },
                 "{tag}"
             );

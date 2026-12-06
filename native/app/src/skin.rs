@@ -18,14 +18,25 @@ use slint::{
 use tokio::runtime::Handle;
 
 use crate::{AppWindow, window_activity::Activity};
+use launcher_core::tr;
 
 const MAX_TEXTURE_BYTES: u64 = 1024 * 1024;
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
-const LOCAL_CAPTION: &str = "ПРЕДПРОСМОТР ФАЙЛА";
-const DEFAULT_CAPTION: &str = "СТАНДАРТНЫЙ СКИН";
-const MOJANG_CAPTION: &str = "ЛИЦЕНЗИОННЫЙ СКИН";
-const CUSTOM_CAPTION: &str = "ВАШ СКИН";
-const FALLBACK_CAPTION: &str = "СКИН НЕ НАЙДЕН";
+fn local_caption() -> &'static str {
+    tr!("ПРЕДПРОСМОТР ФАЙЛА", "ПЕРЕГЛЯД ФАЙЛУ", "FILE PREVIEW")
+}
+fn default_caption() -> &'static str {
+    tr!("СТАНДАРТНЫЙ СКИН", "СТАНДАРТНИЙ СКІН", "DEFAULT SKIN")
+}
+fn mojang_caption() -> &'static str {
+    tr!("ЛИЦЕНЗИОННЫЙ СКИН", "ЛІЦЕНЗІЙНИЙ СКІН", "LICENSED SKIN")
+}
+pub fn custom_caption() -> &'static str {
+    tr!("ТВОЙ СКИН", "ТВІЙ СКІН", "YOUR SKIN")
+}
+fn fallback_caption() -> &'static str {
+    tr!("СКИН НЕ НАЙДЕН", "СКІН НЕ ЗНАЙДЕНО", "SKIN NOT FOUND")
+}
 const DATA_URL_PREFIX: &str = "data:image/png;base64,";
 
 /// Derive the preview caption from the resolved `preview_skin` result,
@@ -35,15 +46,15 @@ pub fn caption_for_preview(
     preview: &launcher_net::skins::SkinPreview,
 ) -> &'static str {
     if preview.skin.is_none() {
-        return FALLBACK_CAPTION;
+        return fallback_caption();
     }
     if !skin_path.trim().is_empty() {
-        return LOCAL_CAPTION;
+        return local_caption();
     }
     match preview.source {
-        "none" => DEFAULT_CAPTION,
-        "mojang" => MOJANG_CAPTION,
-        _ => CUSTOM_CAPTION,
+        "none" => default_caption(),
+        "mojang" => mojang_caption(),
+        _ => custom_caption(),
     }
 }
 
@@ -203,7 +214,7 @@ impl SkinController {
             // Avoid initializing wgpu with the bundled fixture skin before real bytes arrive.
             // Tauri shows its "not found" fallback until then (SkinPreview.tsx).
             self.host.set_tab_visible(false);
-            app.set_skin_caption(FALLBACK_CAPTION.into());
+            app.set_skin_caption(fallback_caption().into());
         }
         // 300 ms single-shot debounce like Tauri SettingsScreen: every
         // keystroke restarts the timer, the fetch spawns only on fire.
@@ -315,21 +326,44 @@ fn texture_bytes(path: &str) -> Result<Option<Vec<u8>>, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(0o4000);
     }
-    let file = options
-        .open(path)
-        .map_err(|error| format!("Не удалось прочитать файл: {error}"))?;
-    let meta = file
-        .metadata()
-        .map_err(|error| format!("Не удалось прочитать файл: {error}"))?;
+    let file = options.open(path).map_err(|error| {
+        tr!(
+            format!("Не удалось прочитать файл: {error}"),
+            format!("Не вдалося прочитати файл: {error}"),
+            format!("Could not read the file: {error}")
+        )
+    })?;
+    let meta = file.metadata().map_err(|error| {
+        tr!(
+            format!("Не удалось прочитать файл: {error}"),
+            format!("Не вдалося прочитати файл: {error}"),
+            format!("Could not read the file: {error}")
+        )
+    })?;
     if !meta.is_file() || meta.len() > MAX_TEXTURE_BYTES {
-        return Err("Файл должен быть PNG не больше 1 МБ".into());
+        return Err(tr!(
+            "Нужен файл PNG до 1 МБ.",
+            "Потрібен файл PNG до 1 МБ.",
+            "Use a PNG file up to 1 MB."
+        )
+        .into());
     }
     // take() bounds the read itself, so a file that grows past the
     // metadata check still cannot exhaust memory on this thread.
-    let bytes =
-        read_bounded(file).map_err(|error| format!("Не удалось прочитать файл: {error}"))?;
+    let bytes = read_bounded(file).map_err(|error| {
+        tr!(
+            format!("Не удалось прочитать файл: {error}"),
+            format!("Не вдалося прочитати файл: {error}"),
+            format!("Could not read the file: {error}")
+        )
+    })?;
     if bytes.len() as u64 > MAX_TEXTURE_BYTES || !bytes.starts_with(PNG_MAGIC) {
-        return Err("Файл должен быть PNG не больше 1 МБ".into());
+        return Err(tr!(
+            "Нужен файл PNG до 1 МБ.",
+            "Потрібен файл PNG до 1 МБ.",
+            "Use a PNG file up to 1 MB."
+        )
+        .into());
     }
     Ok(Some(bytes))
 }
@@ -349,9 +383,9 @@ pub fn sync_source(app: &AppWindow, host: &Rc<PreviewHost>) {
         if !app.get_skin_error().is_empty() {
             app.set_skin_error("".into());
             app.set_skin_caption(if key.0.is_empty() && key.1.is_empty() {
-                "ВАШ СКИН".into()
+                tr!("ТВОЙ СКИН", "ТВІЙ СКІН", "YOUR SKIN").into()
             } else {
-                LOCAL_CAPTION.into()
+                local_caption().into()
             });
         }
         return;
@@ -375,9 +409,9 @@ pub fn sync_source(app: &AppWindow, host: &Rc<PreviewHost>) {
     host.set_source(key, staged);
     app.set_skin_error("".into());
     if !app.get_skin_path().is_empty() || !app.get_cape_path().is_empty() {
-        app.set_skin_caption(LOCAL_CAPTION.into());
+        app.set_skin_caption(local_caption().into());
     } else {
-        app.set_skin_caption("ВАШ СКИН".into());
+        app.set_skin_caption(tr!("ТВОЙ СКИН", "ТВІЙ СКІН", "YOUR SKIN").into());
     }
 }
 
@@ -540,7 +574,7 @@ mod tests {
         app.set_cape_path("".into());
         app.set_slim(false);
         app.set_skin_error("".into());
-        app.set_skin_caption("ВАШ СКИН".into());
+        app.set_skin_caption("ТВОЙ СКИН".into());
         sync_source(&app, &host);
         assert!(app.get_skin_error().is_empty(), "clean stage has no error");
 
@@ -560,7 +594,7 @@ mod tests {
         );
         assert_eq!(
             app.get_skin_caption(),
-            slint::SharedString::from("ВАШ СКИН")
+            slint::SharedString::from("ТВОЙ СКИН")
         );
         let _ = std::fs::remove_file(&bad);
         host.shutdown();
@@ -644,7 +678,7 @@ mod tests {
         );
         assert_eq!(
             caption_for_preview("", &mk(Some("data:image/png;base64,AA=="), "custom")),
-            "ВАШ СКИН"
+            "ТВОЙ СКИН"
         );
     }
 }

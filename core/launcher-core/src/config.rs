@@ -1,3 +1,4 @@
+use crate::tr;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -178,7 +179,11 @@ impl LauncherConfig {
                 return Ok(Some(server.to_owned()));
             }
             return Err(
-                "Нет связи с сервером: свой адрес мастерской проверяется онлайн. Подключитесь к сети или верните стандартный адрес."
+                tr!(
+                    "Нет связи с сервером: свой адрес мастерской проверяется онлайн. Подключись к сети или верни стандартный адрес.",
+                    "Немає зв'язку із сервером: власна адреса майстерні перевіряється онлайн. Підключися до мережі або поверни стандартну адресу.",
+                    "No connection: a custom workshop address is checked online. Connect to the network or restore the default address."
+                )
                     .into(),
             );
         }

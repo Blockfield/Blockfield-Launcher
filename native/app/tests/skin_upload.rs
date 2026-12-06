@@ -70,7 +70,7 @@ fn upload_reports_error_and_resets_busy() {
                 app.get_skin_message().is_empty(),
                 "error sets no success text"
             );
-            assert_eq!(app.get_skin_error(), "Сессия истекла — войдите снова.");
+            assert_eq!(app.get_skin_error(), "Сессия истекла. Войди снова.");
             assert_eq!(app.get_skin_raw_error(), "SESSION_EXPIRED: log in again");
             slint::quit_event_loop().unwrap();
         },

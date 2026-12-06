@@ -7,6 +7,7 @@
 //! button mirrors that via `skin-busy`. `skin-message` carries the success
 //! text, `skin-error` the friendly failure, `skin-raw-error` the raw detail
 //! (displayed by the G10 diagnostics pass).
+use launcher_core::tr;
 use std::sync::Arc;
 
 use launcher_app::LauncherAppState;
@@ -18,7 +19,13 @@ use tokio::runtime::Handle;
 use crate::AppWindow;
 
 /// Tauri `settings.skinUploaded`.
-pub const SKIN_UPLOADED: &str = "СКИН ОБНОВЛЁН — виден после перезахода на сервер.";
+pub fn skin_uploaded() -> &'static str {
+    tr!(
+        "СКИН ОБНОВЛЁН. Он появится после перезахода на сервер.",
+        "СКІН ОНОВЛЕНО. Він з'явиться після перезаходу на сервер.",
+        "SKIN UPDATED. It shows up after you rejoin the server."
+    )
+}
 
 fn non_empty(path: String) -> Option<String> {
     (!path.trim().is_empty()).then_some(path)
@@ -108,7 +115,7 @@ pub fn wire_upload(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
                             vec![username],
                         );
                         crate::skin::invalidate_preview(&app);
-                        app.set_skin_message(SKIN_UPLOADED.into());
+                        app.set_skin_message(skin_uploaded().into());
                     }
                     Err(error) => {
                         let friendly = friendly_error(&error, ErrorContext::SkinUpload);
@@ -134,8 +141,8 @@ mod tests {
     #[test]
     fn uploaded_message_is_non_empty_russian() {
         assert_eq!(
-            SKIN_UPLOADED,
-            "СКИН ОБНОВЛЁН — виден после перезахода на сервер."
+            skin_uploaded(),
+            "СКИН ОБНОВЛЁН. Он появится после перезахода на сервер."
         );
     }
 

@@ -317,7 +317,7 @@ pub fn apply_settings(app: &AppWindow) -> Result<(), String> {
     app.set_skin_path("".into());
     app.set_cape_path("".into());
     app.set_slim(false);
-    app.set_skin_caption("ВАШ СКИН".into());
+    app.set_skin_caption("ТВОЙ СКИН".into());
     app.set_skin_error("".into());
     app.set_skin_message("".into());
     app.set_skin_raw_error("".into());

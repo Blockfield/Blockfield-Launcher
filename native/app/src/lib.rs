@@ -28,6 +28,7 @@ pub use skin3d::slint::PreviewHost;
 use std::rc::Rc;
 
 use launcher_app::status_ops;
+use launcher_core::tr;
 use slint::ComponentHandle;
 
 slint::include_modules!();
@@ -61,7 +62,12 @@ pub fn support_url() -> String {
 pub fn maintenance_banner(maintenance: slint::SharedString) -> slint::SharedString {
     let trimmed = maintenance.trim();
     if trimmed.is_empty() || trimmed == "Идут технические работы" {
-        return "Идут технические работы. Матчи откроются после завершения работ.".into();
+        return tr!(
+            "Идут технические работы. Матчи откроются после их завершения.",
+            "Тривають технічні роботи. Матчі відкриються після їх завершення.",
+            "Maintenance in progress. Matches open once it is over."
+        )
+        .into();
     }
     // Intentional Tauri deviation: RoomList.tsx renders `${maintenance}` verbatim,
     // we add the missing terminal period for a full sentence.
@@ -70,8 +76,12 @@ pub fn maintenance_banner(maintenance: slint::SharedString) -> slint::SharedStri
     } else {
         "."
     };
-    format!("Идут технические работы: {trimmed}{sep} Матчи откроются после завершения работ.")
-        .into()
+    tr!(
+        format!("Идут технические работы: {trimmed}{sep} Матчи откроются после их завершения."),
+        format!("Тривають технічні роботи: {trimmed}{sep} Матчі відкриються після їх завершення."),
+        format!("Maintenance in progress: {trimmed}{sep} Matches open once it is over.")
+    )
+    .into()
 }
 
 /// Tauri `CloseRequested` parity (src-tauri/src/lib.rs): while the game is
@@ -281,11 +291,23 @@ pub fn wire_app(
         if let Some(app) = weak.upgrade() {
             app.set_room_message(
                 if app.get_main_data().phase == "running" {
-                    "Запрос передан игре. Результат входа появится в игровом меню."
+                    tr!(
+                        "Запрос передан игре. Результат входа появится в игровом меню.",
+                        "Запит передано грі. Результат входу з'явиться в ігровому меню.",
+                        "Sent to the game. The join result appears in the in-game menu."
+                    )
                 } else if id == "lobby" {
-                    "После подготовки игра подключится к лобби."
+                    tr!(
+                        "После подготовки игра подключится к лобби.",
+                        "Після підготовки гра підключиться до лобі.",
+                        "After setup the game joins the lobby."
+                    )
                 } else {
-                    "После подготовки игра подключится к выбранному матчу."
+                    tr!(
+                        "После подготовки игра подключится к выбранному матчу.",
+                        "Після підготовки гра підключиться до обраного матчу.",
+                        "After setup the game joins the selected match."
+                    )
                 }
                 .into(),
             );
@@ -364,19 +386,19 @@ mod tests {
     fn maintenance_banner_avoids_double_print_and_double_period() {
         assert_eq!(
             maintenance_banner("Идут технические работы".into()),
-            "Идут технические работы. Матчи откроются после завершения работ."
+            "Идут технические работы. Матчи откроются после их завершения."
         );
         assert_eq!(
             maintenance_banner("".into()),
-            "Идут технические работы. Матчи откроются после завершения работ."
+            "Идут технические работы. Матчи откроются после их завершения."
         );
         assert_eq!(
             maintenance_banner("Обновляем карту.".into()),
-            "Идут технические работы: Обновляем карту. Матчи откроются после завершения работ."
+            "Идут технические работы: Обновляем карту. Матчи откроются после их завершения."
         );
         assert_eq!(
             maintenance_banner("Плановое обслуживание".into()),
-            "Идут технические работы: Плановое обслуживание. Матчи откроются после завершения работ."
+            "Идут технические работы: Плановое обслуживание. Матчи откроются после их завершения."
         );
     }
 

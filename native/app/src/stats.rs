@@ -18,6 +18,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::runtime::Handle;
 
 use crate::{AppWindow, StatsFilter, StatsMatch, StatsRating, StatsRow};
+use launcher_core::tr;
 
 pub const PAGE_SIZE: i64 = 25;
 pub const RATING_SHOWN: usize = 5;
@@ -171,10 +172,10 @@ pub fn result_label(
     own_uuid: &str,
 ) -> &'static str {
     if reason == "draw" {
-        return "Ничья";
+        return tr!("Ничья", "Нічия", "Draw");
     }
     if interrupted(reason) {
-        return "Прерван";
+        return tr!("Прерван", "Перервано", "Abandoned");
     }
     if reason != "completed" {
         return "—";
@@ -182,26 +183,30 @@ pub fn result_label(
     if mode == "deathmatch" {
         return match winner_uuid {
             None => "—",
-            Some(id) if id.to_lowercase() == own_uuid.to_lowercase() => "Победа",
-            Some(_) => "Поражение",
+            Some(id) if id.to_lowercase() == own_uuid.to_lowercase() => {
+                tr!("Победа", "Перемога", "Win")
+            }
+            Some(_) => tr!("Поражение", "Поразка", "Loss"),
         };
     }
     if winner == "NONE" || team == "NONE" || winner.is_empty() {
-        return "Ничья";
+        return tr!("Ничья", "Нічия", "Draw");
     }
     if winner == team {
-        "Победа"
+        tr!("Победа", "Перемога", "Win")
     } else {
-        "Поражение"
+        tr!("Поражение", "Поразка", "Loss")
     }
 }
 
 /// 1 = win (green), -1 = loss (red), 0 = neutral (gray).
 pub fn outcome_tone(label: &str) -> i32 {
-    match label {
-        "Победа" => 1,
-        "Поражение" => -1,
-        _ => 0,
+    if label == tr!("Победа", "Перемога", "Win") {
+        1
+    } else if label == tr!("Поражение", "Поразка", "Loss") {
+        -1
+    } else {
+        0
     }
 }
 
@@ -282,9 +287,11 @@ pub async fn load_stats(
 }
 
 fn stale_label(saved_at: i64) -> String {
-    format!(
-        "Статистика недоступна · данные на {}",
-        fmt::format_stats_time(saved_at, local_offset_minutes())
+    let time = fmt::format_stats_time(saved_at, local_offset_minutes());
+    tr!(
+        format!("Статистика недоступна · данные на {time}"),
+        format!("Статистика недоступна · дані на {time}"),
+        format!("Stats unavailable · data from {time}")
     )
 }
 
@@ -316,21 +323,21 @@ fn mmr_of(value: &serde_json::Value) -> Option<fmt::StatsMmr> {
 /// seasons append `season:<id>` periods once loaded.
 pub fn apply_filter_options(app: &AppWindow) {
     app.set_stats_modes(str_pairs(&[
-        ("", "Все"),
+        ("", tr!("Все", "Усі", "All")),
         ("room", "Casual"),
         ("campaign", "Ranked"),
         ("deathmatch", "Deathmatch"),
     ]));
     app.set_stats_periods(str_pairs(&[
-        ("all", "Всё время"),
-        ("week", "7 дней"),
-        ("month", "30 дней"),
+        ("all", tr!("Всё время", "Увесь час", "All time")),
+        ("week", tr!("7 дней", "7 днів", "7 days")),
+        ("month", tr!("30 дней", "30 днів", "30 days")),
     ]));
     app.set_stats_sorts(str_pairs(&[
-        ("score", "Очки"),
+        ("score", tr!("Очки", "Очки", "Score")),
         ("rating", "MMR"),
         ("kd", "K/D"),
-        ("captures", "Захваты"),
+        ("captures", tr!("Захваты", "Захоплення", "Captures")),
     ]));
 }
 
@@ -348,9 +355,18 @@ fn str_pairs(pairs: &[(&str, &str)]) -> ModelRc<StatsFilter> {
 
 pub fn apply_seasons(app: &AppWindow, seasons: &serde_json::Value) {
     let mut periods = vec![
-        ("all".to_owned(), "Всё время".to_owned()),
-        ("week".to_owned(), "7 дней".to_owned()),
-        ("month".to_owned(), "30 дней".to_owned()),
+        (
+            "all".to_owned(),
+            tr!("Всё время", "Увесь час", "All time").to_owned(),
+        ),
+        (
+            "week".to_owned(),
+            tr!("7 дней", "7 днів", "7 days").to_owned(),
+        ),
+        (
+            "month".to_owned(),
+            tr!("30 дней", "30 днів", "30 days").to_owned(),
+        ),
     ];
     if let Some(list) = seasons.get("seasons").and_then(|v| v.as_array()) {
         for season in list {

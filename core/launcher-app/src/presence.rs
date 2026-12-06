@@ -8,6 +8,7 @@
 
 use crate::{rooms, LauncherAppState};
 use launcher_core::game::GamePhase;
+use launcher_core::tr;
 use launcher_net::discord_ipc::Connection;
 use serde_json::{json, Value};
 use std::{
@@ -117,7 +118,7 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                 let mut activity = activity(phase, data.as_ref(), started, native_invites && !workshop);
                 if workshop {
                     activity.as_object_mut().unwrap().remove("buttons");
-                    if phase == GamePhase::Running { activity["details"] = "В мастерской".into(); }
+                    if phase == GamePhase::Running { activity["details"] = tr!("В мастерской", "У майстерні", "In the workshop").into(); }
                 }
                 drop(config);
                 if (activity != last_activity && last_sent.elapsed() >= MIN_UPDATE_INTERVAL) || last_sent.elapsed() >= HEARTBEAT_INTERVAL {
@@ -197,10 +198,10 @@ fn join_target(value: &Value) -> Option<String> {
 
 fn activity(phase: GamePhase, data: Option<&Value>, started: i64, native_invites: bool) -> Value {
     let fallback = match phase {
-        GamePhase::Running => "В игре",
-        GamePhase::Launching => "Запускает игру",
-        GamePhase::Finishing => "Завершает игру",
-        GamePhase::Idle => "В лаунчере",
+        GamePhase::Running => tr!("В игре", "У грі", "In game"),
+        GamePhase::Launching => tr!("Запускает игру", "Запускає гру", "Starting the game"),
+        GamePhase::Finishing => tr!("Завершает игру", "Завершує гру", "Closing the game"),
+        GamePhase::Idle => tr!("В лаунчере", "У лаунчері", "In the launcher"),
     };
     let empty = Value::Null;
     let data = data.unwrap_or(&empty);
@@ -290,11 +291,11 @@ fn activity(phase: GamePhase, data: Option<&Value>, started: i64, native_invites
             .map(|target| format!("https://blockfield.pro/?room={target}#rooms"))
             .unwrap_or_else(|| "https://blockfield.pro/#rooms".into());
         let label = if room_target == Some("lobby") {
-            "Войти в лобби"
+            tr!("Войти в лобби", "Увійти в лобі", "Join lobby")
         } else if room_target.is_some() {
-            "Войти в комнату"
+            tr!("Войти в матч", "Увійти в матч", "Join match")
         } else {
-            "Игровые комнаты"
+            tr!("Идущие матчи", "Поточні матчі", "Live matches")
         };
         result["buttons"] = json!([{"label":label,"url":url}]);
     }

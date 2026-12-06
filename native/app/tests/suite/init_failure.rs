@@ -16,7 +16,7 @@ fn init_failure_shows_dedicated_error_screen() {
     );
     assert_eq!(
         app.get_init_error(),
-        "Не удалось загрузить настройки. Проверьте доступ к папке настроек и повторите."
+        "Не удалось загрузить настройки. Проверь доступ к папке настроек и повтори."
     );
     assert!(
         app.get_init_error_raw().contains("boom"),

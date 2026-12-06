@@ -103,7 +103,7 @@ fn save_result(app: &AppWindow, result: Result<(), String>) {
         Ok(()) => {
             form.set_dirty(false);
             form.set_saved(true);
-            if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+            if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                 app.set_command_error("".into());
             }
             let weak = app.as_weak();
@@ -200,11 +200,11 @@ pub fn wire(app: &AppWindow, core: Core) {
                 return;
             }
             if form.get_dirty() {
-                app.set_command_error(crate::backend::DIRTY_PROFILE_SWITCH_ERROR.into());
+                app.set_command_error(crate::backend::dirty_profile_switch_error().into());
                 app.set_workshop(form.get_data().workshop);
                 return;
             }
-            if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+            if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                 app.set_command_error("".into());
             }
             let mut data = form.get_data();
@@ -295,7 +295,7 @@ pub fn wire(app: &AppWindow, core: Core) {
                             value["workshopServer"].as_str().unwrap_or_default(),
                         );
                         apply_response(&app, &value);
-                        if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+                        if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                             app.set_command_error("".into());
                         }
                     }
@@ -309,7 +309,7 @@ pub fn wire(app: &AppWindow, core: Core) {
             form.set_saved(false);
             form.set_error("".into());
             form.set_raw_error("".into());
-            if app.get_command_error() == crate::backend::DIRTY_PROFILE_SWITCH_ERROR {
+            if app.get_command_error() == crate::backend::dirty_profile_switch_error() {
                 app.set_command_error("".into());
             }
         }

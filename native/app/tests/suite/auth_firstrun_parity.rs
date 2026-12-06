@@ -182,7 +182,7 @@ fn f14_voluntary_logout_preserves_username_without_expired_error() {
     assert_eq!(app.get_role().as_str(), "ИГРОК");
     assert_eq!(
         app.get_login_error().as_str(),
-        "Сессия истекла — войдите снова."
+        "Сессия истекла. Войди снова."
     );
 }
 
