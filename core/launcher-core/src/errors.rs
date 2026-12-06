@@ -401,9 +401,14 @@ pub fn friendly_error(raw: &str, context: ErrorContext) -> FriendlyError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static LANG_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn damaged_pack_points_at_updates_with_repair_wording() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set_current(crate::i18n::Lang::Ru);
         let repaired = friendly_error(
             "PACK_REPAIR: pack files changed or are missing. Open Updates to repair them, then launch again.",
             ErrorContext::Launch,
@@ -416,6 +421,8 @@ mod tests {
 
     #[test]
     fn account_switch_preserves_skin_message() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set_current(crate::i18n::Lang::Ru);
         let switched = friendly_error(
             "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз.",
             ErrorContext::SkinUpload,
@@ -428,6 +435,7 @@ mod tests {
 
     #[test]
     fn messages_follow_the_language_and_hide_unknown_drasl_text() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::i18n::set_current(crate::i18n::Lang::En);
         let switched = friendly_error(
             "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз.",

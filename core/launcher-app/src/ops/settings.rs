@@ -95,6 +95,7 @@ pub fn save_settings(
         post_exit_command: config.post_exit_command,
         hide_while_playing: config.hide_while_playing,
         discord_presence: config.discord_presence,
+        force_tcp: config.force_tcp,
         ..current.clone()
     };
     config.set_active_paths(directory, java);

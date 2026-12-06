@@ -746,3 +746,15 @@ msgstr "Terms of use"
 
 msgid "Неофициальный продукт Minecraft. Не одобрен Mojang или Microsoft и не связан с ними."
 msgstr "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft."
+
+msgid "ПОДКЛЮЧЕНИЕ ПО TCP"
+msgstr "TCP CONNECTION"
+
+msgid "Обходит проблемы с UDP и VPN,"
+msgstr "Bypasses UDP and VPN issues"
+
+msgid "если высокий пинг или обрывы."
+msgstr "when ping spikes or drops."
+
+msgid "Подключаться к серверу по TCP"
+msgstr "Connect to the server over TCP"

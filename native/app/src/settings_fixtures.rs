@@ -8,7 +8,7 @@ pub fn defaults(app: &AppWindow) {
         &serde_json::json!({
             "activeProfile": "game", "workshopServer": "workshop.example.test:25566",
             "gameDir": "/capture/game", "javaPath": "", "ramMb": 4096, "maxRamMb": 12288,
-            "autoUpdate": false, "discordPresence": false, "hideWhilePlaying": false,
+            "autoUpdate": false, "discordPresence": false, "hideWhilePlaying": false, "forceTcp": false,
             "preLaunchCommand": "", "postExitCommand": "", "lang": "ru",
         }),
     );

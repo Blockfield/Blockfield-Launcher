@@ -49,6 +49,7 @@ fn form_save_preserves_account_and_other_profile_and_rejects_invalid_writes() {
         max_ram: 12,
         lang: "ru".into(),
         pre_launch: "echo before\necho after".into(),
+        force_tcp: true,
         workshop_server: config.workshop_server.clone().into(),
         ..Default::default()
     };
@@ -59,6 +60,7 @@ fn form_save_preserves_account_and_other_profile_and_rejects_invalid_writes() {
     assert_eq!(saved.username, config.username);
     assert_eq!(saved.workshop_game_dir, config.workshop_game_dir);
     assert_eq!(saved.pre_launch_command, "echo before\necho after");
+    assert!(saved.force_tcp);
     let before = std::fs::read(launcher_core::config::config_path(&root)).unwrap();
     let mut invalid = data.clone();
     invalid.java_path = root.join("missing-java").to_string_lossy().as_ref().into();

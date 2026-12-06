@@ -53,6 +53,9 @@ pub struct LauncherConfig {
     pub hide_while_playing: bool,
     #[serde(default = "presence_enabled")]
     pub discord_presence: bool,
+    /// Skip RakNet (UDP 25566) and connect to the Game proxy over TCP 25565.
+    #[serde(default)]
+    pub force_tcp: bool,
     /// Legacy launcher-generated Drasl password; only read to migrate the account, then cleared.
     #[serde(default)]
     pub skin_password: String,
@@ -103,6 +106,7 @@ impl Default for LauncherConfig {
             post_exit_command: String::new(),
             hide_while_playing: false,
             discord_presence: true,
+            force_tcp: false,
             skin_password: String::new(),
             skin_username: String::new(),
             ui_lang: String::new(),
@@ -616,6 +620,7 @@ mod tests {
         assert!(config.pre_launch_command.is_empty());
         assert!(config.post_exit_command.is_empty());
         assert!(!config.hide_while_playing);
+        assert!(!config.force_tcp);
         assert_eq!(config.ram_mb, 6144);
     }
 

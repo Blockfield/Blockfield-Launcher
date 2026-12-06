@@ -45,6 +45,7 @@ pub fn apply_response(app: &AppWindow, value: &serde_json::Value) {
         auto_update: value["autoUpdate"].as_bool().unwrap_or(true),
         discord_presence: value["discordPresence"].as_bool().unwrap_or(true),
         hide_while_playing: value["hideWhilePlaying"].as_bool().unwrap_or(false),
+        force_tcp: value["forceTcp"].as_bool().unwrap_or(false),
         pre_launch: value["preLaunchCommand"]
             .as_str()
             .unwrap_or_default()
@@ -87,6 +88,7 @@ pub fn config_from_form(data: &SettingsData) -> Result<LauncherConfig, String> {
         auto_update: data.auto_update,
         discord_presence: data.discord_presence,
         hide_while_playing: data.hide_while_playing,
+        force_tcp: data.force_tcp,
         pre_launch_command: data.pre_launch.to_string(),
         post_exit_command: data.post_exit.to_string(),
         lang: "ru".into(),
