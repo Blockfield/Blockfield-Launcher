@@ -1,9 +1,9 @@
 //! Launcher language: the startup choice, the live switch from `LangSwitch.pick`, saving it
 //! and handing it to the game. Slint text follows `select_bundled_translation`; Rust-built
 //! labels are applied again here.
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
-use launcher_app::{LauncherAppState, ops::launch::set_game_language};
+use launcher_app::LauncherAppState;
 use launcher_core::i18n::{self, Lang};
 use slint::ComponentHandle;
 use tokio::runtime::Handle;
@@ -100,16 +100,7 @@ pub fn wire(app: &AppWindow, core: Option<(Arc<LauncherAppState>, Handle)>) {
 }
 
 fn save(state: &LauncherAppState, lang: Lang) {
-    let mut config = state.config.blocking_write();
-    config.ui_lang = lang.code().into();
-    if let Err(error) = launcher_core::config::save_config(&state.app_data_dir, &config) {
+    for error in launcher_app::ops::settings::save_language(state, lang) {
         eprintln!("Cannot save the launcher language: {error}");
-    }
-    for dir in [&config.game_dir, &config.workshop_game_dir] {
-        if !dir.is_empty()
-            && let Err(error) = set_game_language(Path::new(dir), lang.game_code())
-        {
-            eprintln!("Cannot set the game language in {dir}: {error}");
-        }
     }
 }
