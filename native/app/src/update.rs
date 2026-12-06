@@ -963,6 +963,14 @@ fn active_launcher_pending() -> &'static Mutex<Option<LauncherPending>> {
     PENDING.get_or_init(|| Mutex::new(None))
 }
 
+fn launcher_update_busy_or_installed(data: &LauncherUpdateData) -> bool {
+    data.installed
+        || matches!(
+            data.phase.as_str(),
+            "checking" | "downloading" | "verifying" | "installing" | "restarting"
+        )
+}
+
 /// Silent background launcher self-update check (used after game exit).
 /// Skips debug/dev builds, already-installed updates, and in-flight runs;
 /// ignores transient network errors so a healthy state stays intact.
@@ -978,7 +986,7 @@ pub(crate) fn trigger_silent_launcher_check(app: &AppWindow, handle: &Handle) {
         return;
     };
     let data = app.get_launcher_update_data();
-    if data.installed || data.phase == "restarting" {
+    if launcher_update_busy_or_installed(&data) {
         return;
     }
     if pending.busy.swap(true, Ordering::SeqCst) {
@@ -1007,7 +1015,7 @@ fn apply_launcher_check_outcome(
     silent: bool,
 ) {
     let mut data = app.get_launcher_update_data();
-    if silent && (data.installed || data.phase == "restarting") {
+    if silent && launcher_update_busy_or_installed(&data) {
         return;
     }
     match outcome {
@@ -3506,7 +3514,16 @@ mod tests {
         assert_eq!(app.get_update_label(), "");
         assert!(pending.release.lock().unwrap().is_none());
 
-        // An already-installed update waiting for restart is never clobbered.
+        // Active download/install or already-installed update is never clobbered.
+        for active_phase in ["downloading", "verifying", "installing"] {
+            let mut active = app.get_launcher_update_data();
+            active.phase = active_phase.into();
+            active.installed = false;
+            super::set_launcher_data(&app, active);
+            super::apply_launcher_check_outcome(&app, &pending, Ok(Some(release.clone())), true);
+            assert_eq!(app.get_launcher_update_data().phase, active_phase);
+            assert!(pending.release.lock().unwrap().is_none());
+        }
         let mut installed = app.get_launcher_update_data();
         installed.phase = "installed".into();
         installed.installed = true;

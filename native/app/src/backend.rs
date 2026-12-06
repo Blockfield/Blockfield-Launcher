@@ -710,7 +710,7 @@ pub fn retry_pending_profile_if_idle(app: &AppWindow) {
     select_profile(app, state, handle, workshop);
 }
 
-/// Re-check modpack and launcher updates as soon as a game session exits to `Idle`.
+/// Re-check modpack and launcher updates when a game session exits to `Idle`.
 pub fn check_updates_after_game_exit(app: &AppWindow) {
     if !app.get_show_main() {
         return;
@@ -1707,12 +1707,7 @@ mod tests {
 
     #[test]
     fn game_exit_triggers_pack_update_check_only_after_running_or_finishing() {
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        };
+        use std::sync::{Arc, atomic::Ordering};
         use std::time::{Duration, Instant};
 
         struct RestoreEnv(Option<String>);
@@ -1729,29 +1724,10 @@ mod tests {
 
         let _serial = crate::main_ops::test_serial();
         let _restore_env = RestoreEnv(std::env::var("VITE_BLOCKFIELD_PACK_URL").ok());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let server_hits = hits.clone();
-        let server_stop = stop.clone();
-        let server = std::thread::spawn(move || {
-            while let Ok((mut stream, _)) = listener.accept() {
-                if server_stop.load(Ordering::Acquire) {
-                    break;
-                }
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                let mut buf = [0u8; 512];
-                let _ = stream.read(&mut buf);
-                server_hits.fetch_add(1, Ordering::AcqRel);
-                let _ = stream.write_all(
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-            }
-        });
+        // Fail fast before network in both debug and release/ci-test profiles.
         // SAFETY: serialized by `test_serial()` and restored by `RestoreEnv`.
         unsafe {
-            std::env::set_var("VITE_BLOCKFIELD_PACK_URL", format!("http://{addr}"));
+            std::env::set_var("VITE_BLOCKFIELD_PACK_URL", "gopher://test.invalid");
         }
 
         i_slint_backend_testing::init_no_event_loop();
@@ -1773,7 +1749,7 @@ mod tests {
             operation: tokio::sync::Mutex::new(()),
             events: Arc::new(|_| {}),
         });
-        *super::active_session().lock().unwrap() = Some((state, rt.handle().clone()));
+        *super::active_session().lock().unwrap() = Some((state.clone(), rt.handle().clone()));
         app.set_show_main(true);
         let mut data = app.get_main_data();
         data.phase = "idle".into();
@@ -1790,54 +1766,51 @@ mod tests {
                 }),
             );
         };
-
-        // Idle -> Idle and failed launch (Launching -> Idle) must not trigger a check.
-        send_idle(1);
-        assert!(!super::pack_probe_in_flight().load(Ordering::Acquire));
-        assert_eq!(hits.load(Ordering::Acquire), 0);
-
-        let mut data = app.get_main_data();
-        data.phase = "launching".into();
-        app.set_main_data(data);
-        send_idle(2);
-        assert!(!super::pack_probe_in_flight().load(Ordering::Acquire));
-        assert_eq!(hits.load(Ordering::Acquire), 0);
-
-        let wait_for_hits = |expected: usize| {
+        let wait_idle = || {
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if hits.load(Ordering::Acquire) >= expected
-                    && !super::pack_probe_in_flight().load(Ordering::Acquire)
-                {
+                if !super::pack_probe_in_flight().load(Ordering::Acquire) {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(5));
             }
-            panic!(
-                "timed out waiting for {expected} pack check hits (got {}, in_flight={})",
-                hits.load(Ordering::Acquire),
-                super::pack_probe_in_flight().load(Ordering::Acquire)
-            );
+            panic!("timed out waiting for silent pack probe to finish");
         };
 
-        // Finishing -> Idle (normal game exit) triggers a pack update check.
-        let mut data = app.get_main_data();
-        data.phase = "finishing".into();
-        app.set_main_data(data);
-        send_idle(3);
-        wait_for_hits(1);
+        // Hold config write lock so any spawned check pauses with in_flight=true.
+        {
+            let _hold = state.config.blocking_write();
+            // Idle -> Idle and failed launch (Launching -> Idle) must not trigger a check.
+            send_idle(1);
+            assert!(!super::pack_probe_in_flight().load(Ordering::Acquire));
+
+            let mut data = app.get_main_data();
+            data.phase = "launching".into();
+            app.set_main_data(data);
+            send_idle(2);
+            assert!(!super::pack_probe_in_flight().load(Ordering::Acquire));
+
+            // Finishing -> Idle (normal game exit) triggers a pack update check.
+            let mut data = app.get_main_data();
+            data.phase = "finishing".into();
+            app.set_main_data(data);
+            send_idle(3);
+            assert!(super::pack_probe_in_flight().load(Ordering::Acquire));
+        }
+        wait_idle();
 
         // Running -> Idle also triggers a pack update check.
-        let mut data = app.get_main_data();
-        data.phase = "running".into();
-        app.set_main_data(data);
-        send_idle(4);
-        wait_for_hits(2);
+        {
+            let _hold = state.config.blocking_write();
+            let mut data = app.get_main_data();
+            data.phase = "running".into();
+            app.set_main_data(data);
+            send_idle(4);
+            assert!(super::pack_probe_in_flight().load(Ordering::Acquire));
+        }
+        wait_idle();
 
         *super::active_session().lock().unwrap() = None;
-        stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect(addr);
-        let _ = server.join();
         rt.shutdown_timeout(Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(temp_dir);
     }
