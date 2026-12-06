@@ -238,8 +238,9 @@ fn activity(phase: GamePhase, data: Option<&Value>, started: i64, native_invites
         result["timestamps"] = json!({"start":started});
     }
     let room_target = data["id"].as_str().filter(|id| rooms::valid_target(id));
-    // Prefer the server's stable per-player inviteId so party.id and secrets.join stay
-    // unchanged across lobby -> room -> voting -> match transitions instead of expiring invites.
+    // Prefer the server's stable per-player inviteId so party.id and
+    // secrets.join stay unchanged across lobby, room, voting and match
+    // transitions instead of expiring invites.
     let invite_target = data["inviteId"]
         .as_str()
         .filter(|id| rooms::valid_target(id));
@@ -483,7 +484,7 @@ mod tests {
             json!([40, 40])
         );
 
-        // Non-native fallback button still links to the room, not the player UUID.
+        // Non-native fallback button still links to the room, not the player.
         let fallback = activity(GamePhase::Running, Some(&voting), 1, false);
         assert_eq!(
             fallback["buttons"][0]["url"],
