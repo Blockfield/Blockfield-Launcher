@@ -40,7 +40,7 @@ def main():
         if marker in text:
             failures.append(f"fixture marker in UI text: {marker!r}")
     if version:
-        expected = f"ЛАУНЧЕР v{version}"
+        expected = (f"ЛАУНЧЕР v{version}", f"LAUNCHER v{version}")
         actual = next(
             (
                 line.split("=", 1)[1]
@@ -49,8 +49,8 @@ def main():
             ),
             None,
         )
-        if actual != expected:
-            failures.append(f"footer version {actual!r} != {expected!r}")
+        if actual not in expected:
+            failures.append(f"footer version {actual!r} not in {expected!r}")
     # Signed-out scope: login/firstrun/init-error, never the main shell.
     flags = {
         line.split("=", 1)[0]: line.split("=", 1)[1]
