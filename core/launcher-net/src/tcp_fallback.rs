@@ -3,14 +3,16 @@
 //! The proxy accepts TCP 25565 logins through the same Drasl gate as RakNet and
 //! always routes them to the Game. When the RakNet/UDP path is broken for a
 //! player, the next launch uses TCP `host:25565`. The choice is remembered per
-//! server host for 24 h, then the next launch retries RakNet.
+//! server host for 2 h, then the next launch retries RakNet.
 //!
 //! The launcher cannot observe the in-game RakNet handshake (the address is
 //! handed to the game via `--quickPlayMultiplayer`; only the process outcome
-//! is visible), so the observable signal is a pre-launch RakNet unconnected
-//! ping to the resolved address: no valid pong means the RakNet path is down.
-//! A wrong "down" verdict still logs the player in (via TCP); a wrong "up" is
-//! near-impossible (the pong must echo our id and the RakNet magic).
+//! is visible), so the observable signal is a pre-launch RakNet probe to the
+//! resolved address (`UnconnectedPing` + stateless `OpenConnectionRequest1`):
+//! no valid reply means the RakNet path is down. A wrong "down" verdict still
+//! logs the player in (via TCP); a wrong "up" is near-impossible (the reply
+//! must come from the probed address with the RakNet magic and, for a pong,
+//! echo our ping id).
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::{ToSocketAddrs, UdpSocket};
@@ -183,8 +185,8 @@ fn build_ping(ping_id: i64, client_guid: i64) -> [u8; 33] {
 }
 
 /// Stateless OpenConnectionRequest1 probe with protocol 0: RakNet servers that
-/// do not handle UnconnectedPing (0x01) still answer IncompatibleProtocolVersion
-/// (0x19) carrying the RakNet magic without allocating a child session.
+/// ignore UnconnectedPing (0x01) still reply IncompatibleProtocolVersion (0x19)
+/// carrying the RakNet magic without allocating a child session.
 fn build_handshake_probe() -> [u8; 18] {
     let mut packet = [0u8; 18];
     packet[0] = 0x05;
@@ -258,7 +260,7 @@ fn probe_addrs(addrs: impl Iterator<Item = std::net::SocketAddr>) -> bool {
         let sent_ping = socket.send_to(&ping, addr).is_ok();
         let sent_handshake = socket.send_to(&handshake, addr).is_ok();
         if sent_ping || sent_handshake {
-            sockets.push(socket);
+            sockets.push((socket, addr));
         }
     }
     if sockets.is_empty() {
@@ -267,9 +269,9 @@ fn probe_addrs(addrs: impl Iterator<Item = std::net::SocketAddr>) -> bool {
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     let mut buf = [0u8; 1500];
     loop {
-        for socket in &sockets {
-            while let Ok((n, _)) = socket.recv_from(&mut buf) {
-                if is_valid_reply(&buf[..n], nanos) {
+        for (socket, expected_addr) in &sockets {
+            while let Ok((n, src)) = socket.recv_from(&mut buf) {
+                if src == *expected_addr && is_valid_reply(&buf[..n], nanos) {
                     return true;
                 }
             }
