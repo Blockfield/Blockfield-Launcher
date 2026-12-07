@@ -11,6 +11,7 @@
 //! ping to the resolved address: no valid pong means the RakNet path is down.
 //! A wrong "down" verdict still logs the player in (via TCP); a wrong "up" is
 //! near-impossible (the pong must echo our id and the RakNet magic).
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::path::Path;
@@ -23,8 +24,11 @@ pub const TCP_PORT: u16 = 25565;
 /// in the Game, so they never fall back.
 const GAME_RAKNET_PORT: u16 = 25566;
 /// A remembered fallback expires after this; the next launch retries RakNet.
-pub const FALLBACK_TTL_SECS: u64 = 24 * 3600;
+pub const FALLBACK_TTL_SECS: u64 = 2 * 3600;
 const STATE_FILE: &str = "tcp_fallback.json";
+/// Bumped when the probe protocol changed so poisoned v1 caches do not trap
+/// updated launchers on TCP.
+const STATE_VERSION: u32 = 2;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RAKNET_MAGIC: [u8; 16] = [
     0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
@@ -113,14 +117,25 @@ pub struct FallbackState {
     entries: BTreeMap<String, u64>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct StoredState {
+    v: u32,
+    entries: BTreeMap<String, u64>,
+}
+
 impl FallbackState {
     pub fn load(app_data_dir: &Path) -> Self {
         let data = std::fs::read(app_data_dir.join(STATE_FILE)).unwrap_or_default();
-        let parsed: BTreeMap<String, u64> = serde_json::from_slice(&data).unwrap_or_default();
+        let Ok(parsed) = serde_json::from_slice::<StoredState>(&data) else {
+            return Self::default();
+        };
+        if parsed.v != STATE_VERSION {
+            return Self::default();
+        }
         let mut state = Self {
             entries: BTreeMap::new(),
         };
-        for (host, at) in parsed {
+        for (host, at) in parsed.entries {
             if !host.is_empty() && host.len() <= 253 && at > 0 {
                 state.entries.insert(host, at);
             }
@@ -129,14 +144,19 @@ impl FallbackState {
     }
 
     pub fn save(&self, app_data_dir: &Path, now: u64) -> std::io::Result<()> {
-        let fresh: BTreeMap<&String, &u64> = self
+        let fresh: BTreeMap<String, u64> = self
             .entries
             .iter()
             .filter(|(_, at)| now.saturating_sub(**at) < FALLBACK_TTL_SECS)
+            .map(|(host, at)| (host.clone(), *at))
             .collect();
+        let stored = StoredState {
+            v: STATE_VERSION,
+            entries: fresh,
+        };
         std::fs::write(
             app_data_dir.join(STATE_FILE),
-            serde_json::to_vec(&fresh).unwrap_or_default(),
+            serde_json::to_vec(&stored).unwrap_or_default(),
         )
     }
 
@@ -162,11 +182,30 @@ fn build_ping(ping_id: i64, client_guid: i64) -> [u8; 33] {
     packet
 }
 
+/// Stateless OpenConnectionRequest1 probe with protocol 0: RakNet servers that
+/// do not handle UnconnectedPing (0x01) still answer IncompatibleProtocolVersion
+/// (0x19) carrying the RakNet magic without allocating a child session.
+fn build_handshake_probe() -> [u8; 18] {
+    let mut packet = [0u8; 18];
+    packet[0] = 0x05;
+    packet[1..17].copy_from_slice(&RAKNET_MAGIC);
+    packet[17] = 0x00;
+    packet
+}
+
 fn is_valid_pong(packet: &[u8], ping_id: i64) -> bool {
     packet.len() >= 33
         && packet[0] == 0x1c
         && packet[1..9] == ping_id.to_be_bytes()
         && packet[17..33] == RAKNET_MAGIC
+}
+
+fn is_incompatible_version_reply(packet: &[u8]) -> bool {
+    packet.len() >= 26 && packet[0] == 0x19 && packet[2..18] == RAKNET_MAGIC
+}
+
+fn is_valid_reply(packet: &[u8], ping_id: i64) -> bool {
+    is_valid_pong(packet, ping_id) || is_incompatible_version_reply(packet)
 }
 
 /// True when the RakNet listener answers an unconnected ping. Any error
@@ -201,27 +240,8 @@ fn probe_addrs(addrs: impl Iterator<Item = std::net::SocketAddr>) -> bool {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as i64);
-    let packet = build_ping(nanos, nanos ^ 0x5f3759df);
-    if addrs.len() == 1 {
-        let addr = addrs[0];
-        let bind = if addr.is_ipv6() {
-            "[::]:0"
-        } else {
-            "0.0.0.0:0"
-        };
-        let Ok(socket) = UdpSocket::bind(bind) else {
-            return false;
-        };
-        if socket.set_read_timeout(Some(PROBE_TIMEOUT)).is_err() {
-            return false;
-        }
-        if socket.send_to(&packet, addr).is_err() {
-            return false;
-        }
-        let mut buf = [0u8; 1500];
-        return matches!(socket.recv_from(&mut buf), Ok((n, _)) if is_valid_pong(&buf[..n], nanos));
-    }
-
+    let ping = build_ping(nanos, nanos ^ 0x5f3759df);
+    let handshake = build_handshake_probe();
     let mut sockets = Vec::with_capacity(addrs.len());
     for addr in addrs {
         let bind = if addr.is_ipv6() {
@@ -235,7 +255,9 @@ fn probe_addrs(addrs: impl Iterator<Item = std::net::SocketAddr>) -> bool {
         if socket.set_nonblocking(true).is_err() {
             continue;
         }
-        if socket.send_to(&packet, addr).is_ok() {
+        let sent_ping = socket.send_to(&ping, addr).is_ok();
+        let sent_handshake = socket.send_to(&handshake, addr).is_ok();
+        if sent_ping || sent_handshake {
             sockets.push(socket);
         }
     }
@@ -246,8 +268,8 @@ fn probe_addrs(addrs: impl Iterator<Item = std::net::SocketAddr>) -> bool {
     let mut buf = [0u8; 1500];
     loop {
         for socket in &sockets {
-            if let Ok((n, _)) = socket.recv_from(&mut buf) {
-                if is_valid_pong(&buf[..n], nanos) {
+            while let Ok((n, _)) = socket.recv_from(&mut buf) {
+                if is_valid_reply(&buf[..n], nanos) {
                     return true;
                 }
             }
@@ -460,5 +482,43 @@ mod tests {
         let closed_port = closed.local_addr().unwrap().port();
         drop(closed);
         assert!(!raknet_reachable("127.0.0.1", closed_port));
+    }
+
+    #[test]
+    fn handshake_only_raknet_responder_is_reachable() {
+        let responder = UdpSocket::bind("127.0.0.1:0").unwrap();
+        responder
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let port = responder.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 1500];
+            while let Ok((n, from)) = responder.recv_from(&mut buf) {
+                if n >= 18 && buf[0] == 0x05 && buf[1..17] == RAKNET_MAGIC {
+                    let mut reply = vec![0x19u8, 10u8];
+                    reply.extend_from_slice(&RAKNET_MAGIC);
+                    reply.extend_from_slice(&99i64.to_be_bytes());
+                    responder.send_to(&reply, from).unwrap();
+                    break;
+                }
+            }
+        });
+        assert!(raknet_reachable("127.0.0.1", port));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn legacy_v1_fallback_cache_is_ignored() {
+        let dir =
+            std::env::temp_dir().join(format!("blockfield_tcp_fallback_v1_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(STATE_FILE),
+            br#"{"play.blockfield.pro":1800000000}"#,
+        )
+        .unwrap();
+        let state = FallbackState::load(&dir);
+        assert!(!state.is_fresh("play.blockfield.pro", 1_800_000_000));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
