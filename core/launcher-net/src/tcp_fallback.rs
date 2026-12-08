@@ -28,9 +28,13 @@ const GAME_RAKNET_PORT: u16 = 25566;
 /// A remembered fallback expires after this; the next launch retries RakNet.
 pub const FALLBACK_TTL_SECS: u64 = 2 * 3600;
 const STATE_FILE: &str = "tcp_fallback.json";
-/// Bumped when the probe protocol changed so poisoned v1 caches do not trap
+/// Bumped when the probe protocol changed so poisoned caches do not trap
 /// updated launchers on TCP.
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
+/// Minimum RakNet OpenConnectionRequest1 payload size: `network.ycc.raknet`
+/// rejects packets with `mtu < 128` (`ConnectionRequest1.decode`), and 576 is
+/// RakNet's standard floor MTU while staying well below IPv6/VPN MTUs (1280+).
+const HANDSHAKE_PROBE_SIZE: usize = 576;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RAKNET_MAGIC: [u8; 16] = [
     0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
@@ -184,11 +188,12 @@ fn build_ping(ping_id: i64, client_guid: i64) -> [u8; 33] {
     packet
 }
 
-/// Stateless OpenConnectionRequest1 probe with protocol 0: RakNet servers that
-/// ignore UnconnectedPing (0x01) still reply IncompatibleProtocolVersion (0x19)
-/// carrying the RakNet magic without allocating a child session.
-fn build_handshake_probe() -> [u8; 18] {
-    let mut packet = [0u8; 18];
+/// Stateless OpenConnectionRequest1 probe with protocol 0 and MTU padding:
+/// RakNet servers that ignore UnconnectedPing (0x01) still reply
+/// IncompatibleProtocolVersion (0x19) carrying the RakNet magic without
+/// allocating a child session.
+fn build_handshake_probe() -> [u8; HANDSHAKE_PROBE_SIZE] {
+    let mut packet = [0u8; HANDSHAKE_PROBE_SIZE];
     packet[0] = 0x05;
     packet[1..17].copy_from_slice(&RAKNET_MAGIC);
     packet[17] = 0x00;
@@ -496,7 +501,14 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let mut buf = [0u8; 1500];
             while let Ok((n, from)) = responder.recv_from(&mut buf) {
-                if n >= 18 && buf[0] == 0x05 && buf[1..17] == RAKNET_MAGIC {
+                // Mirror network.ycc.raknet's ConnectionRequest1.decode MTU check
+                // (drops unpadded packets before checking protocol version).
+                if n >= HANDSHAKE_PROBE_SIZE
+                    && buf[0] == 0x05
+                    && buf[1..17] == RAKNET_MAGIC
+                    && buf[17] == 0x00
+                    && buf[18..n].iter().all(|&b| b == 0)
+                {
                     let mut reply = vec![0x19u8, 10u8];
                     reply.extend_from_slice(&RAKNET_MAGIC);
                     reply.extend_from_slice(&99i64.to_be_bytes());
@@ -510,17 +522,18 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v1_fallback_cache_is_ignored() {
+    fn legacy_v1_and_v2_fallback_caches_are_ignored() {
         let dir =
             std::env::temp_dir().join(format!("blockfield_tcp_fallback_v1_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join(STATE_FILE),
-            br#"{"play.blockfield.pro":1800000000}"#,
-        )
-        .unwrap();
-        let state = FallbackState::load(&dir);
-        assert!(!state.is_fresh("play.blockfield.pro", 1_800_000_000));
+        for stale in [
+            br#"{"play.blockfield.pro":1800000000}"#.as_slice(),
+            br#"{"v":2,"entries":{"play.blockfield.pro":1800000000}}"#.as_slice(),
+        ] {
+            std::fs::write(dir.join(STATE_FILE), stale).unwrap();
+            let state = FallbackState::load(&dir);
+            assert!(!state.is_fresh("play.blockfield.pro", 1_800_000_000));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }
