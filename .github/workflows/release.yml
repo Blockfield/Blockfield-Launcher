@@ -91,6 +91,7 @@ jobs:
           workspaces: . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@e407f7bafb71fd004bc5c2da3032e5470cbb6ef0 # v2.87.24
+        if: runner.os == 'Linux'
         with:
           tool: cargo-audit
           fallback: none
@@ -98,7 +99,8 @@ jobs:
       - run: just check
       - run: just version-check
       - run: just config-test
-      - run: just cargo-audit
+      - if: runner.os == 'Linux'
+        run: just cargo-audit
 
   secret-scan:
     name: Secret scan
