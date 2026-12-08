@@ -136,3 +136,23 @@ jobs:
           path: tested-tree.txt
           retention-days: 7
           if-no-files-found: error
+
+  cargo-audit:
+    name: Cargo audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@e407f7bafb71fd004bc5c2da3032e5470cbb6ef0 # v2.87.24
+        with:
+          tool: cargo-audit
+          fallback: none
+      - name: Audit Cargo lockfiles
+        shell: bash
+        run: |
+          rc=0
+          cargo-audit audit --file Cargo.lock || rc=1
+          cargo-audit audit --file native/app/Cargo.lock || rc=1
+          exit "$rc"
