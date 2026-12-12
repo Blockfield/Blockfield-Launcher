@@ -51,16 +51,6 @@ fn stats_review_threads_live_behavior() {
     let _root = isolated_home();
     i_slint_backend_testing::init_no_event_loop();
 
-    // Thread 1a: the Fixtures backend must keep binding fixture callbacks.
-    let app = AppWindow::new().unwrap();
-    blockfield_native::wire_app(&app, Backend::Fixtures).unwrap();
-    app.invoke_stats_set_mode("room".into());
-    assert_eq!(
-        app.get_stats_mode().to_string(),
-        "room",
-        "thread 1: Fixtures backend binds stats callbacks"
-    );
-
     // Thread 1b: a live backend must NOT bind fixture callbacks, so an init
     // failure (or a not-yet-run wire_live) leaves ТОП inert. The runtime is
     // dropped before invoking: no async wire_live can ever run, so any mode

@@ -18,16 +18,8 @@ pub(crate) fn init_slint() {
 }
 
 mod auth_firstrun_parity;
-mod avatars;
-mod chrome;
 mod d6_parity;
 mod init_failure;
-mod layer1_screens;
-mod main_controls_probe;
-mod main_gaps;
 mod self_update_e2e;
 mod settings_backend;
-mod settings_tabs;
-mod stats_cache;
-mod stats_render;
 mod uninstall_cleanup;

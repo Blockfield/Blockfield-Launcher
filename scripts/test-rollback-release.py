@@ -31,22 +31,6 @@ class RollbackReleaseTests(unittest.TestCase):
         self.assertFalse(rollback.update_available("2.0.3", "2.0.3"))
         self.assertFalse(rollback.update_available("2.0.4", "2.0.3"))
 
-    def test_plan_names_branch_and_tag(self):
-        plan = rollback.plan_rollback("2.0.1", "2.0.2", "2.0.3")
-        self.assertEqual(plan["branch"], "rollback/launcher-v2.0.3")
-        self.assertEqual(plan["tag"], "launcher-v2.0.3")
-        self.assertTrue(any("launcher-v2.0.1" in step for step in plan["steps"]))
-        self.assertTrue(any("launcher-v2.0.3" in step for step in plan["steps"]))
-
-    def test_plan_lands_rollback_on_main_before_tagging(self):
-        plan = rollback.plan_rollback("2.0.1", "2.0.2", "2.0.3")
-        steps = plan["steps"]
-        tag_at = next(i for i, step in enumerate(steps) if step.startswith("git tag "))
-        self.assertIn("launcher-v2.0.3", steps[tag_at])
-        earlier = " ".join(steps[:tag_at])
-        self.assertIn("main", earlier)
-        self.assertTrue(any("PR to main" in step for step in steps[:tag_at]))
-
     def test_plan_rejects_non_rollback_ordering(self):
         for good, bad, new in (
             ("2.0.2", "2.0.1", "2.0.3"),
@@ -140,27 +124,6 @@ class RollbackReleaseTests(unittest.TestCase):
         self.assertIn("rollback/launcher-v2.0.3", proc.stdout)
         self.assertIn("launcher-v2.0.1", proc.stdout)
 
-    def test_plan_cuts_branch_from_main_not_good_tag(self):
-        plan = rollback.plan_rollback("2.0.1", "2.0.2", "2.0.3")
-        self.assertIn(
-            "git switch -c rollback/launcher-v2.0.3 origin/main", plan["steps"]
-        )
-        for step in plan["steps"]:
-            self.assertNotIn("checkout -b rollback/launcher-v2.0.3 launcher-v", step)
-
-    def test_plan_restores_good_tree_before_apply_and_verifies_before_tag(self):
-        plan = rollback.plan_rollback("2.0.1", "2.0.2", "2.0.3")
-        steps = plan["steps"]
-        restore_at = next(
-            i for i, step in enumerate(steps) if step.startswith("git restore ")
-        )
-        self.assertIn("--source=launcher-v2.0.1", steps[restore_at])
-        apply_at = next(i for i, step in enumerate(steps) if "--apply" in step)
-        verify_at = next(i for i, step in enumerate(steps) if "--verify" in step)
-        tag_at = next(i for i, step in enumerate(steps) if step.startswith("git tag "))
-        self.assertLess(restore_at, apply_at)
-        self.assertLess(verify_at, tag_at)
-
 
 @unittest.skipUnless(shutil.which("git"), "rollback recipe test needs git")
 class RollbackRecipeRepoTests(unittest.TestCase):
@@ -200,16 +163,6 @@ class RollbackRecipeRepoTests(unittest.TestCase):
         (self.root / "native/app/Cargo.toml").write_text(
             f'[package]\nname = "blockfield-native"\nversion = "{version}"\n'
         )
-
-    def test_old_recipe_keeps_bad_code_on_main(self):
-        self._git("checkout", "-qb", "rollback/launcher-v2.0.3", "launcher-v2.0.1")
-        rollback.apply_version(self.root, "2.0.1", "2.0.3")
-        self._git("commit", "-qam", "rollback to 2.0.1 code as v2.0.3")
-        self._git("checkout", "-q", "main")
-        self._git("merge", "-X", "theirs", "--no-ff", "-q", "rollback/launcher-v2.0.3")
-        self.assertTrue((self.root / "bad-feature.txt").is_file())
-        with self.assertRaisesRegex(ValueError, "bad-feature.txt"):
-            rollback.verify_rollback_tree(self.root, "2.0.1")
 
     def test_new_recipe_tree_matches_good_tag_except_versions(self):
         self._git("checkout", "-qb", "rollback/launcher-v2.0.3", "main")

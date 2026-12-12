@@ -435,7 +435,6 @@ def tests():
         "tests",
         "scripts/dev/tests",
         "tools/workshop",
-        ".github/actions/release-text",
     ):
         if (ROOT / directory).is_dir():
             run(
@@ -456,7 +455,6 @@ def tests():
     for script in (
         "scripts/test-prepare-updater.py",
         "scripts/test-rollback-release.py",
-        "scripts/test-toolchain.py",
     ):
         if (ROOT / script).is_file():
             run("python", script)

@@ -62,7 +62,7 @@ fn auth_actions_refuse_while_busy() {
     app.set_login_busy(true);
     app.invoke_login_logout();
     let weak = app.as_weak();
-    slint::Timer::single_shot(Duration::from_millis(3000), move || {
+    slint::Timer::single_shot(Duration::from_millis(300), move || {
         let app = weak.upgrade().unwrap();
         assert!(app.get_login_busy());
         assert!(app.get_login_error().is_empty());

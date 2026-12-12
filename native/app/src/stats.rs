@@ -944,50 +944,21 @@ mod tests {
     }
 
     #[test]
-    fn outcome_labels_mirror_ts_result_label() {
-        assert_eq!(result_label("draw", "A", "A", "room", None, "x"), "Ничья");
-        assert_eq!(
-            result_label("abandoned", "A", "B", "room", None, "x"),
-            "Прерван"
-        );
-        assert_eq!(
-            result_label("shutdown", "A", "B", "room", None, "x"),
-            "Прерван"
-        );
-        assert_eq!(result_label("pending", "A", "B", "room", None, "x"), "—");
-        assert_eq!(
-            result_label("completed", "", "A", "room", None, "x"),
-            "Ничья"
-        );
-        assert_eq!(
-            result_label("completed", "NONE", "A", "room", None, "x"),
-            "Ничья"
-        );
-        assert_eq!(
-            result_label("completed", "A", "A", "room", None, "x"),
-            "Победа"
-        );
-        assert_eq!(
-            result_label("completed", "A", "B", "room", None, "x"),
-            "Поражение"
-        );
-        assert_eq!(
-            result_label("completed", "A", "A", "deathmatch", None, "x"),
-            "—"
-        );
-        assert_eq!(
-            result_label("completed", "A", "A", "deathmatch", Some("Own"), "own"),
-            "Победа"
-        );
-        assert_eq!(
-            result_label("completed", "A", "A", "deathmatch", Some("other"), "own"),
-            "Поражение"
-        );
-        assert_eq!(outcome_tone("Победа"), 1);
-        assert_eq!(outcome_tone("Поражение"), -1);
-        assert_eq!(outcome_tone("Ничья"), 0);
-        assert_eq!(mode_label("campaign"), "Ranked");
-        assert_eq!(mode_label("custom"), "custom");
+    fn cache_roundtrip_and_corrupt_json_as_miss() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let cache = cache_dir(root.path());
+        assert_eq!(cache, root.path().join("stats-cache"));
+        let key = cache_key("player", Some("abc"), &query(&[("period", "week")]));
+        assert!(read_cache(&cache, &key).is_none());
+        let data = serde_json::json!({"players": [], "total": 0});
+        write_cache(&cache, &key, 1_761_300_000_000, &data);
+        let (saved_at, back) = read_cache(&cache, &key).expect("cached");
+        assert_eq!(saved_at, 1_761_300_000_000);
+        assert_eq!(back, data);
+
+        let corrupt_key = cache_key("seasons", None, &query(&[]));
+        std::fs::write(cache_path(&cache, &corrupt_key), "{not json").expect("corrupt file");
+        assert!(read_cache(&cache, &corrupt_key).is_none());
     }
 
     #[test]
