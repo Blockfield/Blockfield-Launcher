@@ -56,3 +56,32 @@ pub fn selected_game_directory(parent: &str) -> String {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ram_limits_and_clamping_handle_bounds_and_non_finite() {
+        assert_eq!(ram_limit_gb(65536.0), 32.0);
+        assert_eq!(ram_limit_gb(-100.0), 0.0);
+        assert!(ram_limit_gb(f64::NAN).is_nan());
+        assert_eq!(clamp_ram_gb(f64::NAN, 16.0), 2.0);
+        assert_eq!(clamp_ram_gb(f64::INFINITY, 8.0), 2.0);
+        assert_eq!(clamp_ram_gb(20.0, 16.0), 16.0);
+        assert_eq!(clamp_ram_gb(1.0, 16.0), 2.0);
+    }
+
+    #[test]
+    fn selected_game_directory_appends_blockfield_once() {
+        assert_eq!(selected_game_directory("/x/BLOCKFIELD"), "/x/BLOCKFIELD");
+        assert_eq!(
+            selected_game_directory("/home/u/.games/"),
+            if std::path::MAIN_SEPARATOR == '\\' {
+                "\\home\\u\\.games\\Blockfield"
+            } else {
+                "/home/u/.games/Blockfield"
+            }
+        );
+    }
+}

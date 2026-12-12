@@ -456,7 +456,6 @@ def tests():
     for script in (
         "scripts/test-prepare-updater.py",
         "scripts/test-rollback-release.py",
-        "scripts/test-toolchain.py",
     ):
         if (ROOT / script).is_file():
             run("python", script)

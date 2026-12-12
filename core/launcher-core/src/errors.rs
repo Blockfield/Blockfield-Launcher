@@ -453,4 +453,22 @@ mod tests {
             "details keep the server text"
         );
     }
+
+    #[test]
+    fn pack_stale_session_expired_and_network_routing() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set_current(crate::i18n::Lang::En);
+        let stale = friendly_error("PACK_STALE: outdated", ErrorContext::Launch);
+        let expired = friendly_error("x SESSION_EXPIRED y", ErrorContext::Launch);
+        let net = friendly_error(
+            "tcp connect error: connection refused",
+            ErrorContext::Account,
+        );
+        let fallback = friendly_error("Drasl: Invalid credentials", ErrorContext::Launch);
+        crate::i18n::set_current(crate::i18n::Lang::Ru);
+        assert!(stale.message.contains("out of date"));
+        assert!(expired.message.contains("Session expired"));
+        assert!(net.message.contains("skins.blockfield.pro"));
+        assert_eq!(fallback.message, "Couldn't start the game.");
+    }
 }

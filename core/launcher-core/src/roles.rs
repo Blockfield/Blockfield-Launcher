@@ -9,3 +9,24 @@ pub const WORKSHOP_ROLES: [&str; 4] = ["builder", "moderator", "admin", "owner"]
 pub fn has_workshop_access(role: Option<&str>) -> bool {
     role.is_some_and(|role| WORKSHOP_ROLES.contains(&role))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workshop_access_requires_exact_canonical_role() {
+        for role in ["builder", "moderator", "admin", "owner"] {
+            assert!(has_workshop_access(Some(role)));
+        }
+        for denied in [
+            None,
+            Some(""),
+            Some("player"),
+            Some("Admin"),
+            Some(" builder"),
+        ] {
+            assert!(!has_workshop_access(denied));
+        }
+    }
+}
