@@ -435,6 +435,7 @@ def tests():
         "tests",
         "scripts/dev/tests",
         "tools/workshop",
+        ".github/actions/release-text",
     ):
         if (ROOT / directory).is_dir():
             run(

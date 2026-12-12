@@ -944,6 +944,36 @@ mod tests {
     }
 
     #[test]
+    fn match_outcomes_use_teams_or_the_deathmatch_winner() {
+        for (reason, winner, team, expected, tone) in [
+            ("draw", "A", "A", "Ничья", 0),
+            ("abandoned", "A", "B", "Прерван", 0),
+            ("shutdown", "A", "B", "Прерван", 0),
+            ("pending", "A", "B", "—", 0),
+            ("completed", "", "A", "Ничья", 0),
+            ("completed", "NONE", "A", "Ничья", 0),
+            ("completed", "A", "NONE", "Ничья", 0),
+            ("completed", "A", "A", "Победа", 1),
+            ("completed", "A", "B", "Поражение", -1),
+        ] {
+            let label = result_label(reason, winner, team, "room", None, "own");
+            assert_eq!((label, outcome_tone(label)), (expected, tone));
+        }
+        for (winner, expected) in [
+            (None, "—"),
+            (Some("Own"), "Победа"),
+            (Some("other"), "Поражение"),
+        ] {
+            assert_eq!(
+                result_label("completed", "A", "A", "deathmatch", winner, "own"),
+                expected
+            );
+        }
+        assert_eq!(mode_label("campaign"), "Ranked");
+        assert_eq!(mode_label("custom"), "custom");
+    }
+
+    #[test]
     fn cache_roundtrip_and_corrupt_json_as_miss() {
         let root = tempfile::tempdir().expect("tempdir");
         let cache = cache_dir(root.path());

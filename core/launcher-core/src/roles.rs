@@ -16,7 +16,7 @@ mod tests {
 
     #[test]
     fn workshop_access_requires_exact_canonical_role() {
-        for role in WORKSHOP_ROLES {
+        for role in ["builder", "moderator", "admin", "owner"] {
             assert!(has_workshop_access(Some(role)));
         }
         for denied in [
