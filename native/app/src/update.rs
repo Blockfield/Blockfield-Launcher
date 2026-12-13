@@ -471,6 +471,25 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
     if !progress.file_path.is_empty() {
         data.current_file = progress.file_path.clone().into();
     }
+    if let Some(source) = progress
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|source| !source.is_empty())
+    {
+        data.mirror_name = source.into();
+        data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
+        data.mirror_bad = false;
+        let same_probed = mirror_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .installer_mirror
+            .as_ref()
+            .is_some_and(|(name, _)| name == source);
+        if !same_probed {
+            data.mirror_speed = "".into();
+        }
+    }
     if matches!(progress.unit, ProgressUnit::Files) {
         data.downloaded = "—".into();
         data.total = "".into();
@@ -3243,6 +3262,70 @@ mod tests {
             "ready status must revert mirror_name to manifest host"
         );
         assert_eq!(data.mirror_speed, "");
+    }
+
+    #[test]
+    fn progress_source_updates_active_cdn_without_resetting_speed() {
+        let _serial = crate::main_ops::test_serial();
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        crate::fixtures::apply(&app);
+        let _active = super::enter_active_run();
+        let version = VersionCheckResult {
+            needs_update: true,
+            remote_version: "2.85".into(),
+            installed_version: "2.84".into(),
+            mirror: "https://blockfield.pro/pack".into(),
+            file_count: 10,
+            total_size: 4096,
+            java: None,
+            java_ok: true,
+            loader_ok: true,
+        };
+        super::mark_download_started(&app, &version);
+        super::apply_mirror(
+            &app,
+            &DownloadMirrorPayload {
+                name: "Cloudflare R2".into(),
+                speed: Some("18.2".into()),
+            },
+        );
+        let mut r2_progress = DownloadProgressPayload::files("mods/blockfield.jar".into(), 1, 10);
+        r2_progress.unit = ProgressUnit::Bytes;
+        r2_progress.total_bytes_downloaded = 1024;
+        r2_progress.total_bytes_all = 4096;
+        r2_progress.speed_bytes_per_sec = 2 * 1024 * 1024;
+        r2_progress.source = Some("Cloudflare R2".into());
+        super::apply_progress(&app, &r2_progress);
+        let data = app.get_update_data();
+        assert_eq!(data.mirror_name, "Cloudflare R2");
+        assert_eq!(data.mirror_speed, "18.2 MB/s");
+        assert_eq!(data.speed, "2.0 MB/s");
+
+        // Switching to a licensed mod hosted on Modrinth CDN updates the
+        // displayed source and drops the unrelated R2 probe speed while keeping
+        // live throughput intact.
+        let mut modrinth = DownloadProgressPayload::files("mods/VanillaBackport.jar".into(), 2, 10);
+        modrinth.unit = ProgressUnit::Bytes;
+        modrinth.total_bytes_downloaded = 2048;
+        modrinth.total_bytes_all = 4096;
+        modrinth.speed_bytes_per_sec = 2 * 1024 * 1024;
+        modrinth.source = Some("cdn.modrinth.com".into());
+        super::apply_progress(&app, &modrinth);
+        let data = app.get_update_data();
+        assert_eq!(data.current_file, "mods/VanillaBackport.jar");
+        assert_eq!(data.mirror_name, "cdn.modrinth.com");
+        assert_eq!(data.mirror_speed, "");
+        assert_eq!(data.speed, "2.0 MB/s");
+
+        let ready = LauncherStatusPayload {
+            phase: "ready",
+            message: "Игра готова к запуску".into(),
+            cancelable: false,
+        };
+        super::apply_status(&app, &ready);
+        let data = app.get_update_data();
+        assert_eq!(data.mirror_name, "blockfield.pro");
     }
 
     #[test]

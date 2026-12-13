@@ -174,9 +174,6 @@ msgstr "SIGN UP"
 msgid "ЗАХВАТ ТОЧЕК"
 msgstr "CAPTURE POINTS"
 
-msgid "ЗЕРКАЛО"
-msgstr "MIRROR"
-
 msgid "За этот период результатов ещё нет"
 msgstr "No results for this period yet"
 
@@ -206,6 +203,9 @@ msgstr "PLAYERS"
 
 msgid "ИДЁТ ОБНОВЛЕНИЕ"
 msgstr "UPDATE IN PROGRESS"
+
+msgid "ИСТОЧНИК"
+msgstr "SOURCE"
 
 msgid "Игра"
 msgstr "Game"
@@ -243,8 +243,8 @@ msgstr "Post-exit commands"
 msgid "Красные: {}"
 msgstr "Red: {}"
 
-msgid "Крупные файлы скачиваются дольше. Текущий файл, объём и зеркало — ниже."
-msgstr "Large files take longer. The current file, size and mirror are shown below."
+msgid "Крупные файлы скачиваются дольше. Текущий файл, объём и источник — ниже."
+msgstr "Large files take longer. The current file, size and source are shown below."
 
 msgid "ЛИДЕРБОРД"
 msgstr "LEADERBOARD"
