@@ -181,7 +181,12 @@ VIAddVersionKey "FileVersion" "1.0.31"
 VIAddVersionKey "FileDescription" "blockfield-launcher"
 VIAddVersionKey "LegalCopyright" "Blockfield"
 Section
-  StrCpy $INSTDIR "$EXEDIR\Tauri 1.x"
+  ; Exercise a short parent in the registration even when TEMP uses long
+  ; names. The shell normally returns the expanded path for this shortcut.
+  GetFullPathName /SHORT $0 "$EXEDIR"
+  StrCmp $0 "" 0 +2
+    StrCpy $0 "$EXEDIR"
+  StrCpy $INSTDIR "$0\Tauri 1.x"
   SetOutPath "$INSTDIR"
   CopyFiles /SILENT "$EXEPATH" "$INSTDIR\blockfield-launcher.exe"
   WriteUninstaller "$INSTDIR\uninstall.exe"

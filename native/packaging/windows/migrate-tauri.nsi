@@ -10,6 +10,8 @@ OutFile "${OUT_FILE}"
 !include "Win\COM.nsh"
 !include "tauri.nsh"
 Var RepairFailed
+Var TauriTarget
+Var MsiTarget
 
 ; Read the link at $0 without asking the shell to search for a moved target.
 ; $3 is the HRESULT, $4 the normalized target, and $6 the arguments.
@@ -26,7 +28,7 @@ Function ReadShortcut
         ${IShellLink::GetPath} $1 '(.r4,${NSIS_MAX_STRLEN},0,0).r3'
         ${If} $3 = 0
           ExpandEnvStrings $5 "$4"
-          GetFullPathName $4 "$5"
+          GetFullPathName /SHORT $4 "$5"
           ${IShellLink::GetArguments} $1 '(.r6,${NSIS_MAX_STRLEN}).r3'
         ${EndIf}
       ${EndIf}
@@ -41,7 +43,8 @@ Function RepairShortcut
   IfFileExists "$0" 0 done
   Call ReadShortcut
   StrCmp $3 0 0 failed
-  StrCmp $4 "$TauriDir\blockfield-launcher.exe" 0 done
+  StrCmp $4 "" failed
+  StrCmp $4 $TauriTarget 0 done
 
   ; Rebuild the link without the old shell tracking data. Reopen it before
   ; retiring the old target so a failed save cannot strand the shortcut.
@@ -50,7 +53,7 @@ Function RepairShortcut
   IfErrors failed
   Call ReadShortcut
   StrCmp $3 0 0 failed
-  StrCmp $4 "$INSTDIR\blockfield-launcher.exe" done
+  StrCmp $4 $MsiTarget done
   failed:
     StrCpy $RepairFailed 1
   done:
@@ -76,8 +79,15 @@ Section
     StrCpy $0 $0 -1
   ${EndIf}
   GetFullPathName $INSTDIR "$0"
-  StrCmp $INSTDIR $TauriDir done
   IfFileExists "$INSTDIR\blockfield-launcher.exe" 0 done
+  ; IShellLink returns long names even when the installer registered an
+  ; 8.3 parent directory. Normalize all components on both sides, including
+  ; the read-back after saving. Keep the original paths for file operations.
+  GetFullPathName /SHORT $TauriTarget "$TauriDir\blockfield-launcher.exe"
+  GetFullPathName /SHORT $MsiTarget "$INSTDIR\blockfield-launcher.exe"
+  StrCmp $TauriTarget "" done
+  StrCmp $MsiTarget "" done
+  StrCmp $TauriTarget $MsiTarget done
   ; CreateShortcut takes its working directory from $OUTDIR.
   SetOutPath "$INSTDIR"
 
