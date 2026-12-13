@@ -100,6 +100,13 @@ def build_windows_installers(
 
     candle, light = find_wix()
     makensis = find_makensis()
+    nsis = [
+        str(makensis),
+        "/INPUTCHARSET",
+        "UTF8",
+        "/V2",
+        f"/DDISCORD_APP_ID={discord_app_id}",
+    ]
 
     candle_args = [
         str(candle),
@@ -113,6 +120,17 @@ def build_windows_installers(
         f"-dDevBuild={'1' if dev else '0'}",
     ]
     with tempfile.TemporaryDirectory() as tmp:
+        if not dev:
+            migration = Path(tmp) / "migrate-tauri.exe"
+            subprocess.run(
+                [
+                    *nsis,
+                    f"/DOUT_FILE={migration}",
+                    str(PACKAGING_DIR / "migrate-tauri.nsi"),
+                ],
+                check=True,
+            )
+            candle_args.append(f"-dTauriMigration={migration}")
         wixobj = Path(tmp) / "installer.wixobj"
         subprocess.run(
             [
@@ -139,17 +157,13 @@ def build_windows_installers(
         raise RuntimeError(f"Built MSI lacks OLE compound header: {msi_out}")
 
     nsis_args = [
-        str(makensis),
-        "/INPUTCHARSET",
-        "UTF8",
-        "/V2",
+        *nsis,
         f"/DVERSION={version}",
         f"/DVERSION_QUAD={nsis_quad}",
         f"/DBINARY_PATH={binary}",
         f"/DICON_PATH={Path(icon_path).resolve()}",
         f"/DHEADER_BMP={Path(header_bmp).resolve()}",
         f"/DSIDEBAR_BMP={Path(sidebar_bmp).resolve()}",
-        f"/DDISCORD_APP_ID={discord_app_id}",
         f"/DOUT_FILE={exe_out}",
     ]
     if dev:

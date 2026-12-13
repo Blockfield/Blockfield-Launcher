@@ -12,7 +12,8 @@ network) and verifies:
   replaced by MajorUpgrade (not left side-by-side) when the new MSI installs
   with `AUTOLAUNCHAPP=True`, and the new binary is launched with LAUNCHAPPARGS.
 
-Exits 0 with a skip note off Windows so the same CI step stays green there.
+Both paths also exercise the original 1.x Desktop shortcut after the updater
+has exited. Run only in a disposable Windows profile.
 """
 
 import argparse
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROD_UPGRADE_CODE = "01DB3BDD-CD8F-5CAA-A3D1-A6C6760CF502"
@@ -161,9 +163,99 @@ def _wait_file(path: Path, timeout: float = 15.0) -> bool:
     return path.is_file()
 
 
-def test_nsis_upgrade(
-    work: Path, setup_exe: Path, old_exe: Path, new_exe: Path
+def _install_tauri_nsis(work: Path, win_pkg) -> tuple[Path, Path]:
+    # The released 1.0.31 NSIS pair carries matching PE versions and writes
+    # a quoted uninstall location. Use a custom path containing spaces.
+    launcher_dir = work / "Tauri 1.x"
+    launcher_dir.mkdir(exist_ok=True)
+    (launcher_dir / "keep.txt").write_text("user data")
+    source = work / "tauri.nsi"
+    source.write_text(
+        r"""
+Unicode true
+RequestExecutionLevel user
+SilentInstall silent
+OutFile "tauri.exe"
+VIProductVersion "1.0.31.0"
+VIAddVersionKey "FileVersion" "1.0.31"
+VIAddVersionKey "FileDescription" "blockfield-launcher"
+VIAddVersionKey "LegalCopyright" "Blockfield"
+Section
+  ; Exercise a short parent in the registration even when TEMP uses long
+  ; names. The shell normally returns the expanded path for this shortcut.
+  GetFullPathName /SHORT $0 "$EXEDIR"
+  StrCmp $0 "" 0 +2
+    StrCpy $0 "$EXEDIR"
+  StrCpy $INSTDIR "$0\Tauri 1.x"
+  SetOutPath "$INSTDIR"
+  CopyFiles /SILENT "$EXEPATH" "$INSTDIR\blockfield-launcher.exe"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteRegStr HKCU "Software\blockfield\blockfield-launcher" "" "$INSTDIR"
+  StrCpy $0 "Software\Microsoft\Windows\CurrentVersion\Uninstall\blockfield-launcher"
+  WriteRegStr HKCU "$0" "DisplayName" "blockfield-launcher"
+  WriteRegStr HKCU "$0" "DisplayVersion" "1.0.31"
+  WriteRegStr HKCU "$0" "MainBinaryName" "blockfield-launcher.exe"
+  WriteRegStr HKCU "$0" "InstallLocation" '"$INSTDIR"'
+  WriteRegStr HKCU "$0" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  CreateShortcut "$DESKTOP\blockfield-launcher.lnk" "$INSTDIR\blockfield-launcher.exe"
+  FileOpen $0 "$EXEDIR\desktop.txt" w
+  FileWriteUTF16LE $0 "$DESKTOP\blockfield-launcher.lnk"
+  FileClose $0
+SectionEnd
+Section Uninstall
+  Delete "$INSTDIR\keep.txt"
+SectionEnd
+""",
+        encoding="utf-8",
+    )
+    _run([str(win_pkg.find_makensis()), "/V2", str(source)], cwd=work, check=True)
+    _run([str(work / "tauri.exe")], check=True, timeout=60)
+    link = Path((work / "desktop.txt").read_text(encoding="utf-16-le"))
+    assert link.is_file()
+    assert (launcher_dir / "blockfield-launcher.exe").is_file()
+    return launcher_dir, link
+
+
+def _check_second_launch(
+    launcher_dir: Path, link: Path, installed: Path, probe: Path
 ) -> None:
+    assert (launcher_dir / "keep.txt").read_text() == "user data"
+    assert link.is_file(), "upgrade dropped the original Desktop shortcut"
+    # Read the saved link in the 64-bit shell before activation. A broken
+    # target can otherwise surface as just ERROR_CANCELLED on a CI runner.
+    result = _run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BF_LINK); "
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+            "$link.TargetPath; $link.WorkingDirectory",
+        ],
+        env={**os.environ, "BF_LINK": str(link)},
+        capture_output=True,
+        encoding="utf-8-sig",
+        check=True,
+        timeout=30,
+    )
+    fields = result.stdout.splitlines()
+    assert len(fields) == 2 and Path(fields[0]).resolve() == installed.resolve(), (
+        f"expected shortcut to {installed}, got target and working directory {fields!r}"
+    )
+    assert Path(fields[1]).resolve() == installed.parent.resolve(), (
+        f"wrong working directory: {fields!r}"
+    )
+    with patch.dict(os.environ, BLOCKFIELD_UPGRADE_PROBE=str(probe)):
+        os.startfile(link, arguments=f'--probe-file="{probe}"')
+        assert _wait_file(probe), "original shortcut did not launch the new executable"
+
+
+def test_nsis_upgrade(
+    work: Path, win_pkg, setup_exe: Path, old_exe: Path, new_exe: Path
+) -> None:
+    import winreg
+
     local_app = Path(os.environ["LOCALAPPDATA"])
     install_dir = local_app / "blockfield-launcher"
     backup_dir = work / "nsis-backup"
@@ -209,10 +301,28 @@ def test_nsis_upgrade(
         assert uninstall.returncode == 0, f"uninstall exit={uninstall.returncode}"
         assert not installed.exists(), "exe left behind by uninstall.exe /S"
         print("NSIS passive upgrade + relaunch + uninstall: OK")
+
+        legacy, link = _install_tauri_nsis(work, win_pkg)
+        # A later setup has changed the product key but the original Tauri
+        # shortcut and uninstall registration still point to the custom dir.
+        winreg.SetValue(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Blockfield\blockfield-launcher",
+            winreg.REG_SZ,
+            str(install_dir),
+        )
+        _run([str(setup_exe), "/P", "/UPDATE"], check=True, timeout=180)
+        assert (legacy / installed.name).read_bytes() == new_exe.read_bytes()
+        assert not installed.exists(), "NSIS created a second installation"
+        _check_second_launch(
+            legacy, link, legacy / installed.name, work / "nsis-second.txt"
+        )
+        shutil.copyfile(legacy / "uninstall.exe", tmp_uninst)
+        _run(f'"{tmp_uninst}" /S _?={legacy}', check=True, timeout=180)
+        print("NSIS Tauri custom directory + second launch: OK")
     finally:
         if running is not None and running.poll() is None:
             running.kill()
-        import winreg
 
         for key in (
             r"Software\Blockfield\blockfield-launcher",
@@ -272,6 +382,7 @@ def test_msi_upgrade(
         assert installed_exe.is_file(), "mock 1.0.31 exe missing in Program Files"
         assert installed_exe.read_bytes() == old_exe.read_bytes()
 
+        legacy, link = _install_tauri_nsis(work, win_pkg)
         upgrade_log = work / "msi-upgrade.log"
         # Mirror tauri-plugin-updater: `/passive /promptrestart` (never `/qn`
         # with `/promptrestart`) and doubled quotes inside `LAUNCHAPPARGS` so
@@ -296,6 +407,16 @@ def test_msi_upgrade(
         assert _wait_file(probe), "AUTOLAUNCHAPP never launched the new binary"
         marker = probe.read_text(encoding="utf-8", errors="replace")
         assert "--msi-probe-ok" in marker, f"launch lost LAUNCHAPPARGS: {marker!r}"
+
+        _check_second_launch(legacy, link, installed_exe, work / "msi-second.txt")
+        assert not (legacy / installed_exe.name).exists(), "MSI left Tauri behind"
+        assert not (legacy / "uninstall.exe").exists()
+        assert not _reg_key_exists(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\blockfield-launcher",
+        )
+        link.unlink()
+        print("MSI migration of per-user Tauri shortcut + second launch: OK")
 
         uninstall_log = work / "msi-uninstall.log"
         uninstall = _run(
@@ -361,7 +482,7 @@ def main(argv=None) -> int:
             new_exe, STUB_VERSION, stub_out
         )
         try:
-            test_nsis_upgrade(work, setup_exe, old_exe, new_exe)
+            test_nsis_upgrade(work, win_pkg, setup_exe, old_exe, new_exe)
         except Exception as error:  # noqa: BLE001 - report, then still run MSI test
             failures.append(f"NSIS: {error}")
             print(f"NSIS test FAILED: {error}")
