@@ -171,7 +171,10 @@ impl LauncherConfig {
         }
         let server = self.workshop_server.trim();
         if server.is_empty() {
-            return Err("Укажите адрес мастерской в настройках выбранного профиля.".into());
+            return Err(
+                "Укажите адрес мастерской в настройках выбранного профиля." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                    .into(),
+            );
         }
         // Offline (or never-checked) launch: no Game host to compare against.
         // Only the built-in Workshop host is trusted then; a custom address
@@ -193,7 +196,7 @@ impl LauncherConfig {
         }
         if server_host(server)? == server_host(game_server)? {
             return Err(
-                "Мастерской нужен отдельный адрес: смена порта игрового адреса не меняет профиль."
+                "Мастерской нужен отдельный адрес: смена порта игрового адреса не меняет профиль." // i18n-ignore: internal PROFILE_ERRORS lookup key
                     .into(),
             );
         }
@@ -209,7 +212,10 @@ impl LauncherConfig {
     pub fn workshop_probe_target(&self) -> Result<String, String> {
         let server = self.workshop_server.trim();
         if server.is_empty() {
-            return Err("Укажите адрес мастерской в настройках выбранного профиля.".into());
+            return Err(
+                "Укажите адрес мастерской в настройках выбранного профиля." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                    .into(),
+            );
         }
         server_host(server)?;
         Ok(server.to_owned())
@@ -260,8 +266,10 @@ pub fn server_host(address: &str) -> Result<String, String> {
         .trim()
         .strip_prefix("raknet;")
         .unwrap_or(address.trim());
-    let invalid =
-        || "Нужен адрес сервера: хост и необязательный порт, без ссылки или пробелов.".to_string();
+    let invalid = || {
+        "Нужен адрес сервера: хост и необязательный порт, без ссылки или пробелов." // i18n-ignore: internal PROFILE_ERRORS lookup key
+            .to_string()
+    };
     if address.is_empty()
         || address
             .chars()
@@ -386,7 +394,8 @@ pub fn validate_config(config: &LauncherConfig) -> Result<(), String> {
     let workshop = configured_directory(&config.workshop_game_dir)?;
     if game.starts_with(&workshop) || workshop.starts_with(&game) {
         return Err(
-            "Для игры и мастерской нужны отдельные папки, без вложения одной в другую.".into(),
+            "Для игры и мастерской нужны отдельные папки, без вложения одной в другую." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                .into(),
         );
     }
     if !config.workshop_server.trim().is_empty() {

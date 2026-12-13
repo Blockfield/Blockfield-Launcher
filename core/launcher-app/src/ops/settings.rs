@@ -26,9 +26,12 @@ pub async fn select_profile(
     let _operation = state
         .operation
         .try_lock()
-        .map_err(|_| "Дождитесь завершения текущей операции.")?;
+        .map_err(|_| "Дождитесь завершения текущей операции.")?; // i18n-ignore: internal PROFILE_ERRORS lookup key
     if state.game.is_busy() {
-        return Err("Закройте игру перед сменой профиля.".into());
+        return Err(
+            "Закройте игру перед сменой профиля." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                .into(),
+        );
     }
     let mut current = state.config.write().await;
     let mut updated = current.clone();
@@ -68,13 +71,19 @@ pub fn save_settings(
     let _operation = state
         .operation
         .try_lock()
-        .map_err(|_| "Дождитесь завершения текущей операции.")?;
+        .map_err(|_| "Дождитесь завершения текущей операции.")?; // i18n-ignore: internal PROFILE_ERRORS lookup key
     if state.game.is_busy() {
-        return Err("Закройте игру перед изменением настроек.".into());
+        return Err(
+            "Закройте игру перед изменением настроек." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                .into(),
+        );
     }
     let mut current = state.config.blocking_write();
     if config.active_profile != current.active_profile {
-        return Err("Профиль изменился. Откройте настройки заново.".into());
+        return Err(
+            "Профиль изменился. Откройте настройки заново." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                .into(),
+        );
     }
     let directory = config.game_dir.clone();
     let java = config.java_path.clone();

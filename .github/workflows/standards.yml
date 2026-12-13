@@ -120,6 +120,9 @@ jobs:
       - name: Check launcher version
         if: steps.same.outputs.tested != 'true'
         run: just version-check
+      - name: Check i18n
+        if: steps.same.outputs.tested != 'true'
+        run: just i18n-check
       - name: Record tested tree
         id: tree
         if: runner.os == 'Linux' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')

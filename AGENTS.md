@@ -14,3 +14,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --manifest-path native/app/Cargo.toml --all
 cargo clippy --manifest-path native/app/Cargo.toml --all-targets -- -D warnings
 ```
+
+## Локализация (RU / UK / EN)
+
+- Любой пользовательский текст и сообщения об ошибках в `native/app/ui/*.slint`, `native/app/src/*.rs` и `core/*/src/*.rs` обязаны идти через `@tr(...)` (Slint с полными переводами `eng` и `ukr` в `native/app/lang/*/LC_MESSAGES/blockfield-native.po`) либо `tr!(ru, uk, en)` / `tr(...)` / `trn(...)` (Rust) по стандарту `COPY-GUIDE.md` и глоссарию `docs/i18n-glossary.json`.
+- Не оставляй необёрнутую кириллицу в продакшн-коде (вне тестов, фикстур и логов). Редкие технические строки или протокольные маркеры помечай `// i18n-ignore: <причина>`.
+- Перед коммитом обязательно запускай `python3 scripts/check-i18n.py` (а также `just i18n-check` / `just check` / `scripts/quality.py`).

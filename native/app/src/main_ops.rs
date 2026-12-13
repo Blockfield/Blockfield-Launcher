@@ -7,6 +7,7 @@ use launcher_app::{
     ops::{install, launch, pack_check},
     rooms::{PendingRoom, pending_room},
 };
+use launcher_core::tr;
 use launcher_net::minecraft;
 use slint::ComponentHandle;
 use tokio::runtime::Handle;
@@ -37,7 +38,7 @@ pub(crate) fn test_serial() -> std::sync::MutexGuard<'static, ()> {
 
 pub fn launch_sub(status: slint::SharedString, progress: i32) -> slint::SharedString {
     let status = if status.is_empty() {
-        "ЗАПУСК"
+        tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING")
     } else {
         &status
     };
@@ -124,7 +125,7 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                     data.checking = true;
                 } else {
                     data.launching = true;
-                    data.launch_status = "ЗАПУСК".into();
+                    data.launch_status = tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING").into();
                     data.progress = -1;
                 }
                 app.set_main_data(data.clone());
@@ -219,19 +220,35 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_room_message(match result {
-                    Ok(()) if running => {
-                        "Запрос передан игре. Результат входа появится в игровом меню.".into()
-                    }
+                    Ok(()) if running => tr!(
+                        "Запрос передан игре. Результат входа появится в игровом меню.",
+                        "Запит передано грі. Результат входу з'явиться в ігровому меню.",
+                        "Sent to the game. The join result appears in the in-game menu."
+                    )
+                    .into(),
                     Ok(()) => {
                         app.invoke_deploy();
                         if id == "lobby" {
-                            "После подготовки игра подключится к лобби."
+                            tr!(
+                                "После подготовки игра подключится к лобби.",
+                                "Після підготовки гра підключиться до лобі.",
+                                "After setup the game joins the lobby."
+                            )
                         } else {
-                            "После подготовки игра подключится к выбранному матчу."
+                            tr!(
+                                "После подготовки игра подключится к выбранному матчу.",
+                                "Після підготовки гра підключиться до обраного матчу.",
+                                "After setup the game joins the selected match."
+                            )
                         }
                         .into()
                     }
-                    Err(error) => format!("Не удалось принять приглашение. {error}").into(),
+                    Err(error) => tr!(
+                        format!("Не удалось принять приглашение. {error}"),
+                        format!("Не вдалося прийняти запрошення. {error}"),
+                        format!("Couldn't accept the invite. {error}")
+                    )
+                    .into(),
                 });
             });
         });

@@ -767,7 +767,10 @@ pub async fn verify_files(
     let config = {
         let config = state.config.read().await;
         if profile.is_some_and(|profile| profile != config.active_profile) {
-            return Err("Профиль изменился. Повторите проверку файлов.".into());
+            return Err(
+                "Профиль изменился. Повторите проверку файлов." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                    .into(),
+            );
         }
         config.validated_active()?
     };

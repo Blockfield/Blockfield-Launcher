@@ -196,6 +196,64 @@ fn join_target(value: &Value) -> Option<String> {
     rooms::parse_secret(value["data"]["secret"].as_str()?)
 }
 
+fn mode_icon(mode_id: &str, mode: &str) -> Option<&'static str> {
+    let normalized_id = mode_id.trim().to_ascii_lowercase();
+    if !normalized_id.is_empty() {
+        let icon = match normalized_id.as_str() {
+            "room" | "conquest" | "capture" | "control" => Some("mode-room"),
+            "campaign" => Some("mode-campaign"),
+            "tdm" | "team_deathmatch" | "team-deathmatch" => Some("mode-tdm"),
+            "deathmatch" | "dm" | "ffa" => Some("mode-deathmatch"),
+            "snipers" | "airborne_snipers" | "airborne-snipers" | "flying_snipers"
+            | "flying-snipers" => Some("mode-snipers"),
+            _ => None,
+        };
+        if icon.is_some() {
+            return icon;
+        }
+    }
+    // i18n-ignore-start: legacy Russian and localized UK/EN Discord RPC mode name matchers
+    match mode.trim() {
+        "Захват точек"
+        | "Захват"
+        | "Захват (Casual)"
+        | "Захоплення точок"
+        | "Захоплення"
+        | "Захоплення (Casual)"
+        | "Conquest"
+        | "Conquest (Casual)"
+        | "Control Points" => Some("mode-room"),
+        "Кампания"
+        | "Кампания (Ranked)"
+        | "Кампанія"
+        | "Кампанія (Ranked)"
+        | "Campaign"
+        | "Campaign (Ranked)" => Some("mode-campaign"),
+        "Командный бой" | "Командний бій" | "Team Deathmatch" | "TDM" => {
+            Some("mode-tdm")
+        }
+        "Каждый сам за себя"
+        | "Бой насмерть"
+        | "Бой насмерть (DM)"
+        | "Кожен сам за себе"
+        | "Бій на смерть"
+        | "Бій на смерть (DM)"
+        | "Deathmatch"
+        | "Deathmatch (DM)"
+        | "Free for All" => Some("mode-deathmatch"),
+        "Перелётные снайперы"
+        | "Перелётный снайпер"
+        | "Десантні снайпери"
+        | "Десантний снайпер"
+        | "Перелітні снайпери"
+        | "Airborne Snipers"
+        | "Airborne sniper"
+        | "Flying Snipers" => Some("mode-snipers"),
+        _ => None,
+    }
+    // i18n-ignore-end
+}
+
 fn activity(phase: GamePhase, data: Option<&Value>, started: i64, native_invites: bool) -> Value {
     let fallback = match phase {
         GamePhase::Running => tr!("В игре", "У грі", "In game"),
@@ -212,17 +270,13 @@ fn activity(phase: GamePhase, data: Option<&Value>, started: i64, native_invites
     let mut result = json!({"type":0,"details":short(details),"instance":true,"assets":{"large_image":"blockfield","large_text":"Blockfield"}});
     if phase == GamePhase::Running {
         let mode = data["mode"].as_str().unwrap_or("");
-        let icon = match mode {
-            "Захват точек" => Some("mode-room"),
-            "Кампания" => Some("mode-campaign"),
-            "Командный бой" => Some("mode-tdm"),
-            "Каждый сам за себя" => Some("mode-deathmatch"),
-            "Перелётные снайперы" => Some("mode-snipers"),
-            _ => None,
-        };
-        if let Some(icon) = icon {
+        let mode_id = data["modeId"].as_str().unwrap_or("");
+        if let Some(icon) = mode_icon(mode_id, mode) {
             result["assets"]["small_image"] = icon.into();
-            result["assets"]["small_text"] = mode.into();
+            let small_text = if !mode.is_empty() { mode } else { mode_id };
+            if !small_text.is_empty() {
+                result["assets"]["small_text"] = small_text.into();
+            }
         }
     }
     let name = data["name"].as_str().unwrap_or("");
@@ -331,6 +385,16 @@ mod tests {
             ("Командный бой", "mode-tdm"),
             ("Каждый сам за себя", "mode-deathmatch"),
             ("Перелётные снайперы", "mode-snipers"),
+            ("Захоплення (Casual)", "mode-room"),
+            ("Кампанія (Ranked)", "mode-campaign"),
+            ("Командний бій", "mode-tdm"),
+            ("Бій на смерть (DM)", "mode-deathmatch"),
+            ("Десантні снайпери", "mode-snipers"),
+            ("Conquest (Casual)", "mode-room"),
+            ("Campaign (Ranked)", "mode-campaign"),
+            ("Team Deathmatch", "mode-tdm"),
+            ("Deathmatch (DM)", "mode-deathmatch"),
+            ("Airborne Snipers", "mode-snipers"),
         ] {
             let data = json!({"mode":mode});
             let value = activity(GamePhase::Running, Some(&data), 1, false);
@@ -340,6 +404,18 @@ mod tests {
             assert!(activity(GamePhase::Idle, Some(&data), 0, false)["assets"]
                 .get("small_image")
                 .is_none());
+        }
+        for (mode_id, icon) in [
+            ("conquest", "mode-room"),
+            ("campaign", "mode-campaign"),
+            ("tdm", "mode-tdm"),
+            ("deathmatch", "mode-deathmatch"),
+            ("airborne_snipers", "mode-snipers"),
+        ] {
+            let data = json!({"modeId": mode_id, "mode": "Custom Mode Label"});
+            let value = activity(GamePhase::Running, Some(&data), 1, false);
+            assert_eq!(value["assets"]["small_image"], icon);
+            assert_eq!(value["assets"]["small_text"], "Custom Mode Label");
         }
         for data in [
             json!({}),

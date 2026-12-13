@@ -1,0 +1,144 @@
+{
+  "version": 1,
+  "locales": ["ru", "uk", "en"],
+  "brand": "Blockfield",
+  "forbiddenTerms": [
+    {
+      "id": "brand_casing",
+      "locales": ["ru", "uk", "en"],
+      "pattern": "\\bBlockField\\b",
+      "caseSensitive": true,
+      "preferred": "Blockfield",
+      "reason": "COPY-GUIDE §1: brand is always written 'Blockfield'"
+    },
+    {
+      "id": "commander_map",
+      "locales": ["ru", "uk"],
+      "pattern": "\\bкарт[ауыео]?\\s+командир[ауе]?",
+      "preferred": "Планшет",
+      "reason": "COPY-GUIDE §3: use 'Планшет'"
+    },
+    {
+      "id": "chest_rig_full",
+      "locales": ["ru"],
+      "pattern": "\\bразгрузочн(?:ый|ого|ому|ым|ом)\\s+жилет",
+      "preferred": "Разгрузка",
+      "reason": "COPY-GUIDE §3: use 'Разгрузка'"
+    },
+    {
+      "id": "chest_rig_full_uk",
+      "locales": ["uk"],
+      "pattern": "\\bрозвантажувальн(?:ий|ого|ому|им)\\s+жилет",
+      "preferred": "Розвантаження",
+      "reason": "COPY-GUIDE §3: use 'Розвантаження'"
+    },
+    {
+      "id": "drone_operator_slang",
+      "locales": ["ru", "uk"],
+      "pattern": "\\bдрон(?:щик|овод)[а-яёіїєґ]*",
+      "preferred": "Оператор FPV",
+      "reason": "COPY-GUIDE §3: use 'Оператор FPV'"
+    },
+    {
+      "id": "hub_public_ru",
+      "locales": ["ru"],
+      "pattern": "\\bхаб(?:е|а|у|ом)?\\b",
+      "preferred": "Лобби",
+      "reason": "COPY-GUIDE §3: use 'Лобби' in player UI"
+    },
+    {
+      "id": "hub_public_uk",
+      "locales": ["uk"],
+      "pattern": "\\bхаб(?:і|у|а|ом)?\\b",
+      "preferred": "Лобі",
+      "reason": "COPY-GUIDE §3: use 'Лобі' in player UI"
+    },
+    {
+      "id": "ffa_old_ru",
+      "locales": ["ru"],
+      "pattern": "\\bкаждый\\s+(?:сам\\s+)?за\\s+себя\\b",
+      "preferred": "Бой насмерть (DM)",
+      "reason": "COPY-GUIDE §3: use 'Бой насмерть (DM)'"
+    },
+    {
+      "id": "mib_unit",
+      "locales": ["ru", "uk"],
+      "pattern": "\\bМиБ\\b|\\bМіБ\\b",
+      "caseSensitive": true,
+      "preferred": "МБ",
+      "reason": "COPY-GUIDE §1: use 'МБ'/'ГБ', not 'МиБ'"
+    },
+    {
+      "id": "russian_letters_in_uk",
+      "locales": ["uk"],
+      "pattern": "[ыэъёЫЭЪЁ]",
+      "caseSensitive": true,
+      "preferred": "Ukrainian orthography",
+      "reason": "COPY-GUIDE §1: Russian letters (ы/э/ъ/ё) must not appear in uk_ua"
+    },
+    {
+      "id": "cyrillic_in_en",
+      "locales": ["en"],
+      "pattern": "[А-Яа-яЁёІіЇїЄєҐґ]",
+      "caseSensitive": true,
+      "preferred": "American English",
+      "reason": "COPY-GUIDE §2: Cyrillic must not appear in en_us"
+    },
+    {
+      "id": "formal_vy_ru",
+      "locales": ["ru"],
+      "pattern": "\\b(?:вы\\s+(?:переведен|возвращен|последн|наблюда|можете|должны|получил|вошли|вышли|уже)|вас\\s+(?:нет|перевел|кикнул|отправил)|ваш(?:его|ему|им|ем|а|у|и|их)?\\s+(?:аккаунт|профил|ник|парол|пак|сервер|инвентар|результат)|вернитесь|попробуйте|проверьте|подождите|захватите|вступите|обновите|отключите|закройте)\\b",
+      "preferred": "ты (неформальное обращение)",
+      "reason": "COPY-GUIDE §1: use informal 'ты' outside legal pages (/privacy, /terms)"
+    },
+    {
+      "id": "formal_vy_uk",
+      "locales": ["uk"],
+      "pattern": "\\b(?:ви\\s+(?:переведен|повернен|останн|спостеріга|можете|повинн|отримал|увійшл|вийшл)|поверніться|спробуйте|перевірте|зачекайте|захопіть|оновіть|вимкніть|закрийте)\\b",
+      "preferred": "ти (неформальне звернення)",
+      "reason": "COPY-GUIDE §1: use informal 'ти' outside legal pages (/privacy, /terms)"
+    }
+  ],
+  "canonical": {
+    "tablet": { "ru": "Планшет", "uk": "Планшет", "en": "Tablet" },
+    "chest_rig": { "ru": "Разгрузка", "uk": "Розвантаження", "en": "Chest rig" },
+    "assault": { "ru": "Штурмовик", "uk": "Штурмовик", "en": "Assault" },
+    "marksman": { "ru": "Марксман", "uk": "Марксман", "en": "Marksman" },
+    "sniper": { "ru": "Снайпер", "uk": "Снайпер", "en": "Sniper" },
+    "airborne_sniper": {
+      "ru": "Перелётный снайпер",
+      "uk": "Десантний снайпер",
+      "en": "Airborne sniper"
+    },
+    "engineer": { "ru": "Инженер", "uk": "Інженер", "en": "Engineer" },
+    "fpv_operator": {
+      "ru": "Оператор FPV",
+      "uk": "Оператор FPV",
+      "en": "FPV Operator"
+    },
+    "conquest": {
+      "ru": "Захват (Casual)",
+      "uk": "Захоплення (Casual)",
+      "en": "Conquest (Casual)"
+    },
+    "campaign": {
+      "ru": "Кампания (Ranked)",
+      "uk": "Кампанія (Ranked)",
+      "en": "Campaign (Ranked)"
+    },
+    "deathmatch": {
+      "ru": "Бой насмерть (DM)",
+      "uk": "Бій на смерть (DM)",
+      "en": "Deathmatch (DM)"
+    },
+    "lobby": { "ru": "Лобби", "uk": "Лобі", "en": "Lobby" },
+    "firing_range": {
+      "ru": "Полигон",
+      "uk": "Полігон",
+      "en": "Firing range"
+    },
+    "workshop": { "ru": "Мастерская", "uk": "Майстерня", "en": "Workshop" },
+    "pack": { "ru": "Пак", "uk": "Пак", "en": "Pack" },
+    "bc": { "ru": "БК", "uk": "БК", "en": "BC" }
+  }
+}

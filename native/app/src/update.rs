@@ -33,7 +33,7 @@ use crate::{AppWindow, LauncherUpdateData, UpdateData, UpdateLogLine};
 use launcher_core::tr;
 
 /// Error key from the installer branch; the panel shows [`unsupported_install_message`].
-const UNSUPPORTED_INSTALL_MSG: &str = "Эта установка не поддерживает встроенное обновление";
+const UNSUPPORTED_INSTALL_MSG: &str = "UNSUPPORTED_INSTALL";
 
 fn unsupported_install_message() -> &'static str {
     tr!(
@@ -1770,6 +1770,7 @@ fn launcher_version() -> &'static str {
 /// backup (`rollback` restores it). Windows hands the verified bytes to the
 /// OS installer, which owns rollback there.
 pub mod self_update {
+    use launcher_core::tr;
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -2115,7 +2116,13 @@ pub mod self_update {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|e| format!("Не удалось перезапустить лаунчер: {e}"))?;
+            .map_err(|e| {
+                tr!(
+                    format!("Не удалось перезапустить лаунчер: {e}"),
+                    format!("Не вдалося перезапустити лаунчер: {e}"),
+                    format!("Couldn't restart the launcher: {e}")
+                )
+            })?;
         Ok(())
     }
 
@@ -2960,10 +2967,13 @@ pub fn default_data() -> crate::UpdateData {
         phase: "checking".into(),
         progress_unit: "bytes".into(),
         operation: "BLOCKFIELD".into(),
-        patch: "/ ПАТЧ …".into(),
-        description:
-            "Лаунчер скачает обновления и проверит файлы игры. Дождитесь завершения перед запуском."
-                .into(),
+        patch: tr!("/ ПАТЧ …", "/ ПАТЧ …", "/ PATCH …").into(),
+        description: tr!(
+            "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском.",
+            "Лаунчер завантажить оновлення й перевірить файли гри. Дочекайся завершення перед запуском.",
+            "The launcher downloads updates and checks the game files. Wait until it finishes before launching."
+        )
+        .into(),
         downloaded: "0 B".into(),
         total: "0 B".into(),
         remaining: "—".into(),

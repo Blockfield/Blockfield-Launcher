@@ -1,6 +1,7 @@
 use crate::account::GameIdentity;
 use crate::download::Downloader;
 use futures_util::StreamExt;
+use launcher_core::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -791,15 +792,24 @@ fn confined_under(game_dir: &Path, path: &Path) -> bool {
 /// error fails closed so an unhealed file never reports `Ok`.
 fn remove_corrupt_file(game_dir: &Path, path: &Path) -> Result<PathBuf, String> {
     if !confined_under(game_dir, path) {
-        return Err(format!(
-            "Не удалось удалить {}: вне игровой папки",
-            path.display()
+        let path_display = path.display();
+        return Err(tr!(
+            format!("Не удалось удалить {path_display}: вне игровой папки"),
+            format!("Не вдалося видалити {path_display}: поза ігровою текою"),
+            format!("Couldn't delete {path_display}: outside the game folder")
         ));
     }
     match std::fs::remove_file(path) {
         Ok(()) => Ok(path.to_path_buf()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
-        Err(error) => Err(format!("Не удалось удалить {}: {error}", path.display())),
+        Err(error) => {
+            let path_display = path.display();
+            Err(tr!(
+                format!("Не удалось удалить {path_display}: {error}"),
+                format!("Не вдалося видалити {path_display}: {error}"),
+                format!("Couldn't delete {path_display}: {error}")
+            ))
+        }
     }
 }
 

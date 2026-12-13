@@ -170,7 +170,7 @@ fn looks_like_network_error(raw: &str) -> bool {
 /// the variant for the launcher language.
 const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
     (
-        "Укажите адрес мастерской в настройках выбранного профиля.",
+        "Укажите адрес мастерской в настройках выбранного профиля.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Укажи адрес мастерской в настройках этого профиля.",
             "Вкажи адресу майстерні в налаштуваннях цього профілю.",
@@ -178,7 +178,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Мастерской нужен отдельный адрес: смена порта игрового адреса не меняет профиль.",
+        "Мастерской нужен отдельный адрес: смена порта игрового адреса не меняет профиль.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Мастерской нужен отдельный адрес: другой порт игрового адреса не подходит.",
             "Майстерні потрібна окрема адреса: інший порт ігрової адреси не підходить.",
@@ -186,7 +186,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Для игры и мастерской нужны отдельные папки, без вложения одной в другую.",
+        "Для игры и мастерской нужны отдельные папки, без вложения одной в другую.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Для игры и мастерской нужны отдельные папки, одна не внутри другой.",
             "Для гри й майстерні потрібні окремі теки, одна не всередині іншої.",
@@ -194,7 +194,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Нужен адрес сервера: хост и необязательный порт, без ссылки или пробелов.",
+        "Нужен адрес сервера: хост и необязательный порт, без ссылки или пробелов.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Нужен адрес сервера: хост и необязательный порт, без ссылки и пробелов.",
             "Потрібна адреса сервера: хост і необов'язковий порт, без посилання й пробілів.",
@@ -202,7 +202,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Закройте игру перед сменой профиля.",
+        "Закройте игру перед сменой профиля.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Закрой игру перед сменой профиля.",
             "Закрий гру перед зміною профілю.",
@@ -210,7 +210,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Закройте игру перед изменением настроек.",
+        "Закройте игру перед изменением настроек.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Закрой игру перед изменением настроек.",
             "Закрий гру перед зміною налаштувань.",
@@ -218,7 +218,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Дождитесь завершения текущей операции.",
+        "Дождитесь завершения текущей операции.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Дождись завершения текущей операции.",
             "Дочекайся завершення поточної операції.",
@@ -226,7 +226,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Профиль изменился. Откройте настройки заново.",
+        "Профиль изменился. Откройте настройки заново.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Профиль изменился. Открой настройки заново.",
             "Профіль змінився. Відкрий налаштування знову.",
@@ -234,7 +234,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Профиль изменился. Повторите проверку файлов.",
+        "Профиль изменился. Повторите проверку файлов.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Профиль изменился. Повтори проверку файлов.",
             "Профіль змінився. Повтори перевірку файлів.",
@@ -242,7 +242,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Профиль изменён. Повторите проверку.",
+        "Профиль изменился. Повторите проверку.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Профиль изменился. Повтори проверку.",
             "Профіль змінився. Повтори перевірку.",
@@ -250,7 +250,7 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз.",
+        "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
             "Аккаунт сменился до загрузки, скин не отправлен. Выбери его ещё раз.",
             "Акаунт змінився до завантаження, скін не надіслано. Обери його ще раз.",
@@ -401,13 +401,10 @@ pub fn friendly_error(raw: &str, context: ErrorContext) -> FriendlyError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static LANG_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn damaged_pack_points_at_updates_with_repair_wording() {
-        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::i18n::test_serial();
         crate::i18n::set_current(crate::i18n::Lang::Ru);
         let repaired = friendly_error(
             "PACK_REPAIR: pack files changed or are missing. Open Updates to repair them, then launch again.",
@@ -421,7 +418,7 @@ mod tests {
 
     #[test]
     fn account_switch_preserves_skin_message() {
-        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::i18n::test_serial();
         crate::i18n::set_current(crate::i18n::Lang::Ru);
         let switched = friendly_error(
             "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз.",
@@ -435,17 +432,42 @@ mod tests {
 
     #[test]
     fn messages_follow_the_language_and_hide_unknown_drasl_text() {
-        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::i18n::test_serial();
         crate::i18n::set_current(crate::i18n::Lang::En);
         let switched = friendly_error(
             "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз.",
             ErrorContext::SkinUpload,
         );
+        let profile_changed_en = friendly_error(
+            "Профиль изменился. Повторите проверку.",
+            ErrorContext::ModpackCheck,
+        );
+        crate::i18n::set_current(crate::i18n::Lang::Uk);
+        let profile_changed_uk = friendly_error(
+            "Профиль изменился. Повторите проверку.",
+            ErrorContext::ModpackCheck,
+        );
         let unknown = friendly_error("Drasl: Something odd happened", ErrorContext::Account);
         crate::i18n::set_current(crate::i18n::Lang::Ru);
+        let profile_changed_ru = friendly_error(
+            "Профиль изменился. Повторите проверку.",
+            ErrorContext::ModpackCheck,
+        );
         assert_eq!(
             switched.message,
             "The account changed before the upload; the skin wasn't sent. Pick it again."
+        );
+        assert_eq!(
+            profile_changed_en.message,
+            "The profile changed. Check again."
+        );
+        assert_eq!(
+            profile_changed_uk.message,
+            "Профіль змінився. Повтори перевірку."
+        );
+        assert_eq!(
+            profile_changed_ru.message,
+            "Профиль изменился. Повтори проверку."
         );
         assert!(!unknown.message.contains("Something odd"));
         assert!(
@@ -456,7 +478,7 @@ mod tests {
 
     #[test]
     fn pack_stale_session_expired_and_network_routing() {
-        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::i18n::test_serial();
         crate::i18n::set_current(crate::i18n::Lang::En);
         let stale = friendly_error("PACK_STALE: outdated", ErrorContext::Launch);
         let expired = friendly_error("x SESSION_EXPIRED y", ErrorContext::Launch);

@@ -125,7 +125,10 @@ pub fn pack_base_url_for(profile: ClientProfile) -> Result<String, String> {
 /// game directory: refuse the cached state after a profile switch.
 pub fn require_pack_profile(pack: &PackState, profile: ClientProfile) -> Result<(), String> {
     if pack.profile != profile {
-        return Err("Профиль изменился. Повторите проверку.".to_string());
+        return Err(
+            "Профиль изменился. Повторите проверку." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -134,7 +137,10 @@ pub fn require_pack_profile(pack: &PackState, profile: ClientProfile) -> Result<
 /// captured profile's manifest must never bind the other profile's game dir.
 fn ensure_profile_unchanged(captured: ClientProfile, current: ClientProfile) -> Result<(), String> {
     if captured != current {
-        return Err("Профиль изменился. Повторите проверку.".into());
+        return Err(
+            "Профиль изменился. Повторите проверку." // i18n-ignore: internal PROFILE_ERRORS lookup key
+                .into(),
+        );
     }
     Ok(())
 }
@@ -220,7 +226,7 @@ async fn resolve_check(
     let _operation = state
         .operation
         .try_lock()
-        .map_err(|_| "Дождитесь завершения текущей операции.")?;
+        .map_err(|_| "Дождитесь завершения текущей операции.")?; // i18n-ignore: internal PROFILE_ERRORS lookup key
     let config = state.config.read().await.active();
     ensure_profile_unchanged(profile, config.active_profile)?;
     if Path::new(&config.game_dir) != game_dir.as_path() {
