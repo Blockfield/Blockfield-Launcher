@@ -757,7 +757,9 @@ pub fn candidate_urls_for_file(
     };
     if let Ok(url) = fallback_url {
         if !out.iter().any(|(_, existing)| existing == &url) {
-            out.push(("pack host".to_string(), url));
+            let label = crate::download::source_label_for_url(&url)
+                .unwrap_or_else(|| "pack host".to_string());
+            out.push((label, url));
         }
     }
     out
@@ -777,7 +779,9 @@ pub fn candidate_urls_for_small_bundle(
     }
     if let Ok(url) = join_pack_url(base_dir, &bundle.fallback_path) {
         if !out.iter().any(|(_, existing)| existing == &url) {
-            out.push(("pack host".to_string(), url));
+            let label = crate::download::source_label_for_url(&url)
+                .unwrap_or_else(|| "pack host".to_string());
+            out.push((label, url));
         }
     }
     out
@@ -865,5 +869,64 @@ hash = "abc123"
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].file, "config/profile#2.toml");
         assert_eq!(entries[0].hash, "abc123");
+    }
+
+    #[test]
+    fn candidate_urls_for_file_labels_external_cdn_and_mirrors() {
+        let mirrors = vec![ResolvedMirror {
+            name: "Cloudflare R2".to_string(),
+            url_template: "https://r2.blockfield.pro/{hash}".to_string(),
+            speed_mb_s: None,
+        }];
+
+        let external = PackManifestFile {
+            path: "mods/VanillaBackport.jar".to_string(),
+            size: 1024,
+            sha256: "abc".to_string(),
+            r2_key: String::new(),
+            hash_format: "sha512".to_string(),
+            hash: "def".to_string(),
+            fallback_path: "https://cdn.modrinth.com/data/6xwxDTgf/versions/v1/VanillaBackport.jar"
+                .to_string(),
+            side: "both".to_string(),
+            preserve: false,
+            in_small_bundle: false,
+            chunked: false,
+        };
+        assert_eq!(
+            candidate_urls_for_file(&external, &mirrors, "https://blockfield.pro"),
+            vec![(
+                "cdn.modrinth.com".to_string(),
+                "https://cdn.modrinth.com/data/6xwxDTgf/versions/v1/VanillaBackport.jar"
+                    .to_string(),
+            )]
+        );
+
+        let mirrored = PackManifestFile {
+            path: "mods/blockfield-client.jar".to_string(),
+            size: 2048,
+            sha256: "111".to_string(),
+            r2_key: "r2hash".to_string(),
+            hash_format: "sha512".to_string(),
+            hash: "r2hash".to_string(),
+            fallback_path: "files/mods/blockfield-client.jar".to_string(),
+            side: "client".to_string(),
+            preserve: false,
+            in_small_bundle: false,
+            chunked: false,
+        };
+        assert_eq!(
+            candidate_urls_for_file(&mirrored, &mirrors, "https://blockfield.pro"),
+            vec![
+                (
+                    "Cloudflare R2".to_string(),
+                    "https://r2.blockfield.pro/r2hash".to_string(),
+                ),
+                (
+                    "blockfield.pro".to_string(),
+                    "https://blockfield.pro/files/mods/blockfield-client.jar".to_string(),
+                ),
+            ]
+        );
     }
 }

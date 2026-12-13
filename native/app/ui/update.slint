@@ -223,9 +223,9 @@ export component UpdateScreen inherits Rectangle {
             }
             // Mirrors Tauri theme.css `@media (height <= 800px) { .update-summary p { display: none; } }`:
             // omit the redundant description on 720p windows so the progress card matches Tauri geometry.
-            if !root.show-err && root.height > 800px: Text { x: 0px; y: 36px; width: Math.min(520px, parent.width - 260px); height: 32px;
+            if !root.show-err && root.height > 800px: Text { x: 0px; y: 36px; width: Math.min(520px, parent.width - 300px); height: 32px;
                 text: root.data.description; color: Tokens.secondary-foreground; font-size: 12px; wrap: word-wrap; }
-            err-block := VerticalLayout { x: 0px; y: 34px; width: parent.width - 260px; height: self.preferred-height;
+            err-block := VerticalLayout { x: 0px; y: 34px; width: parent.width - 300px; height: self.preferred-height;
                 visible: root.show-err; spacing: 4px; alignment: start;
                 Text { text: root.data.error; color: #c98b8b; font-size: 12px; wrap: word-wrap; width: parent.width; }
                 if root.data.error-raw != "": ActionArea { width: err-toggle.preferred-width + 11px; height: 16px; label: @tr("Подробности");
@@ -236,11 +236,11 @@ export component UpdateScreen inherits Rectangle {
                 if root.show-raw: Text { text: root.data.error-raw; width: parent.width;
                     font-family: Tokens.mono; font-size: 10px; color: Tokens.muted-foreground; wrap: word-wrap; }
             }
-            mirror := Rectangle { x: parent.width - 240px; y: 0px; width: 240px; height: 82px; background: Tokens.chrome;
+            mirror := Rectangle { x: parent.width - 280px; y: 0px; width: 280px; height: 82px; background: Tokens.chrome;
                 border-width: 1phx; border-color: Tokens.border;
-                SmallLabel { x: 16px; y: 10px; height: 14px; text: @tr("ЗЕРКАЛО"); font-size: 10px; letter-spacing: 1.6px; }
+                SmallLabel { x: 16px; y: 10px; height: 14px; text: @tr("ИСТОЧНИК"); font-size: 10px; letter-spacing: 1.6px; }
                 Text { x: 16px; y: 32px; width: parent.width - 32px; height: 18px; text: root.data.mirror-name;
-                    font-size: 13px; letter-spacing: 2.34px; color: Tokens.neutral-100; overflow: elide; }
+                    font-size: 13px; letter-spacing: 1px; color: Tokens.neutral-100; overflow: elide; }
                 Path { x: 16px; y: 60px; width: 6px; height: 6px; viewbox-width: 7; viewbox-height: 7;
                     fill: root.mirror-failed ? #c98b8b : root.transferring ? Tokens.primary : Tokens.success;
                     commands: "M 0 0 L 7 3.5 L 0 7 Z"; }
@@ -295,7 +295,7 @@ export component UpdateScreen inherits Rectangle {
             }
             file-hint := Text { x: 16px; y: bar.y + bar.height + 8px; width: parent.width - 32px;
                 height: root.show-file-hint ? 18px : 0px; visible: root.show-file-hint;
-                text: @tr("Крупные файлы скачиваются дольше. Текущий файл, объём и зеркало — ниже.");
+                text: @tr("Крупные файлы скачиваются дольше. Текущий файл, объём и источник — ниже.");
                 font-size: 12px; color: Tokens.secondary-foreground; vertical-alignment: center; overflow: elide; }
             stats := Rectangle { x: 16px; y: root.show-file-hint ? file-hint.y + file-hint.height + 12px : bar.y + bar.height + 16px;
                 width: parent.width - 32px; height: 58px;

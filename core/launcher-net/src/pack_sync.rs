@@ -498,8 +498,10 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         (opts.on_mirror)(primary.name.clone(), primary.speed_mb_s.clone());
         primary.name.clone()
     } else {
-        (opts.on_mirror)("blockfield.pro".to_string(), None);
-        "blockfield.pro".to_string()
+        let fallback_host = crate::download::source_label_for_url(&base_dir)
+            .unwrap_or_else(|| "blockfield.pro".to_string());
+        (opts.on_mirror)(fallback_host.clone(), None);
+        fallback_host
     };
     progress.emit_now(SyncStage::Prepare, &primary_mirror, 15, 100, true);
 
@@ -858,6 +860,29 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     missing_large.sort_by_key(|a| std::cmp::Reverse(a.size));
 
     let total_transfer_files = missing_large.len() + usize::from(use_small_bundle);
+    if !use_small_bundle && !missing_large.is_empty() {
+        let mut first_external: Option<String> = None;
+        let mut any_primary = false;
+        for entry in &missing_large {
+            if let Some((source_name, _)) = candidate_urls_for_file(entry, &mirrors, &base_dir)
+                .into_iter()
+                .next()
+            {
+                if source_name == primary_mirror {
+                    any_primary = true;
+                    break;
+                }
+                if first_external.is_none() {
+                    first_external = Some(source_name);
+                }
+            }
+        }
+        if !any_primary {
+            if let Some(source_name) = first_external {
+                (opts.on_mirror)(source_name, None);
+            }
+        }
+    }
     if total_transfer_files > 0 {
         (opts.on_status)(
             "modpack",
@@ -1240,10 +1265,10 @@ async fn fetch_and_extract_small_bundle(
         }
         let mut last_err = String::new();
         let mut ok_sha = None;
-        for (idx, (_source_name, url)) in sources.iter().enumerate() {
+        for (idx, (source_name, url)) in sources.iter().enumerate() {
             let fast = idx + 1 < sources.len();
             match downloader
-                .download_partial_resumable(
+                .download_partial_resumable_from_source(
                     url,
                     &partial,
                     "small-files.tar.gz",
@@ -1253,6 +1278,7 @@ async fn fetch_and_extract_small_bundle(
                     true,
                     false,
                     fast,
+                    Some(source_name.as_str()),
                 )
                 .await
             {
@@ -1517,14 +1543,14 @@ async fn sync_single_file(
     // Fast path 2: Full download (4 parallel single-range streams for files >= 16 MiB).
     let want_sha512 = entry.hash_format == "sha512";
     let mut last_error = String::new();
-    for (idx, (_source_name, url)) in sources.iter().enumerate() {
+    for (idx, (source_name, url)) in sources.iter().enumerate() {
         if downloader.cancel_flag.load(Ordering::SeqCst) {
             return Err("Download cancelled".to_string());
         }
         let fast = idx + 1 < sources.len() && entry.size < PARALLEL_RANGE_MIN_BYTES;
         let dl_result = if entry.size >= PARALLEL_RANGE_MIN_BYTES && idx == 0 {
             downloader
-                .download_ranged_parallel(
+                .download_ranged_parallel_from_source(
                     url,
                     &partial,
                     &entry.path,
@@ -1534,11 +1560,12 @@ async fn sync_single_file(
                     file_count,
                     true,
                     want_sha512,
+                    Some(source_name.as_str()),
                 )
                 .await
         } else {
             downloader
-                .download_partial_resumable(
+                .download_partial_resumable_from_source(
                     url,
                     &partial,
                     &entry.path,
@@ -1548,6 +1575,7 @@ async fn sync_single_file(
                     true,
                     want_sha512,
                     fast,
+                    Some(source_name.as_str()),
                 )
                 .await
         };
@@ -1590,7 +1618,7 @@ async fn try_delta_download(
     progress: &Arc<LocalProgressThrottle>,
     has_network_bytes: bool,
 ) -> Result<Option<(String, u64)>, String> {
-    for (src_idx, (_source_name, url)) in sources.iter().enumerate() {
+    for (src_idx, (source_name, url)) in sources.iter().enumerate() {
         if downloader.cancel_flag.load(Ordering::SeqCst) {
             return Err("Download cancelled".to_string());
         }
@@ -1600,9 +1628,17 @@ async fn try_delta_download(
                 .map(|(r_idx, (start, end))| {
                     let url = url.clone();
                     let label = entry.path.clone();
+                    let source_name = source_name.clone();
                     async move {
                         let bytes = downloader
-                            .fetch_single_range(&url, start, end, &label, fast)
+                            .fetch_single_range_from_source(
+                                &url,
+                                start,
+                                end,
+                                &label,
+                                fast,
+                                Some(source_name.as_str()),
+                            )
                             .await?;
                         Ok((r_idx, bytes))
                     }
@@ -2170,5 +2206,115 @@ mod tests {
 
         assert!(safe_pack_path(&game_dir, "mods/evil.jar").is_err());
         assert!(safe_pack_path(&game_dir, "config/ok.toml").is_ok());
+    }
+
+    #[tokio::test]
+    async fn sync_pack_reports_external_cdn_source_for_unmirrored_mod() {
+        use sha2::Digest;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("game");
+        let app_data = tmp.path().join("app");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(&app_data).unwrap();
+
+        let ext_bytes = vec![0x42u8; 4096];
+        let ext_sha256 = crate::download::hex_digest(&sha2::Sha256::digest(&ext_bytes));
+        let ext_sha512 = crate::download::hex_digest(&sha2::Sha512::digest(&ext_bytes));
+
+        // External CDN server (e.g. cdn.modrinth.com) — bound on localhost so host differs from 127.0.0.1 mirror.
+        let mut ext_routes = StdHashMap::new();
+        ext_routes.insert("/data/licensed.jar".to_string(), ext_bytes.clone());
+        let (ext_base, _, ext_handle) = start_test_http_server(ext_routes);
+        let ext_url = ext_base.replace("127.0.0.1", "localhost") + "/data/licensed.jar";
+
+        // Pack host + mirrors.json advertising Cloudflare R2 (which does NOT host the licensed mod).
+        let manifest_json = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "version": "2.85.9",
+            "indexHash": "idx-ext",
+            "minecraft": "1.21.1",
+            "loader": "0.19.3",
+            "files": [{
+                "path": "mods/licensed.jar",
+                "size": ext_bytes.len(),
+                "sha256": ext_sha256,
+                "r2Key": "",
+                "hashFormat": "sha512",
+                "hash": ext_sha512,
+                "fallbackPath": ext_url,
+                "side": "both",
+                "preserve": false,
+                "inSmallBundle": false,
+                "chunked": false
+            }]
+        }))
+        .unwrap();
+        let mirrors_json = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "mirrors": [{"name": "Cloudflare R2", "url": "http://127.0.0.1:9/r2/{hash}"}]
+        }))
+        .unwrap();
+        let mut pack_routes = StdHashMap::new();
+        pack_routes.insert("/pack-manifest.json".to_string(), manifest_json);
+        pack_routes.insert("/mirrors.json".to_string(), mirrors_json);
+        let (pack_base, _, pack_handle) = start_test_http_server(pack_routes);
+
+        let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let progress_sink_events = progress_events.clone();
+        let downloader = Downloader::new(
+            Arc::new(move |payload| progress_sink_events.lock().unwrap().push(payload)),
+            Arc::new(|_, _| {}),
+            noop_guard_sink(),
+        );
+        let mirror_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mirror_sink_events = mirror_events.clone();
+
+        let report = sync_pack(PackSyncOptions {
+            game_dir: &game_dir,
+            app_data_dir: &app_data,
+            pack_url: &format!("{pack_base}/pack.toml"),
+            expected_version: "2.85.9",
+            expected_index_hash: "idx-ext",
+            expected_minecraft: "1.21.1",
+            expected_loader: Some("0.19.3"),
+            downloader: &downloader,
+            on_mirror: Arc::new(move |name, _| mirror_sink_events.lock().unwrap().push(name)),
+            on_status: Arc::new(|_, _, _| {}),
+            on_progress: noop_sync_progress_sink(),
+            force_verify: false,
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(report.downloaded_files, 1);
+        assert_eq!(
+            fs::read(game_dir.join("mods/licensed.jar")).unwrap(),
+            ext_bytes
+        );
+
+        {
+            let mirrors_seen = mirror_events.lock().unwrap();
+            assert_eq!(
+                mirrors_seen.last().map(String::as_str),
+                Some("localhost"),
+                "external-only transfer must switch active mirror label away from Cloudflare R2: {mirrors_seen:?}"
+            );
+            let progress_seen = progress_events.lock().unwrap();
+            let mod_sources: Vec<_> = progress_seen
+                .iter()
+                .filter(|e| e.file_path == "mods/licensed.jar")
+                .filter_map(|e| e.source.as_deref())
+                .collect();
+            assert!(
+                !mod_sources.is_empty() && mod_sources.iter().all(|s| *s == "localhost"),
+                "expected external CDN host in progress events, got {mod_sources:?}"
+            );
+        }
+
+        let _ = reqwest::get(format!("{pack_base}/__shutdown")).await;
+        let _ = reqwest::get(format!("{ext_base}/__shutdown")).await;
+        pack_handle.join().unwrap();
+        ext_handle.join().unwrap();
     }
 }

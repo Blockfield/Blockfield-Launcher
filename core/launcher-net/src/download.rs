@@ -34,6 +34,26 @@ pub struct DownloadProgressPayload {
     pub total_bytes_downloaded: u64,
     pub total_bytes_all: u64,
     pub speed_bytes_per_sec: u64,
+    /// Active CDN / mirror label serving this file (e.g. `"Cloudflare R2"`, `"cdn.modrinth.com"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// Extract a concise host label for a download URL (e.g. `"cdn.modrinth.com"`, `"github.com"`).
+pub fn source_label_for_url(url: &str) -> Option<String> {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+        .map(|host| host.trim().to_string())
+        .filter(|host| !host.is_empty())
+}
+
+fn resolve_source_label(explicit: Option<&str>, url: &str) -> Option<String> {
+    explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| source_label_for_url(url))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -55,6 +75,7 @@ impl DownloadProgressPayload {
             total_bytes_downloaded: 0,
             total_bytes_all: 0,
             speed_bytes_per_sec: 0,
+            source: None,
         }
     }
 }
@@ -224,6 +245,22 @@ impl Downloader {
         file_bytes: u64,
         file_total: u64,
     ) {
+        self.record_progress_bytes_from_source(
+            delta, file_path, file_index, file_count, file_bytes, file_total, None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_progress_bytes_from_source(
+        &self,
+        delta: u64,
+        file_path: &str,
+        file_index: usize,
+        file_count: usize,
+        file_bytes: u64,
+        file_total: u64,
+        source: Option<&str>,
+    ) {
         let cumulative = self
             .cumulative_downloaded
             .fetch_add(delta, Ordering::Relaxed)
@@ -232,6 +269,7 @@ impl Downloader {
         if self.should_emit(cumulative, grand, !raised) {
             self.emit_progress(
                 file_path, file_index, file_count, file_bytes, file_total, cumulative, grand, 0,
+                source,
             );
         }
     }
@@ -302,6 +340,7 @@ impl Downloader {
             false,
             false,
             false,
+            None,
         )
         .await
         .map(|_| ())
@@ -341,6 +380,7 @@ impl Downloader {
             false,
             true,
             false,
+            None,
         )
         .await
     }
@@ -359,6 +399,37 @@ impl Downloader {
         want_sha256: bool,
         want_sha512: bool,
         fast: bool,
+    ) -> Result<DownloadDigests, DownloadError> {
+        self.download_partial_resumable_from_source(
+            url,
+            dest,
+            file_path,
+            file_size,
+            file_index,
+            file_count,
+            want_sha256,
+            want_sha512,
+            fast,
+            None,
+        )
+        .await
+    }
+
+    /// Like [`Self::download_partial_resumable`], attaching an explicit CDN/mirror label to
+    /// emitted progress payloads (defaults to the URL host when `None`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_partial_resumable_from_source(
+        &self,
+        url: &str,
+        dest: &Path,
+        file_path: &str,
+        file_size: u64,
+        file_index: usize,
+        file_count: usize,
+        want_sha256: bool,
+        want_sha512: bool,
+        fast: bool,
+        source_label: Option<&str>,
     ) -> Result<DownloadDigests, DownloadError> {
         let mut downloaded = 0u64;
         self.download_one_inner(
@@ -381,6 +452,7 @@ impl Downloader {
             want_sha512,
             true,
             true,
+            source_label,
         )
         .await
     }
@@ -395,9 +467,24 @@ impl Downloader {
         file_path: &str,
         fast: bool,
     ) -> Result<Vec<u8>, DownloadError> {
+        self.fetch_single_range_from_source(url, start, end_inclusive, file_path, fast, None)
+            .await
+    }
+
+    /// Like [`Self::fetch_single_range`], attaching an explicit CDN/mirror label to progress.
+    pub async fn fetch_single_range_from_source(
+        &self,
+        url: &str,
+        start: u64,
+        end_inclusive: u64,
+        file_path: &str,
+        fast: bool,
+        source_label: Option<&str>,
+    ) -> Result<Vec<u8>, DownloadError> {
         if end_inclusive < start {
             return Err(DownloadError::Other("Invalid empty byte range".into()));
         }
+        let resolved_source = resolve_source_label(source_label, url);
         let expected_len = (end_inclusive - start + 1) as usize;
         let client = if fast {
             Self::fast_client()
@@ -469,13 +556,14 @@ impl Downloader {
                         if buf.len() > credited {
                             let delta = (buf.len() - credited) as u64;
                             credited = buf.len();
-                            self.record_progress_bytes(
+                            self.record_progress_bytes_from_source(
                                 delta,
                                 file_path,
                                 0,
                                 0,
                                 buf.len() as u64,
                                 expected_len as u64,
+                                resolved_source.as_deref(),
                             );
                         }
                     }
@@ -521,10 +609,40 @@ impl Downloader {
         want_sha256: bool,
         want_sha512: bool,
     ) -> Result<DownloadDigests, DownloadError> {
+        self.download_ranged_parallel_from_source(
+            url,
+            dest,
+            file_path,
+            file_size,
+            streams,
+            file_index,
+            file_count,
+            want_sha256,
+            want_sha512,
+            None,
+        )
+        .await
+    }
+
+    /// Like [`Self::download_ranged_parallel`], attaching an explicit CDN/mirror label to progress.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_ranged_parallel_from_source(
+        &self,
+        url: &str,
+        dest: &Path,
+        file_path: &str,
+        file_size: u64,
+        streams: usize,
+        file_index: usize,
+        file_count: usize,
+        want_sha256: bool,
+        want_sha512: bool,
+        source_label: Option<&str>,
+    ) -> Result<DownloadDigests, DownloadError> {
         let streams = streams.clamp(1, 4);
         if streams <= 1 || file_size < 4 * 1024 * 1024 {
             return self
-                .download_partial_resumable(
+                .download_partial_resumable_from_source(
                     url,
                     dest,
                     file_path,
@@ -534,6 +652,7 @@ impl Downloader {
                     want_sha256,
                     want_sha512,
                     false,
+                    source_label,
                 )
                 .await;
         }
@@ -559,7 +678,14 @@ impl Downloader {
             futures_util::stream::iter(ranges.clone())
                 .map(|(_, start, end, seg_path)| async move {
                     self.download_range_segment(
-                        url, &seg_path, start, end, file_path, file_index, file_count,
+                        url,
+                        &seg_path,
+                        start,
+                        end,
+                        file_path,
+                        file_index,
+                        file_count,
+                        source_label,
                     )
                     .await
                 })
@@ -601,7 +727,7 @@ impl Downloader {
                 }
             }
             return self
-                .download_partial_resumable(
+                .download_partial_resumable_from_source(
                     url,
                     dest,
                     file_path,
@@ -611,6 +737,7 @@ impl Downloader {
                     want_sha256,
                     want_sha512,
                     false,
+                    source_label,
                 )
                 .await;
         }
@@ -688,7 +815,9 @@ impl Downloader {
         file_path: &str,
         file_index: usize,
         file_count: usize,
+        source_label: Option<&str>,
     ) -> Result<(), DownloadError> {
+        let resolved_source = resolve_source_label(source_label, url);
         let expected_len = end_inclusive - start + 1;
         let mut have = std::fs::metadata(seg_path).map(|m| m.len()).unwrap_or(0);
         if have > expected_len {
@@ -804,13 +933,14 @@ impl Downloader {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(seg_path.to_path_buf(), seg_credited);
-                    self.record_progress_bytes(
+                    self.record_progress_bytes_from_source(
                         delta,
                         file_path,
                         file_index,
                         file_count,
                         have,
                         expected_len,
+                        resolved_source.as_deref(),
                     );
                 }
             }
@@ -861,6 +991,7 @@ impl Downloader {
             false,
             true,
             false,
+            None,
         )
         .await
     }
@@ -896,6 +1027,7 @@ impl Downloader {
             false,
             false,
             false,
+            None,
         )
         .await
         .map(|_| ())
@@ -919,6 +1051,7 @@ impl Downloader {
         want_sha512: bool,
         skip_guard_on_ok: bool,
         keep_partial_on_cancel: bool,
+        source_label: Option<&str>,
     ) -> Result<DownloadDigests, DownloadError> {
         let finish_write = (self.guard_sink)(dest);
         let result = self
@@ -937,6 +1070,7 @@ impl Downloader {
                 want_sha256,
                 want_sha512,
                 keep_partial_on_cancel,
+                source_label,
             )
             .await;
         if !(skip_guard_on_ok && result.is_ok()) {
@@ -962,7 +1096,9 @@ impl Downloader {
         want_sha256: bool,
         want_sha512: bool,
         keep_partial_on_cancel: bool,
+        source_label: Option<&str>,
     ) -> Result<DownloadDigests, DownloadError> {
+        let resolved_source = resolve_source_label(source_label, url);
         let _permit = self
             .net_semaphore
             .acquire()
@@ -1175,6 +1311,7 @@ impl Downloader {
                         cumulative,
                         grand,
                         speed,
+                        resolved_source.as_deref(),
                     );
                 }
             }
@@ -1205,6 +1342,7 @@ impl Downloader {
                         cumulative,
                         grand,
                         speed,
+                        resolved_source.as_deref(),
                     );
                 }
                 self.credited_partials
@@ -1292,6 +1430,7 @@ impl Downloader {
         total_bytes_downloaded: u64,
         total_bytes_all: u64,
         speed_bytes_per_sec: u64,
+        source: Option<&str>,
     ) {
         let total_bytes_all = if total_bytes_all > 0 {
             total_bytes_all.max(total_bytes_downloaded)
@@ -1308,6 +1447,7 @@ impl Downloader {
             total_bytes_downloaded,
             total_bytes_all,
             speed_bytes_per_sec,
+            source: source.map(str::to_owned),
         };
         (self.progress_sink)(payload);
     }
@@ -1459,11 +1599,12 @@ mod tests {
         // Known-total completion always emits, even inside the throttle window.
         assert!(downloader.should_emit(1200, 1200, true));
 
-        downloader.emit_progress("mods/a.jar", 1, 2, 3, 4, 5, 6, 7);
+        downloader.emit_progress("mods/a.jar", 1, 2, 3, 4, 5, 6, 7, Some("cdn.modrinth.com"));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].file_path, "mods/a.jar");
         assert_eq!(seen[0].total_bytes_all, 6);
+        assert_eq!(seen[0].source.as_deref(), Some("cdn.modrinth.com"));
     }
 
     #[test]
@@ -1478,6 +1619,7 @@ mod tests {
             total_bytes_downloaded: 5,
             total_bytes_all: 6,
             speed_bytes_per_sec: 7,
+            source: None,
         })
         .unwrap();
 
@@ -1769,6 +1911,97 @@ mod tests {
             downloader.cumulative_downloaded(),
             100,
             "range retry must not double-count previously received bytes"
+        );
+    }
+
+    #[test]
+    fn download_emits_explicit_source_or_url_host() {
+        use std::io::{Read as _, Write as _};
+
+        assert_eq!(
+            source_label_for_url("https://cdn.modrinth.com/data/abc/versions/1/mod.jar").as_deref(),
+            Some("cdn.modrinth.com")
+        );
+        assert_eq!(source_label_for_url("not-a-url"), None);
+
+        let body = vec![b'z'; 4096];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_clone = body.clone();
+        let _server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { break };
+                let mut head = [0u8; 1024];
+                let _ = stream.read(&mut head);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body_clone.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body_clone);
+            }
+        });
+
+        let seen: Arc<Mutex<Vec<DownloadProgressPayload>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen.clone();
+        let downloader = Downloader::new(
+            Arc::new(move |payload| seen_clone.lock().unwrap().push(payload)),
+            Arc::new(|_, _| {}),
+            noop_guard_sink(),
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        downloader.add_grand_total(body.len() as u64);
+        rt.block_on(downloader.download_partial_resumable_from_source(
+            &format!("http://{addr}/mirrored.jar"),
+            &temp.path().join("mirrored.jar.part"),
+            "mods/mirrored.jar",
+            body.len() as u64,
+            1,
+            2,
+            true,
+            false,
+            false,
+            Some("Cloudflare R2"),
+        ))
+        .unwrap();
+
+        downloader.add_grand_total(body.len() as u64);
+        rt.block_on(downloader.download_partial_resumable(
+            &format!("http://{addr}/external.jar"),
+            &temp.path().join("external.jar.part"),
+            "mods/external.jar",
+            body.len() as u64,
+            2,
+            2,
+            true,
+            false,
+            false,
+        ))
+        .unwrap();
+
+        let events = seen.lock().unwrap();
+        let mirrored_sources: Vec<_> = events
+            .iter()
+            .filter(|e| e.file_path == "mods/mirrored.jar")
+            .filter_map(|e| e.source.as_deref())
+            .collect();
+        assert!(
+            !mirrored_sources.is_empty() && mirrored_sources.iter().all(|s| *s == "Cloudflare R2"),
+            "expected explicit mirror label, got {mirrored_sources:?}"
+        );
+        let external_sources: Vec<_> = events
+            .iter()
+            .filter(|e| e.file_path == "mods/external.jar")
+            .filter_map(|e| e.source.as_deref())
+            .collect();
+        assert!(
+            !external_sources.is_empty() && external_sources.iter().all(|s| *s == "127.0.0.1"),
+            "expected derived URL host label, got {external_sources:?}"
         );
     }
 }
