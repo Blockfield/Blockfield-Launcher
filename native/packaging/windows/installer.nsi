@@ -54,6 +54,9 @@ SetCompressor /SOLID lzma
 !define COPYRIGHT "Blockfield"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUPRODUCTKEY "Software\${MANUFACTURER}\${PRODUCTNAME}"
+!ifndef DEV_BUILD
+  !include "tauri.nsh"
+!endif
 
 ; Dark theme matching Blockfield branding.
 !define MUI_BGCOLOR "070604"
@@ -167,12 +170,13 @@ Function .onInit
   ${EndIf}
 
   !ifndef DEV_BUILD
-    ; Legacy Tauri 1.x NSIS installs wrote their install dir under
-    ; `Software\you\blockfield-launcher` (Cargo `authors = ["you"]`) and
-    ; `Uninstall\blockfield-launcher\InstallLocation`. Preserve a custom
-    ; 1.x directory instead of installing 2.x side-by-side in %LOCALAPPDATA%.
+    ; A stale InstallDirRegKey must not redirect a Tauri self-update.
+    Call FindTauriInstall
     ReadRegStr $R1 HKCU "${MANUPRODUCTKEY}" ""
-    ${If} $R1 == ""
+    ${If} $UpdateMode = 1
+    ${AndIf} $TauriDir != ""
+      StrCpy $INSTDIR $TauriDir
+    ${ElseIf} $R1 == ""
     ${AndIf} $INSTDIR == "$LOCALAPPDATA\${PRODUCTNAME}"
       ReadRegStr $R0 HKCU "Software\you\${PRODUCTNAME}" ""
       ${If} $R0 == ""

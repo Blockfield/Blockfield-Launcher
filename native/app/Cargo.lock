@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "blockfield-native"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "ar",
  "base64",

@@ -382,9 +382,12 @@ class PackageNativeWindowsTests(unittest.TestCase):
             wxs,
             r'<CustomAction\s+Id="LaunchApplication"[\s\S]*FileKey="MainExecutable"[\s\S]*ExeCommand="\[LAUNCHAPPARGS\]"[\s\S]*Execute="immediate"[\s\S]*Impersonate="yes"[\s\S]*Return="asyncNoWait"',
         )
+        self.assertIn('<Custom Action="MigrateTauri" After="InstallFinalize">', wxs)
+        self.assertIn('<?define BeforeLaunch = "MigrateTauri" ?>', wxs)
+        self.assertIn('<?define BeforeLaunch = "InstallFinalize" ?>', wxs)
         self.assertRegex(
             wxs,
-            r'<Custom\s+Action="LaunchApplication"\s+After="InstallFinalize">AUTOLAUNCHAPP AND AUTOLAUNCHAPP &lt;&gt; "0"',
+            r'<Custom\s+Action="LaunchApplication"\s+After="\$\(var\.BeforeLaunch\)">AUTOLAUNCHAPP AND AUTOLAUNCHAPP &lt;&gt; "0"',
         )
 
 
