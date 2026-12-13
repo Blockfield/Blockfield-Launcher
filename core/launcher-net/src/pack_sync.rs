@@ -654,7 +654,12 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
         };
     if let Ok(avail) = fs2::available_space(opts.game_dir) {
         if avail < needed_disk_bytes.saturating_add(MIN_FREE_SPACE_BYTES) {
-            return Err("Недостаточно свободного места на диске для установки модпака".to_string());
+            return Err(tr!(
+                "Недостаточно места на диске для установки пака.",
+                "Недостатньо місця на диску для встановлення пака.",
+                "Not enough disk space to install the pack."
+            )
+            .to_string());
         }
     }
 
@@ -1167,9 +1172,17 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     save_local_state(opts.game_dir, &final_state)?;
 
     if !pending_removals.is_empty() {
-        return Err(format!(
-            "Не удалось удалить устаревшие файлы модпака ({}): закройте игру и повторите обновление",
-            pending_removals.join(", ")
+        let removed_list = pending_removals.join(", ");
+        return Err(tr!(
+            format!(
+                "Не удалось удалить устаревшие файлы пака ({removed_list}): закрой игру и повтори обновление."
+            ),
+            format!(
+                "Не вдалося видалити застарілі файли пака ({removed_list}): закрий гру й повтори оновлення."
+            ),
+            format!(
+                "Couldn't remove outdated pack files ({removed_list}): close the game and retry the update."
+            )
         ));
     }
 

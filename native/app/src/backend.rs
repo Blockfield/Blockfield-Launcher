@@ -1001,16 +1001,16 @@ pub fn apply_dev_status(app: &AppWindow) {
     app.set_dev_data(crate::DevData {
         server: status.as_ref().map_or_else(slint::SharedString::new, |s| {
             if s.server.is_empty() {
-                "сервер пака".into()
+                tr!("сервер пака", "сервер пака", "pack server").into()
             } else {
                 s.server.as_str().into()
             }
         }),
         freeze: status.as_ref().map_or_else(slint::SharedString::new, |s| {
             if s.freeze_pack {
-                "пак заморожен".into()
+                tr!("пак заморожен", "пак заморожено", "pack frozen").into()
             } else {
-                "выкл".into()
+                tr!("выкл", "вимк", "off").into()
             }
         }),
         jvm_args: status.as_ref().map_or_else(slint::SharedString::new, |s| {
@@ -1176,7 +1176,12 @@ pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
     data.maintenance = if status.online {
         status.maintenance.map_or(String::new(), |m| {
             if m.message.is_empty() {
-                "Идут технические работы".into()
+                tr!(
+                    crate::DEFAULT_MAINTENANCE[0],
+                    crate::DEFAULT_MAINTENANCE[1],
+                    crate::DEFAULT_MAINTENANCE[2]
+                )
+                .into()
             } else {
                 m.message
             }

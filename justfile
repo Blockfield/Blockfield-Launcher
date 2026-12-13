@@ -88,6 +88,11 @@ legacy-check *args:
     sys.argv = ["scripts/quality.py", "run", 'python', 'scripts/check-legacy-cleanup.py', *sys.argv[1:]]
     runpy.run_path("scripts/quality.py", run_name="__main__")
 
+i18n-check *args:
+    import runpy, sys
+    sys.argv = ["scripts/quality.py", "run", 'python', 'scripts/check-i18n.py', *sys.argv[1:]]
+    runpy.run_path("scripts/quality.py", run_name="__main__")
+
 cargo-audit *args:
     import subprocess, sys
     audit_args = list(sys.argv[1:])

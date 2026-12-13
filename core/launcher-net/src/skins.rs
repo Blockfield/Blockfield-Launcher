@@ -14,7 +14,7 @@ use std::sync::Mutex;
 pub const DEFAULT_SERVER: &str = "https://skins.blockfield.pro";
 /// Abort text when the account changed between click and upload; shared by Tauri and native.
 pub const ACCOUNT_SWITCHED: &str =
-    "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз.";
+    "Аккаунт сменился до загрузки, скин не отправлен. Выберите его ещё раз."; // i18n-ignore: internal PROFILE_ERRORS lookup key
 const MAX_TEXTURE_BYTES: u64 = 1024 * 1024;
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MOJANG_PROFILES: &str = "https://api.mojang.com";

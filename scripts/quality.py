@@ -210,6 +210,8 @@ def lint(files):
         run("go", "vet", "-p", "1", "./...")
     if (ROOT / "Cargo.toml").is_file():
         run("cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings")
+    if (ROOT / "scripts/check-i18n.py").is_file():
+        run("python", "scripts/check-i18n.py")
     if (ROOT / "package.json").is_file():
         import json
 

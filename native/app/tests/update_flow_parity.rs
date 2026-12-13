@@ -140,8 +140,8 @@ fn test_f04_default_update_data_matches_tauri() {
     assert_eq!(data.speed, "—", "F04: initial speed placeholder");
     assert_eq!(
         data.description,
-        "Лаунчер скачает обновления и проверит файлы игры. Дождитесь завершения перед запуском.",
-        "Review #13: default_data().description matches Tauri i18n.tsx"
+        "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском.",
+        "Review #13: default_data().description matches COPY-GUIDE informal tone"
     );
 }
 

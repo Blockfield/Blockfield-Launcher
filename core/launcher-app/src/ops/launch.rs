@@ -24,6 +24,7 @@ use crate::rooms::PendingRoom;
 use crate::{EventSink, GameIdentity, LauncherAppState, LauncherEvent, PackState};
 use launcher_core::config::{ClientProfile, LauncherConfig};
 use launcher_core::game::GameSession;
+use launcher_core::tr;
 use launcher_net::pack::PackMeta;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -657,7 +658,16 @@ async fn launch_with_identity_prefetched(
         state.downloader.reset_cancel();
         // Floor so the frontend always has a non-zero denominator for progress.
         state.downloader.set_grand_total(16 * 1024 * 1024);
-        emit_status(&state.events, "launch", "Проверка компонентов игры", false);
+        emit_status(
+            &state.events,
+            "launch",
+            tr!(
+                "Проверка компонентов игры",
+                "Перевірка компонентів гри",
+                "Checking game components"
+            ),
+            false,
+        );
 
         let deps_fut = async {
             let plan = if let Some(plan) = prefetched_plan {
@@ -737,7 +747,16 @@ async fn launch_with_identity_prefetched(
         log::warn!("Cannot write default game options: {error}");
     }
 
-    emit_status(&state.events, "launch", "Подготовка запуска", false);
+    emit_status(
+        &state.events,
+        "launch",
+        tr!(
+            "Подготовка запуска",
+            "Підготовка запуску",
+            "Preparing launch"
+        ),
+        false,
+    );
     let args = launcher_net::minecraft::build_launch_args_from_plan(
         &runtime_plan,
         ram_mb,
@@ -751,7 +770,11 @@ async fn launch_with_identity_prefetched(
         emit_status(
             &state.events,
             "launch",
-            "Выполнение команды перед запуском",
+            tr!(
+                "Выполнение команды перед запуском",
+                "Виконання команди перед запуском",
+                "Running pre-launch command"
+            ),
             false,
         );
         let hook_config = config.clone();
@@ -773,7 +796,11 @@ async fn launch_with_identity_prefetched(
             emit_status(
                 &state.events,
                 "hook-error",
-                format!("Команда перед запуском: {error}"),
+                tr!(
+                    format!("Команда перед запуском: {error}"),
+                    format!("Команда перед запуском: {error}"),
+                    format!("Pre-launch command: {error}")
+                ),
                 false,
             );
         }
@@ -782,9 +809,13 @@ async fn launch_with_identity_prefetched(
         &state.events,
         "launch",
         if via_tcp_fallback {
-            "Запуск игры: вход по TCP"
+            tr!(
+                "Запуск игры: вход по TCP",
+                "Запуск гри: вхід через TCP",
+                "Starting the game: TCP login"
+            )
         } else {
-            "Запуск игры"
+            tr!("Запуск игры", "Запуск гри", "Starting the game")
         },
         false,
     );
@@ -823,7 +854,12 @@ async fn launch_with_identity_prefetched(
         hide();
     }
     log::info!("Game process spawned (pid {})", child.id());
-    emit_status(&state.events, "launch", "Игра запущена", false);
+    emit_status(
+        &state.events,
+        "launch",
+        tr!("Игра запущена", "Гру запущено", "Game is running"),
+        false,
+    );
     let events = state.events.clone();
     std::thread::spawn(move || {
         let _running = running;
@@ -844,7 +880,11 @@ async fn launch_with_identity_prefetched(
                         emit_status(
                             &events,
                             "hook-error",
-                            format!("Команда после выхода: {error}"),
+                            tr!(
+                                format!("Команда после выхода: {error}"),
+                                format!("Команда після виходу: {error}"),
+                                format!("Post-exit command: {error}")
+                            ),
                             false,
                         );
                         format!("Post-exit command failed: {error}")

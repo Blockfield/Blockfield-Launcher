@@ -56,12 +56,19 @@ pub fn support_url() -> String {
         .unwrap_or_else(|| "https://discord.gg/cAUcpeCVDM".to_owned())
 }
 
+/// Default maintenance labels (RU/UK/EN) used when the server omits a custom message.
+pub(crate) const DEFAULT_MAINTENANCE: [&str; 3] = [
+    "Идут технические работы",
+    "Тривають технічні роботи",
+    "Maintenance in progress",
+];
+
 /// Room maintenance banner (Tauri `RoomList.tsx` parity): avoids double-printing
-/// `"Идут технические работы"` when `backend.rs` supplies the empty-message sentinel,
+/// the default maintenance label when `backend.rs` supplies the empty-message sentinel,
 /// and avoids `".."` when custom text already ends with sentence punctuation.
 pub fn maintenance_banner(maintenance: slint::SharedString) -> slint::SharedString {
     let trimmed = maintenance.trim();
-    if trimmed.is_empty() || trimmed == "Идут технические работы" {
+    if trimmed.is_empty() || DEFAULT_MAINTENANCE.contains(&trimmed) {
         return tr!(
             "Идут технические работы. Матчи откроются после их завершения.",
             "Тривають технічні роботи. Матчі відкриються після їх завершення.",
@@ -261,7 +268,8 @@ pub fn wire_app(
             let mut data = app.get_main_data();
             if data.needs_setup {
                 app.set_room_message(
-                    "POC: подготовка сборки (UpdateScreen вне области этого экрана).".into(),
+                    "POC: подготовка сборки (UpdateScreen вне области этого экрана)." // i18n-ignore: fixture-only POC stub message
+                        .into(),
                 );
             } else {
                 data.launching = true;

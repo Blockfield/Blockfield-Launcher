@@ -29,7 +29,13 @@ pub fn is_valid_username(name: &str) -> bool {
 }
 
 /// `username.ts:9` hint shown under the nickname field.
-pub const USERNAME_HINT: &str = "Ник в Minecraft (3-16 букв, цифр или _).";
+pub fn username_hint() -> &'static str {
+    crate::tr!(
+        "Ник в Minecraft (3–16 букв, цифр или _).",
+        "Нік у Minecraft (3–16 літер, цифр або _).",
+        "Minecraft nickname (3–16 letters, digits or _)."
+    )
+}
 
 /// `game-directory.ts:4` — keep a `Blockfield` folder, else append one.
 /// Join mirrors the Tauri reference (`@tauri-apps/api/path` goes through the
@@ -83,5 +89,22 @@ mod tests {
                 "/home/u/.games/Blockfield"
             }
         );
+    }
+
+    use crate::i18n::{set_current, test_serial, Lang};
+
+    #[test]
+    fn username_hint_follows_language() {
+        let _guard = test_serial();
+        set_current(Lang::Ru);
+        assert_eq!(username_hint(), "Ник в Minecraft (3–16 букв, цифр или _).");
+        set_current(Lang::Uk);
+        assert_eq!(username_hint(), "Нік у Minecraft (3–16 літер, цифр або _).");
+        set_current(Lang::En);
+        assert_eq!(
+            username_hint(),
+            "Minecraft nickname (3–16 letters, digits or _)."
+        );
+        set_current(Lang::Ru);
     }
 }
