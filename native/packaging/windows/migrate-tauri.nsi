@@ -11,12 +11,12 @@ OutFile "${OUT_FILE}"
 !include "tauri.nsh"
 Var RepairFailed
 
-; Only change links still targeting the verified Tauri executable. Preserve
-; arguments, the AppUserModelID, and the user's choice of shortcut locations.
-Function RepairShortcut
-  Pop $0
-  IfFileExists "$0" 0 done
+; Read the link at $0 without asking the shell to search for a moved target.
+; $3 is the HRESULT, $4 the normalized target, and $6 the arguments.
+Function ReadShortcut
   StrCpy $3 -1
+  StrCpy $4 ""
+  StrCpy $6 ""
   !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r1 ""
   ${If} $1 P<> 0
     ${IUnknown::QueryInterface} $1 '("${IID_IPersistFile}",.r2)'
@@ -25,23 +25,34 @@ Function RepairShortcut
       ${If} $3 = 0
         ${IShellLink::GetPath} $1 '(.r4,${NSIS_MAX_STRLEN},0,0).r3'
         ${If} $3 = 0
-        ${AndIf} $4 == "$TauriDir\blockfield-launcher.exe"
-          ${IShellLink::SetPath} $1 '("$INSTDIR\blockfield-launcher.exe").r3'
-          ${If} $3 = 0
-            ${IShellLink::SetWorkingDirectory} $1 '("$INSTDIR")'
-            ${IShellLink::SetIconLocation} $1 '("$INSTDIR\blockfield-launcher.exe",0)'
-            ${IPersistFile::Save} $2 '(r0,1).r3'
-          ${EndIf}
+          ExpandEnvStrings $5 "$4"
+          GetFullPathName $4 "$5"
+          ${IShellLink::GetArguments} $1 '(.r6,${NSIS_MAX_STRLEN}).r3'
         ${EndIf}
       ${EndIf}
       ${IUnknown::Release} $2 ""
     ${EndIf}
     ${IUnknown::Release} $1 ""
   ${EndIf}
-  ; If a link could not be read or saved, keep its target and registration.
-  ${If} $3 != 0
+FunctionEnd
+
+Function RepairShortcut
+  Pop $0
+  IfFileExists "$0" 0 done
+  Call ReadShortcut
+  StrCmp $3 0 0 failed
+  StrCmp $4 "$TauriDir\blockfield-launcher.exe" 0 done
+
+  ; Rebuild the link without the old shell tracking data. Reopen it before
+  ; retiring the old target so a failed save cannot strand the shortcut.
+  ClearErrors
+  CreateShortcut "$0" "$INSTDIR\blockfield-launcher.exe" "$6"
+  IfErrors failed
+  Call ReadShortcut
+  StrCmp $3 0 0 failed
+  StrCmp $4 "$INSTDIR\blockfield-launcher.exe" done
+  failed:
     StrCpy $RepairFailed 1
-  ${EndIf}
   done:
 FunctionEnd
 
@@ -59,9 +70,16 @@ Section
   ReadRegStr $0 HKLM "Software\Blockfield\blockfield-launcher" "InstallDir"
   SetRegView 32
   StrCmp $0 "" done
+  ; MSI directory properties include a trailing backslash.
+  StrCpy $1 $0 1 -1
+  ${If} $1 == "\"
+    StrCpy $0 $0 -1
+  ${EndIf}
   GetFullPathName $INSTDIR "$0"
   StrCmp $INSTDIR $TauriDir done
   IfFileExists "$INSTDIR\blockfield-launcher.exe" 0 done
+  ; CreateShortcut takes its working directory from $OUTDIR.
+  SetOutPath "$INSTDIR"
 
   Push "$DESKTOP\blockfield-launcher.lnk"
   Call RepairShortcut

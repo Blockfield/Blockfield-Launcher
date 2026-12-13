@@ -211,9 +211,36 @@ SectionEnd
     return launcher_dir, link
 
 
-def _check_second_launch(launcher_dir: Path, link: Path, probe: Path) -> None:
+def _check_second_launch(
+    launcher_dir: Path, link: Path, installed: Path, probe: Path
+) -> None:
     assert (launcher_dir / "keep.txt").read_text() == "user data"
     assert link.is_file(), "upgrade dropped the original Desktop shortcut"
+    # Read the saved link in the 64-bit shell before activation. A broken
+    # target can otherwise surface as just ERROR_CANCELLED on a CI runner.
+    result = _run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BF_LINK); "
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+            "$link.TargetPath; $link.WorkingDirectory",
+        ],
+        env={**os.environ, "BF_LINK": str(link)},
+        capture_output=True,
+        encoding="utf-8-sig",
+        check=True,
+        timeout=30,
+    )
+    fields = result.stdout.splitlines()
+    assert len(fields) == 2 and Path(fields[0]).resolve() == installed.resolve(), (
+        f"expected shortcut to {installed}, got target and working directory {fields!r}"
+    )
+    assert Path(fields[1]).resolve() == installed.parent.resolve(), (
+        f"wrong working directory: {fields!r}"
+    )
     with patch.dict(os.environ, BLOCKFIELD_UPGRADE_PROBE=str(probe)):
         os.startfile(link, arguments=f'--probe-file="{probe}"')
         assert _wait_file(probe), "original shortcut did not launch the new executable"
@@ -282,7 +309,9 @@ def test_nsis_upgrade(
         _run([str(setup_exe), "/P", "/UPDATE"], check=True, timeout=180)
         assert (legacy / installed.name).read_bytes() == new_exe.read_bytes()
         assert not installed.exists(), "NSIS created a second installation"
-        _check_second_launch(legacy, link, work / "nsis-second.txt")
+        _check_second_launch(
+            legacy, link, legacy / installed.name, work / "nsis-second.txt"
+        )
         shutil.copyfile(legacy / "uninstall.exe", tmp_uninst)
         _run(f'"{tmp_uninst}" /S _?={legacy}', check=True, timeout=180)
         print("NSIS Tauri custom directory + second launch: OK")
@@ -374,13 +403,13 @@ def test_msi_upgrade(
         marker = probe.read_text(encoding="utf-8", errors="replace")
         assert "--msi-probe-ok" in marker, f"launch lost LAUNCHAPPARGS: {marker!r}"
 
+        _check_second_launch(legacy, link, installed_exe, work / "msi-second.txt")
         assert not (legacy / installed_exe.name).exists(), "MSI left Tauri behind"
         assert not (legacy / "uninstall.exe").exists()
         assert not _reg_key_exists(
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall\blockfield-launcher",
         )
-        _check_second_launch(legacy, link, work / "msi-second.txt")
         link.unlink()
         print("MSI migration of per-user Tauri shortcut + second launch: OK")
 
