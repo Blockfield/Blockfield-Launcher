@@ -2222,13 +2222,15 @@ mod tests {
         let ext_sha256 = crate::download::hex_digest(&sha2::Sha256::digest(&ext_bytes));
         let ext_sha512 = crate::download::hex_digest(&sha2::Sha512::digest(&ext_bytes));
 
-        // External CDN server (e.g. cdn.modrinth.com) — bound on localhost so host differs from 127.0.0.1 mirror.
+        // External CDN server (e.g. cdn.modrinth.com) — bound on localhost so
+        // its host differs from the 127.0.0.1 mirror.
         let mut ext_routes = StdHashMap::new();
         ext_routes.insert("/data/licensed.jar".to_string(), ext_bytes.clone());
         let (ext_base, _, ext_handle) = start_test_http_server(ext_routes);
         let ext_url = ext_base.replace("127.0.0.1", "localhost") + "/data/licensed.jar";
 
-        // Pack host + mirrors.json advertising Cloudflare R2 (which does NOT host the licensed mod).
+        // Pack host + mirrors.json advertising Cloudflare R2 (which does NOT
+        // host the licensed mod).
         let manifest_json = serde_json::to_vec(&serde_json::json!({
             "schema": 1,
             "version": "2.85.9",

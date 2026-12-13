@@ -3302,8 +3302,9 @@ mod tests {
         assert_eq!(data.mirror_speed, "18.2 MB/s");
         assert_eq!(data.speed, "2.0 MB/s");
 
-        // Switching to a licensed mod hosted on Modrinth CDN updates the displayed source
-        // and drops the unrelated R2 probe speed while keeping live throughput intact.
+        // Switching to a licensed mod hosted on Modrinth CDN updates the
+        // displayed source and drops the unrelated R2 probe speed while keeping
+        // live throughput intact.
         let mut modrinth = DownloadProgressPayload::files("mods/VanillaBackport.jar".into(), 2, 10);
         modrinth.unit = ProgressUnit::Bytes;
         modrinth.total_bytes_downloaded = 2048;

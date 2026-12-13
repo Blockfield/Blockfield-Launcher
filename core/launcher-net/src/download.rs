@@ -34,12 +34,14 @@ pub struct DownloadProgressPayload {
     pub total_bytes_downloaded: u64,
     pub total_bytes_all: u64,
     pub speed_bytes_per_sec: u64,
-    /// Active CDN / mirror label serving this file (e.g. `"Cloudflare R2"`, `"cdn.modrinth.com"`).
+    /// Active CDN / mirror label serving this file (e.g. `"Cloudflare R2"`,
+    /// `"cdn.modrinth.com"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
-/// Extract a concise host label for a download URL (e.g. `"cdn.modrinth.com"`, `"github.com"`).
+/// Extract a concise host label for a download URL (e.g. `"cdn.modrinth.com"`,
+/// `"github.com"`).
 pub fn source_label_for_url(url: &str) -> Option<String> {
     url::Url::parse(url)
         .ok()
@@ -415,8 +417,9 @@ impl Downloader {
         .await
     }
 
-    /// Like [`Self::download_partial_resumable`], attaching an explicit CDN/mirror label to
-    /// emitted progress payloads (defaults to the URL host when `None`).
+    /// Like [`Self::download_partial_resumable`], attaching an explicit
+    /// CDN/mirror label to emitted progress payloads (defaults to the URL host
+    /// when `None`).
     #[allow(clippy::too_many_arguments)]
     pub async fn download_partial_resumable_from_source(
         &self,
@@ -471,7 +474,8 @@ impl Downloader {
             .await
     }
 
-    /// Like [`Self::fetch_single_range`], attaching an explicit CDN/mirror label to progress.
+    /// Like [`Self::fetch_single_range`], attaching an explicit CDN/mirror
+    /// label to progress.
     pub async fn fetch_single_range_from_source(
         &self,
         url: &str,
@@ -624,7 +628,8 @@ impl Downloader {
         .await
     }
 
-    /// Like [`Self::download_ranged_parallel`], attaching an explicit CDN/mirror label to progress.
+    /// Like [`Self::download_ranged_parallel`], attaching an explicit
+    /// CDN/mirror label to progress.
     #[allow(clippy::too_many_arguments)]
     pub async fn download_ranged_parallel_from_source(
         &self,
