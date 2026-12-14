@@ -2,36 +2,38 @@
 
 <img src="assets/icon.png" alt="Blockfield" width="64" height="64" />
 
-Лаунчер для установки, обновления и запуска Blockfield на Windows и Linux.
+[Русская версия](README.ru.md)
 
-[Скачать](https://github.com/Blockfield/Blockfield-Launcher/releases/latest) ·
-[Сайт](https://blockfield.pro) · [Сообщить об ошибке](https://github.com/Blockfield/Blockfield-Launcher/issues)
+Launcher for installing, updating, and launching Blockfield on Windows and Linux.
 
-## Начать играть
+[Download](https://github.com/Blockfield/Blockfield-Launcher/releases/latest) ·
+[Website](https://blockfield.pro) · [Report a bug](https://github.com/Blockfield/Blockfield-Launcher/issues)
 
-1. Скачайте установщик для своей системы из [последнего релиза](https://github.com/Blockfield/Blockfield-Launcher/releases/latest).
-2. Установите и откройте лаунчер. Войдите в аккаунт Blockfield или зарегистрируйтесь.
-3. Дождитесь установки сборки и нажмите **«Играть»**.
+## Quick start
 
-Лаунчер сам загрузит Java 21, Minecraft, Fabric и модпак. Адрес сервера — `play.blockfield.pro`.
+1. Download the installer for your OS from the [latest release](https://github.com/Blockfield/Blockfield-Launcher/releases/latest).
+2. Install and open the launcher. Sign in to your Blockfield account or register.
+3. Wait for the modpack installation to finish and click **Play**.
 
-| Система | Архитектура | Файлы в релизе      |
-| :------ | :---------- | :------------------ |
-| Windows | x86_64      | `.exe` или `.msi`   |
-| Linux   | x86_64      | `.AppImage`, `.deb` |
+The launcher automatically downloads Java 21, Minecraft, Fabric, and the modpack. Server address: `play.blockfield.pro`.
 
-## Что умеет лаунчер
+| OS      | Architecture | Release files       |
+| :------ | :----------- | :------------------ |
+| Windows | x86_64       | `.exe` or `.msi`    |
+| Linux   | x86_64       | `.AppImage`, `.deb` |
 
-|                            |                                                                         |
-| :------------------------- | :---------------------------------------------------------------------- |
-| **Установка и обновление** | Скачивание нужных файлов, проверка целостности и восстановление сборки. |
-| **Вход в игру**            | Подготовка Java и Fabric, запуск клиента и подключение к серверу.       |
-| **Настройки**              | Память для игры, язык, поведение окна и локальные команды запуска.      |
-| **Подписанные обновления** | Проверка цифровой подписи перед установкой новой версии лаунчера.       |
+## Features
 
-Предпочитаете свой лаунчер? [Клиентские дистрибутивы](https://github.com/Blockfield/blockfield-releases) доступны отдельно.
+|                         |                                                                         |
+| :---------------------- | :---------------------------------------------------------------------- |
+| **Install & update**    | Downloads required files, verifies integrity, and repairs the pack.     |
+| **Game launch**         | Prepares Java and Fabric, launches the client, and connects to server.  |
+| **Settings**            | Game memory allocation, language, window behavior, and launch commands. |
+| **Signed self-updates** | Verifies the digital signature before installing a new launcher build.  |
 
-## Для разработчиков
+Prefer your own launcher? [Standalone client distributions](https://github.com/Blockfield/blockfield-releases) are published separately.
+
+## For developers
 
 **Rust · Slint · wgpu**
 
@@ -42,14 +44,14 @@ just setup
 just dev
 ```
 
-Сначала установите Python 3.12.15+, Just 1.58.0, Rust 1.99.0 и системные зависимости Linux (`libfontconfig-dev`, `libxkbcommon-x11-0`). Полные инструкции, устройство проекта и правила выпуска — в [руководстве разработчика](docs/DEVELOPMENT.md).
+Install Python 3.12.15+, Just 1.58.0, Rust 1.99.0, and Linux system dependencies (`libfontconfig-dev`, `libxkbcommon-x11-0`) first. Full setup instructions, project layout, and release rules are in the [development guide](docs/DEVELOPMENT.md).
 
-Игровой стенд, прямой запуск Minecraft и testbot находятся в [workspace](https://github.com/Blockfield/blockfield-workspace/blob/main/docs/DEVELOPING.md). Связи лаунчера, сайта, Drasl и игровых репозиториев — в [общей карте архитектуры](https://github.com/Blockfield/blockfield-workspace/blob/main/docs/ARCHITECTURE.md).
+The game testbed, direct Minecraft launch, and testbot live in the [workspace](https://github.com/Blockfield/blockfield-workspace/blob/main/docs/DEVELOPING.md). Relationships between the launcher, website, Drasl, and game repositories are documented in the [architecture overview](https://github.com/Blockfield/blockfield-workspace/blob/main/docs/ARCHITECTURE.md).
 
-[Проверка перед выпуском](docs/LAUNCHER_SMOKE.md) · [Комнаты и Discord](docs/ROOMS-AND-DISCORD.md) · [История изменений](https://github.com/Blockfield/Blockfield-Launcher/releases)
+[Pre-release smoke checks](docs/LAUNCHER_SMOKE.md) · [Rooms & Discord](docs/ROOMS-AND-DISCORD.md) · [Changelog](https://github.com/Blockfield/Blockfield-Launcher/releases)
 
-## Обратная связь и лицензия
+## Feedback and license
 
-Нашли ошибку? [Создайте issue](https://github.com/Blockfield/Blockfield-Launcher/issues) и укажите версию лаунчера, ОС и шаги воспроизведения. Перед публикацией логов удалите личные данные и токены.
+Found a bug? [Open an issue](https://github.com/Blockfield/Blockfield-Launcher/issues) with your launcher version, OS, and reproduction steps. Remove personal data and tokens before attaching logs.
 
-Собственный код лаунчера открыт под **[GPL-3.0-only](LICENSE)**. Сторонний код и ресурсы сохраняют свои лицензии; лицензия лаунчера не распространяется на сторонний игровой контент и товарные знаки.
+The launcher's own source code is licensed under **[GPL-3.0-only](LICENSE)**. Third-party code and assets retain their respective licenses; the launcher license does not cover third-party game content or trademarks.
