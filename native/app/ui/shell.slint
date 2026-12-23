@@ -272,6 +272,7 @@ export component Shell inherits Rectangle {
     in property <string> network-label;
     in property <bool> dev-build;
     in property <bool> can-workshop: false;
+    in property <bool> can-test: false;
     in property <bool> workshop: false;
     in property <bool> test-server: false;
     in property <bool> profile-enabled: true;
@@ -332,7 +333,7 @@ export component Shell inherits Rectangle {
                 clicked => { root.navigate(index); }
             }
         }
-        if root.can-workshop: HorizontalLayout {
+        if root.can-workshop || root.can-test: HorizontalLayout {
             // Snap to integer physical pixels so toggling the opacity layer on switch
             // never shifts or thickens the 1phx borders by a pixel.
             x: Math.round((player-card.x - self.width - 12px) / 1phx) * 1phx;
@@ -340,12 +341,12 @@ export component Shell inherits Rectangle {
             width: self.preferred-width;
             height: Math.round(36px / 1phx) * 1phx;
             spacing: Math.round(8px / 1phx) * 1phx;
-            TestSwitch {
+            if root.can-test: TestSwitch {
                 on: root.test-server;
                 enabled: root.profile-enabled;
                 toggled(target) => { root.select-test(target); }
             }
-            ProfileSwitch {
+            if root.can-workshop: ProfileSwitch {
                 workshop: root.workshop;
                 enabled: root.profile-enabled;
                 select(target) => { root.select-profile(target); }

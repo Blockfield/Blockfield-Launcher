@@ -88,6 +88,7 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
             // stored username stays so the user can sign straight back in.
             app.set_role(crate::backend::role_label(None).into());
             data.can_workshop = false;
+            data.can_test = false;
             data.profile_blocked = false;
             data.profile_error = "".into();
             crate::auth::show_login_expired(app);

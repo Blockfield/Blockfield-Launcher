@@ -10,6 +10,12 @@ pub fn has_workshop_access(role: Option<&str>) -> bool {
     role.is_some_and(|role| WORKSHOP_ROLES.contains(&role))
 }
 
+/// Staff enter the test server by role, everyone else (builders too) by the
+/// separate tester mark of the public profile.
+pub fn has_test_access(role: Option<&str>, tester: bool) -> bool {
+    tester || matches!(role, Some("moderator" | "admin" | "owner"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27,6 +33,17 @@ mod tests {
             Some(" builder"),
         ] {
             assert!(!has_workshop_access(denied));
+        }
+    }
+
+    #[test]
+    fn builders_need_the_tester_mark_for_the_test_server() {
+        for role in ["moderator", "admin", "owner"] {
+            assert!(has_test_access(Some(role), false));
+        }
+        for role in [None, Some(""), Some("builder")] {
+            assert!(!has_test_access(role, false));
+            assert!(has_test_access(role, true));
         }
     }
 }

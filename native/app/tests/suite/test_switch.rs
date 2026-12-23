@@ -14,16 +14,21 @@ fn labels(app: &AppWindow, text: &str) -> usize {
 }
 
 #[test]
-fn only_the_team_sees_the_switch_and_it_marks_the_whole_window() {
+fn only_testers_and_staff_see_the_switch_and_it_marks_the_whole_window() {
     crate::init_slint();
     let app = AppWindow::new().unwrap();
     let (_host, _activity) = wire_app(&app, Backend::Fixtures).unwrap();
-    fixtures::apply_main(&app, "main", "default").unwrap();
     app.show().unwrap();
-    assert!(switch(&app).is_none(), "players must not see the switch");
+    for hidden_from in ["default", "builder"] {
+        fixtures::apply_main(&app, "main", hidden_from).unwrap();
+        assert!(switch(&app).is_none(), "{hidden_from} sees the switch");
+    }
+    fixtures::apply_main(&app, "main", "tester").unwrap();
+    assert!(switch(&app).is_some());
+    assert_eq!(labels(&app, "МАСТЕРСКАЯ"), 0, "testers get no workshop");
 
-    fixtures::apply_main(&app, "main", "builder").unwrap();
-    let element = switch(&app).expect("team sees the switch");
+    fixtures::apply_main(&app, "main", "moderator").unwrap();
+    let element = switch(&app).expect("staff see the switch");
     assert_eq!(element.accessible_checked(), Some(false));
     element.invoke_accessible_default_action();
     assert!(app.get_test_server());

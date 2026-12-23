@@ -18,7 +18,7 @@ use launcher_core::tr;
 use launcher_core::{
     config::ClientProfile,
     errors::{ErrorContext, TEST_SERVER_OFF, friendly_error},
-    roles::has_workshop_access,
+    roles::{has_test_access, has_workshop_access},
 };
 use launcher_net::{
     account, minecraft,
@@ -105,6 +105,10 @@ fn show_profile(app: &AppWindow, profile: ClientProfile) {
 
 fn shown_profile(app: &AppWindow) -> ClientProfile {
     ClientProfile::new(app.get_workshop(), app.get_test_server())
+}
+
+fn may_use(data: &MainData, profile: ClientProfile) -> bool {
+    (data.can_workshop || !profile.is_workshop()) && (data.can_test || !profile.is_test())
 }
 
 fn form_profile(app: &AppWindow) -> ClientProfile {
@@ -219,6 +223,7 @@ pub fn role_label(role: Option<&str>) -> &'static str {
         Some("admin") => tr!("АДМИНИСТРАТОР", "АДМІНІСТРАТОР", "ADMIN"),
         Some("moderator") => tr!("МОДЕРАТОР", "МОДЕРАТОР", "MODERATOR"),
         Some("builder") => tr!("СТРОИТЕЛЬ", "БУДІВЕЛЬНИК", "BUILDER"),
+        Some("tester") => tr!("ТЕСТИРОВЩИК", "ТЕСТУВАЛЬНИК", "TESTER"),
         _ => tr!("ИГРОК", "ГРАВЕЦЬ", "PLAYER"),
     }
 }
@@ -299,16 +304,23 @@ pub fn apply_role_outcome(app: &AppWindow, outcome: &crate::stats::StatsOutcome)
         return false;
     }
     let role = extract_player_role(outcome.data.as_ref());
+    let tester = outcome
+        .data
+        .as_ref()
+        .and_then(|data| data.pointer("/profile/tester"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let can_test = has_test_access(role.as_deref(), tester);
+    let role = role.or_else(|| tester.then(|| "tester".to_string()));
     let can_workshop = has_workshop_access(role.as_deref());
     app.set_role(role_label(role.as_deref()).into());
     ROLE.with(|cell| *cell.borrow_mut() = role.clone());
     let mut data = app.get_main_data();
     data.can_workshop = can_workshop;
-    let restricted = shown_profile(app) != ClientProfile::Game;
-    data.profile_blocked =
-        data.profile_changing || (!can_workshop && restricted) || !data.profile_error.is_empty();
-    let should_downgrade =
-        !can_workshop && restricted && !data.profile_changing && data.profile_error.is_empty();
+    data.can_test = can_test;
+    let refused = !may_use(&data, shown_profile(app));
+    data.profile_blocked = data.profile_changing || refused || !data.profile_error.is_empty();
+    let should_downgrade = refused && !data.profile_changing && data.profile_error.is_empty();
     app.set_main_data(data);
     sync_footer_server_label(app);
     should_downgrade
@@ -601,7 +613,7 @@ pub fn select_profile(
     let form = app.global::<SettingsForm>();
     let mut main = app.get_main_data();
     let current = form_profile(app);
-    if profile != ClientProfile::Game && !main.can_workshop {
+    if !may_use(&main, profile) {
         show_profile(app, current);
         return;
     }
@@ -655,7 +667,7 @@ pub fn select_profile(
                 let mut data = app.get_main_data();
                 data.profile_changing = false;
                 data.profile_error = "".into();
-                data.profile_blocked = !data.can_workshop && actual != ClientProfile::Game;
+                data.profile_blocked = !may_use(&data, actual);
                 // Invalidate stale pack & server status from the previous profile
                 // (mirrors Tauri's invalidateModpackCheck() + MainScreen key={profile} remount).
                 data.checking = true;
@@ -745,7 +757,7 @@ pub fn retry_pending_profile_if_idle(app: &AppWindow) {
     let Some((state, handle)) = session else {
         return;
     };
-    let target = if app.get_main_data().can_workshop {
+    let target = if may_use(&app.get_main_data(), target) {
         target
     } else {
         ClientProfile::Game
@@ -895,9 +907,8 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
             set_committed_workshop_server(settings["workshopServer"].as_str().unwrap_or_default());
             show_profile(&app, active);
             let mut data = app.get_main_data();
-            data.profile_blocked = data.profile_changing
-                || (active != ClientProfile::Game && !data.can_workshop)
-                || !data.profile_error.is_empty();
+            data.profile_blocked =
+                data.profile_changing || !may_use(&data, active) || !data.profile_error.is_empty();
             app.set_main_data(data);
             sync_footer_server_label(&app);
             // Shell avatar follows the signed-in user like Tauri's Shell block.
@@ -1516,6 +1527,34 @@ mod tests {
         assert!(super::apply_role_outcome(&app, &revoked));
         assert_eq!(app.get_role(), "ИГРОК");
         assert!(!app.get_main_data().can_workshop);
+        assert!(app.get_main_data().profile_blocked);
+    }
+
+    #[test]
+    fn losing_the_tester_mark_leaves_the_test_server() {
+        use crate::stats::StatsOutcome;
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        let profile = |value: serde_json::Value| StatsOutcome {
+            data: Some(serde_json::json!({ "profile": value })),
+            saved_at: Some(1),
+            stale: false,
+            error: None,
+        };
+        let tester = profile(serde_json::json!({"role": null, "tester": true}));
+        assert!(!super::apply_role_outcome(&app, &tester));
+        assert_eq!(app.get_role(), "ТЕСТИРОВЩИК");
+        super::show_profile(&app, super::ClientProfile::TestGame);
+        assert!(!super::apply_role_outcome(&app, &tester));
+
+        super::show_profile(&app, super::ClientProfile::TestWorkshop);
+        assert!(super::apply_role_outcome(&app, &tester));
+
+        let builder = profile(serde_json::json!({"role": "builder", "tester": false}));
+        super::show_profile(&app, super::ClientProfile::Workshop);
+        assert!(!super::apply_role_outcome(&app, &builder));
+        super::show_profile(&app, super::ClientProfile::TestWorkshop);
+        assert!(super::apply_role_outcome(&app, &builder));
         assert!(app.get_main_data().profile_blocked);
     }
 

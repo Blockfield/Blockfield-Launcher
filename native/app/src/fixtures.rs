@@ -50,6 +50,8 @@ pub const SCENARIOS: &[&str] = &[
     "default",
     "workshop",
     "builder",
+    "tester",
+    "moderator",
     "checking",
     "busy",
     "running",
@@ -122,6 +124,15 @@ pub fn apply_main(app: &AppWindow, state: &str, scenario: &str) -> Result<(), St
             data.can_workshop = true;
             app.set_role("СТРОИТЕЛЬ".into());
             app.set_workshop(scenario == "workshop");
+        }
+        "tester" => {
+            data.can_test = true;
+            app.set_role("ТЕСТИРОВЩИК".into());
+        }
+        "moderator" => {
+            data.can_workshop = true;
+            data.can_test = true;
+            app.set_role("МОДЕРАТОР".into());
         }
         "checking" => {
             data.checking = true;
