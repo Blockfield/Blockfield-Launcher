@@ -63,6 +63,7 @@ export component AppWindow inherits Window {
     in property <[Room]> rooms;
     in property <[string]> room-names;
     in-out property <bool> workshop: false;
+    in property <bool> test-server: false;
     changed workshop => { SettingsForm.profile(root.workshop); }
     in-out property <int> room-index: 0;
     in-out property <int> details-view: 0;
@@ -221,7 +222,9 @@ export component AppWindow inherits Window {
             network-label: root.network-label;
             dev-build: root.dev-build;
             can-workshop: root.main-data.can-workshop;
+            can-test: root.main-data.can-test;
             workshop: root.workshop;
+            test-server: root.test-server;
             profile-enabled: !root.main-data.profile-changing
                 && !root.main-data.checking
                 && !root.main-data.launching
@@ -233,6 +236,7 @@ export component AppWindow inherits Window {
             command-error <=> root.command-error;
             navigate(index) => { root.navigate(index); }
             select-profile(target) => { SettingsForm.profile(target); }
+            select-test(target) => { SettingsForm.test-server(target); }
             launcher-update => { root.launcher-update(); }
             support => { root.support(); }
             if root.show-main && root.active == 0: MainScreen {
@@ -241,6 +245,7 @@ export component AppWindow inherits Window {
                 rooms: root.rooms;
                 room-names: root.room-names;
                 workshop <=> root.workshop;
+                test-server: root.test-server;
                 room-index <=> root.room-index;
                 details-view <=> root.details-view;
                 room-message <=> root.room-message;
@@ -292,6 +297,7 @@ export component AppWindow inherits Window {
             if root.show-main && root.active == 1: UpdateScreen {
                 data: root.update-data;
                 workshop: root.workshop;
+                test-server: root.test-server;
                 retry => { root.update-retry(); }
                 cancel => { root.update-cancel(); }
                 launch => { root.update-launch(); }

@@ -9,6 +9,7 @@ use super::install::pack_phase_done;
 use super::java::java_runtime_ready;
 use crate::{LauncherAppState, PackState, VersionCheckResult};
 use launcher_core::config::ClientProfile;
+use launcher_core::errors::TEST_SERVER_OFF;
 use launcher_core::tr;
 use launcher_net::pack::{LauncherInfo, PackMeta};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ pub const INSTALLED_VERSION_FILE: &str = ".blockfield-pack-version";
 const RECENT_PACK_LAUNCH_TTL: Duration = Duration::from_secs(5);
 const RECENT_PACK_URL_TTL: Duration = Duration::from_secs(15);
 
+const TEST_PACK_URL: &str = "https://test.blockfield.pro";
+
 #[derive(Clone)]
 struct RecentPackFetch {
     base_url: String,
@@ -30,15 +33,8 @@ struct RecentPackFetch {
     fetched_at: Instant,
 }
 
-fn profile_slot(profile: ClientProfile) -> usize {
-    match profile {
-        ClientProfile::Game => 0,
-        ClientProfile::Workshop => 1,
-    }
-}
-
-static RECENT_PACKS: LazyLock<Mutex<[Option<RecentPackFetch>; 2]>> =
-    LazyLock::new(|| Mutex::new([None, None]));
+static RECENT_PACKS: LazyLock<Mutex<[Option<RecentPackFetch>; 4]>> =
+    LazyLock::new(|| Mutex::new([None, None, None, None]));
 
 pub(crate) fn record_recent_pack(
     profile: ClientProfile,
@@ -46,7 +42,7 @@ pub(crate) fn record_recent_pack(
     state: PackState,
     resolved_pack_url: Option<String>,
 ) {
-    RECENT_PACKS.lock().unwrap_or_else(|e| e.into_inner())[profile_slot(profile)] =
+    RECENT_PACKS.lock().unwrap_or_else(|e| e.into_inner())[profile as usize] =
         Some(RecentPackFetch {
             base_url,
             state,
@@ -59,7 +55,7 @@ pub(crate) fn record_recent_pack(
 /// (e.g. `main_ops` check immediately followed by `launch_game`).
 pub(crate) fn recent_pack_for_launch(profile: ClientProfile, base_url: &str) -> Option<PackState> {
     let guard = RECENT_PACKS.lock().unwrap_or_else(|e| e.into_inner());
-    let entry = guard[profile_slot(profile)].as_ref()?;
+    let entry = guard[profile as usize].as_ref()?;
     if entry.base_url == base_url && entry.fetched_at.elapsed() < RECENT_PACK_LAUNCH_TTL {
         Some(entry.state.clone())
     } else {
@@ -71,7 +67,7 @@ pub(crate) fn recent_pack_for_launch(profile: ClientProfile, base_url: &str) -> 
 /// so `download_modpack` / `verify_files` skips a redundant `pack.toml` probe.
 pub(crate) fn recent_resolved_pack_url(pack: &PackState) -> Option<(String, PackMeta)> {
     let guard = RECENT_PACKS.lock().unwrap_or_else(|e| e.into_inner());
-    let entry = guard[profile_slot(pack.profile)].as_ref()?;
+    let entry = guard[pack.profile as usize].as_ref()?;
     if entry.fetched_at.elapsed() >= RECENT_PACK_URL_TTL {
         return None;
     }
@@ -118,6 +114,16 @@ pub fn pack_base_url_for(profile: ClientProfile) -> Result<String, String> {
                 .as_deref(),
             option_env!("VITE_BLOCKFIELD_WORKSHOP_PACK_URL"),
         ),
+        ClientProfile::TestGame => select_pack_base_url(
+            "VITE_BLOCKFIELD_TEST_PACK_URL",
+            std::env::var("VITE_BLOCKFIELD_TEST_PACK_URL")
+                .ok()
+                .as_deref(),
+            Some(TEST_PACK_URL),
+        ),
+        ClientProfile::TestWorkshop => {
+            pack_base_url_for(ClientProfile::TestGame).map(|base| format!("{base}/workshop-pack"))
+        }
     }
 }
 
@@ -162,14 +168,35 @@ pub fn select_pack_base_url(
     Ok(url)
 }
 
+/// While the test server is off, its host answers with the site's 404 page or a gateway error.
+pub(crate) async fn fetch_pack(
+    profile: ClientProfile,
+    base: &str,
+) -> Result<(LauncherInfo, PackMeta, Option<String>), String> {
+    launcher_net::pack::fetch_launcher_and_pack(base)
+        .await
+        .map_err(|error| {
+            if profile.is_test() && not_served(&error) {
+                format!("{TEST_SERVER_OFF}: {error}")
+            } else {
+                error
+            }
+        })
+}
+
+fn not_served(error: &str) -> bool {
+    ["(404 ", "(502 ", "(503 ", "(504 "]
+        .iter()
+        .any(|status| error.contains(status))
+}
+
 pub async fn check_modpack_version(
     state: &LauncherAppState,
     loader_ok: impl FnOnce(&Path, &PackMeta) -> bool,
 ) -> Result<VersionCheckResult, String> {
     let profile = state.config.read().await.active_profile;
     let base = pack_base_url_for(profile)?;
-    let (info, meta, resolved_pack_url) =
-        launcher_net::pack::fetch_launcher_and_pack(&base).await?;
+    let (info, meta, resolved_pack_url) = fetch_pack(profile, &base).await?;
     let pack_snapshot = PackState {
         profile,
         info: info.clone(),
@@ -381,6 +408,32 @@ mod tests {
         assert_eq!(err, "VITE_BLOCKFIELD_PACK_URL is required");
         assert!(state.pack.blocking_read().is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_profiles_never_use_the_published_pack() {
+        assert_eq!(
+            pack_base_url_for(ClientProfile::TestGame).unwrap(),
+            "https://test.blockfield.pro"
+        );
+        assert_eq!(
+            pack_base_url_for(ClientProfile::TestWorkshop).unwrap(),
+            "https://test.blockfield.pro/workshop-pack"
+        );
+    }
+
+    #[test]
+    fn only_an_unserved_pack_means_the_test_server_is_off() {
+        let url = "https://test.blockfield.pro/launcher.json";
+        assert!(not_served(&format!(
+            "{url}: HTTP status client error (404 Not Found) for url ({url})"
+        )));
+        assert!(not_served(&format!(
+            "{url}: HTTP status server error (502 Bad Gateway) for url ({url})"
+        )));
+        assert!(!not_served(&format!(
+            "{url}: error sending request for url ({url})"
+        )));
     }
 
     #[test]

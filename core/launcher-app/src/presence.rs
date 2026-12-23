@@ -105,7 +105,7 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                 }
                 let phase = state.game.snapshot().phase;
                 let config = state.config.read().await;
-                let workshop = config.active_profile == launcher_core::config::ClientProfile::Workshop;
+                let invites = config.active_profile == launcher_core::config::ClientProfile::Game;
                 if phase == GamePhase::Running && started == 0 { started = now(); }
                 if phase == GamePhase::Idle { started = 0; }
                 let data = if phase == GamePhase::Running {
@@ -115,10 +115,12 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                     last_presence = None;
                     None
                 };
-                let mut activity = activity(phase, data.as_ref(), started, native_invites && !workshop);
-                if workshop {
+                let mut activity = activity(phase, data.as_ref(), started, native_invites && invites);
+                if !invites {
                     activity.as_object_mut().unwrap().remove("buttons");
-                    if phase == GamePhase::Running { activity["details"] = tr!("В мастерской", "У майстерні", "In the workshop").into(); }
+                }
+                if config.active_profile.is_workshop() && phase == GamePhase::Running {
+                    activity["details"] = tr!("В мастерской", "У майстерні", "In the workshop").into();
                 }
                 drop(config);
                 if (activity != last_activity && last_sent.elapsed() >= MIN_UPDATE_INTERVAL) || last_sent.elapsed() >= HEARTBEAT_INTERVAL {

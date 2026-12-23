@@ -166,9 +166,20 @@ fn looks_like_network_error(raw: &str) -> bool {
     NETWORK_HINTS.iter().any(|hint| lower.contains(hint))
 }
 
+/// The test pack is served only while the test server is up.
+pub const TEST_SERVER_OFF: &str = "TEST_SERVER_OFF";
+
 /// Operations report these in Russian (the key, also kept in the details); the player sees
 /// the variant for the launcher language.
-const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
+const PROFILE_ERRORS: [(&str, [&str; 3]); 12] = [
+    (
+        TEST_SERVER_OFF,
+        [
+            "Тестовый сервер выключен. Лаунчер сам заметит, когда его включат.",
+            "Тестовий сервер вимкнено. Лаунчер сам помітить, коли його увімкнуть.",
+            "The test server is off. The launcher will notice when it's back on.",
+        ],
+    ),
     (
         "Укажите адрес мастерской в настройках выбранного профиля.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
@@ -186,11 +197,11 @@ const PROFILE_ERRORS: [(&str, [&str; 3]); 11] = [
         ],
     ),
     (
-        "Для игры и мастерской нужны отдельные папки, без вложения одной в другую.", // i18n-ignore: internal PROFILE_ERRORS lookup key
+        "Для игры, мастерской и теста нужны отдельные папки, без вложения одной в другую.", // i18n-ignore: internal PROFILE_ERRORS lookup key
         [
-            "Для игры и мастерской нужны отдельные папки, одна не внутри другой.",
-            "Для гри й майстерні потрібні окремі теки, одна не всередині іншої.",
-            "The game and the workshop need separate folders, neither inside the other.",
+            "Для игры, мастерской и теста нужны отдельные папки, одна не внутри другой.",
+            "Для гри, майстерні й тесту потрібні окремі теки, одна не всередині іншої.",
+            "The game, the workshop and the test need separate folders, none inside another.",
         ],
     ),
     (

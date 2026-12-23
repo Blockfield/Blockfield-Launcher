@@ -8,6 +8,28 @@ pub enum ClientProfile {
     #[default]
     Game,
     Workshop,
+    TestGame,
+    TestWorkshop,
+}
+
+impl ClientProfile {
+    pub fn new(workshop: bool, test: bool) -> Self {
+        match (workshop, test) {
+            (false, false) => Self::Game,
+            (true, false) => Self::Workshop,
+            (false, true) => Self::TestGame,
+            (true, true) => Self::TestWorkshop,
+        }
+    }
+
+    pub fn is_workshop(self) -> bool {
+        matches!(self, Self::Workshop | Self::TestWorkshop)
+    }
+
+    /// The test server: its own pack, folders and server address.
+    pub fn is_test(self) -> bool {
+        matches!(self, Self::TestGame | Self::TestWorkshop)
+    }
 }
 
 /// Launcher configuration persisted in Tauri's app data directory.
@@ -22,6 +44,14 @@ pub struct LauncherConfig {
     pub workshop_game_dir: String,
     #[serde(default)]
     pub workshop_java_path: String,
+    #[serde(default)]
+    pub test_game_dir: String,
+    #[serde(default)]
+    pub test_java_path: String,
+    #[serde(default)]
+    pub test_workshop_game_dir: String,
+    #[serde(default)]
+    pub test_workshop_java_path: String,
     #[serde(default = "default_workshop_server")]
     pub workshop_server: String,
     /// Absolute path to the Java runtime executable
@@ -72,8 +102,12 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         // Runtime first (dotenvy for local dev), then compile-time (CI build), then hardcoded.
         let game_dir = default_game_dir();
-        let workshop_game_dir = workshop_directory(&game_dir);
+        let workshop_game_dir = sibling_directory(&game_dir, "Workshop");
         Self {
+            test_game_dir: sibling_directory(&game_dir, "Test"),
+            test_java_path: String::new(),
+            test_workshop_game_dir: sibling_directory(&workshop_game_dir, "Test"),
+            test_workshop_java_path: String::new(),
             game_dir,
             active_profile: ClientProfile::Game,
             workshop_game_dir,
@@ -119,11 +153,32 @@ impl LauncherConfig {
     /// selected directory. Accounts and launcher preferences remain shared.
     pub fn active(&self) -> Self {
         let mut config = self.clone();
-        if self.active_profile == ClientProfile::Workshop {
-            config.game_dir = self.workshop_game_dir.clone();
-            config.java_path = self.workshop_java_path.clone();
-        }
+        let (directory, java) = config.active_paths_mut();
+        let (directory, java) = (directory.clone(), java.clone());
+        config.game_dir = directory;
+        config.java_path = java;
         config
+    }
+
+    fn active_paths_mut(&mut self) -> (&mut String, &mut String) {
+        match self.active_profile {
+            ClientProfile::Game => (&mut self.game_dir, &mut self.java_path),
+            ClientProfile::Workshop => (&mut self.workshop_game_dir, &mut self.workshop_java_path),
+            ClientProfile::TestGame => (&mut self.test_game_dir, &mut self.test_java_path),
+            ClientProfile::TestWorkshop => (
+                &mut self.test_workshop_game_dir,
+                &mut self.test_workshop_java_path,
+            ),
+        }
+    }
+
+    pub fn game_dirs(&self) -> [&str; 4] {
+        [
+            &self.game_dir,
+            &self.workshop_game_dir,
+            &self.test_game_dir,
+            &self.test_workshop_game_dir,
+        ]
     }
 
     /// Operations fall back to the bundled runtime, so a Java path whose runtime was
@@ -137,7 +192,12 @@ impl LauncherConfig {
 
     /// The stored path stays untouched: Java on an unmounted drive must come back with it.
     fn drop_missing_java(&mut self) {
-        for path in [&mut self.java_path, &mut self.workshop_java_path] {
+        for path in [
+            &mut self.java_path,
+            &mut self.workshop_java_path,
+            &mut self.test_java_path,
+            &mut self.test_workshop_java_path,
+        ] {
             if !path.trim().is_empty() && !Path::new(path.trim()).is_file() {
                 log::warn!("Ignoring missing Java executable: {path}");
                 path.clear();
@@ -146,27 +206,25 @@ impl LauncherConfig {
     }
 
     pub fn set_active_paths(&mut self, directory: String, java: String) {
-        match self.active_profile {
-            ClientProfile::Game => {
-                self.game_dir = directory;
-                self.java_path = java;
-            }
-            ClientProfile::Workshop => {
-                self.workshop_game_dir = directory;
-                self.workshop_java_path = java;
-            }
-        }
+        let (active_directory, active_java) = self.active_paths_mut();
+        *active_directory = directory;
+        *active_java = java;
+    }
+
+    pub fn set_active_java(&mut self, java: String) {
+        *self.active_paths_mut().1 = java;
     }
 
     pub fn bridge_dir(&self, app_data_dir: &Path) -> PathBuf {
-        match self.active_profile {
-            ClientProfile::Game => app_data_dir.to_path_buf(),
-            ClientProfile::Workshop => app_data_dir.join("workshop"),
+        if self.active_profile.is_workshop() {
+            app_data_dir.join("workshop")
+        } else {
+            app_data_dir.to_path_buf()
         }
     }
 
     pub fn target(&self, game_server: &str) -> Result<Option<String>, String> {
-        if self.active_profile == ClientProfile::Game {
+        if self.active_profile != ClientProfile::Workshop {
             return Ok((!game_server.trim().is_empty()).then(|| game_server.trim().to_owned()));
         }
         let server = self.workshop_server.trim();
@@ -253,10 +311,10 @@ const LEGACY_WORKSHOP_SERVERS: [&str; 2] = [
     "raknet;workshop.blockfield.pro:25566",
 ];
 
-fn workshop_directory(game_dir: &str) -> String {
+fn sibling_directory(game_dir: &str, suffix: &str) -> String {
     let path = Path::new(game_dir);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!("{name}-Workshop"))
+    path.with_file_name(format!("{name}-{suffix}"))
         .to_string_lossy()
         .into_owned()
 }
@@ -344,7 +402,13 @@ pub fn load_config(app_data_dir: &Path) -> LauncherConfig {
         }
     };
     if config.workshop_game_dir.is_empty() {
-        config.workshop_game_dir = workshop_directory(&config.game_dir);
+        config.workshop_game_dir = sibling_directory(&config.game_dir, "Workshop");
+    }
+    if config.test_game_dir.is_empty() {
+        config.test_game_dir = sibling_directory(&config.game_dir, "Test");
+    }
+    if config.test_workshop_game_dir.is_empty() {
+        config.test_workshop_game_dir = sibling_directory(&config.workshop_game_dir, "Test");
     }
     let saved = config.workshop_server.trim();
     if saved.is_empty()
@@ -390,22 +454,29 @@ pub fn save_config(app_data_dir: &PathBuf, config: &LauncherConfig) -> Result<()
 }
 
 pub fn validate_config(config: &LauncherConfig) -> Result<(), String> {
-    let game = configured_directory(&config.game_dir)?;
-    let workshop = configured_directory(&config.workshop_game_dir)?;
-    if game.starts_with(&workshop) || workshop.starts_with(&game) {
+    let directories = config
+        .game_dirs()
+        .into_iter()
+        .map(configured_directory)
+        .collect::<Result<Vec<_>, _>>()?;
+    let nested = directories.iter().enumerate().any(|(index, directory)| {
+        directories
+            .iter()
+            .enumerate()
+            .any(|(other, parent)| index != other && directory.starts_with(parent))
+    });
+    if nested {
         return Err(
-            "Для игры и мастерской нужны отдельные папки, без вложения одной в другую." // i18n-ignore: internal PROFILE_ERRORS lookup key
+            "Для игры, мастерской и теста нужны отдельные папки, без вложения одной в другую." // i18n-ignore: internal PROFILE_ERRORS lookup key
                 .into(),
         );
     }
     if !config.workshop_server.trim().is_empty() {
         server_host(&config.workshop_server)?;
     }
-    validate_directory(match config.active_profile {
-        ClientProfile::Game => &config.game_dir,
-        ClientProfile::Workshop => &config.workshop_game_dir,
-    })?;
-    validate_runtime(&config.active())
+    let active = config.active();
+    validate_directory(&active.game_dir)?;
+    validate_runtime(&active)
 }
 
 fn validate_directory(directory: &str) -> Result<PathBuf, String> {
@@ -676,7 +747,7 @@ mod tests {
         assert_eq!(Path::new(&config.game_dir), game);
         assert_eq!(
             config.workshop_game_dir,
-            workshop_directory(&config.game_dir)
+            sibling_directory(&config.game_dir, "Workshop")
         );
         assert_eq!(config.workshop_server, default_workshop_server());
         config.active_profile = ClientProfile::Workshop;
@@ -707,6 +778,49 @@ mod tests {
         config.active_profile = ClientProfile::Game;
         assert_eq!(config.active().game_dir, game);
         assert_eq!(config.bridge_dir(app_data), app_data);
+    }
+
+    #[test]
+    fn test_profiles_keep_their_own_paths_and_the_server_of_their_pack() {
+        let mut config = LauncherConfig {
+            game_dir: "/games/blockfield".into(),
+            workshop_game_dir: String::new(),
+            test_game_dir: String::new(),
+            test_workshop_game_dir: String::new(),
+            java_path: "/java/main".into(),
+            ..LauncherConfig::default()
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config_path(scratch.path()),
+            serde_json::to_string(&config).unwrap(),
+        )
+        .unwrap();
+        config = load_config(scratch.path());
+        for (profile, directory) in [
+            (ClientProfile::Game, "blockfield"),
+            (ClientProfile::Workshop, "blockfield-Workshop"),
+            (ClientProfile::TestGame, "blockfield-Test"),
+            (ClientProfile::TestWorkshop, "blockfield-Workshop-Test"),
+        ] {
+            config.active_profile = profile;
+            let active = config.active();
+            assert_eq!(Path::new(&active.game_dir).file_name().unwrap(), directory);
+            assert_eq!(
+                active.active().game_dir,
+                active.game_dir,
+                "a snapshot of a snapshot stays in place"
+            );
+        }
+        config.set_active_java("/java/test".into());
+        assert_eq!(config.active().java_path, "/java/test");
+        assert_eq!(config.java_path, "/java/main");
+        assert_eq!(
+            config.target("raknet;workshop-test.example:25577").unwrap(),
+            Some("raknet;workshop-test.example:25577".into())
+        );
+        config.test_workshop_game_dir = config.test_game_dir.clone();
+        assert!(validate_config(&config).is_err());
     }
 
     #[test]

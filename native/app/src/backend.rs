@@ -17,8 +17,8 @@ use launcher_app::{
 use launcher_core::tr;
 use launcher_core::{
     config::ClientProfile,
-    errors::{ErrorContext, friendly_error},
-    roles::has_workshop_access,
+    errors::{ErrorContext, TEST_SERVER_OFF, friendly_error},
+    roles::{has_test_access, has_workshop_access},
 };
 use launcher_net::{
     account, minecraft,
@@ -96,6 +96,24 @@ fn set_workshop_quietly(app: &AppWindow, workshop: bool) {
         app.set_workshop(workshop);
         flag.set(prev);
     });
+}
+
+fn show_profile(app: &AppWindow, profile: ClientProfile) {
+    app.set_test_server(profile.is_test());
+    set_workshop_quietly(app, profile.is_workshop());
+}
+
+fn shown_profile(app: &AppWindow) -> ClientProfile {
+    ClientProfile::new(app.get_workshop(), app.get_test_server())
+}
+
+fn may_use(data: &MainData, profile: ClientProfile) -> bool {
+    (data.can_workshop || !profile.is_workshop()) && (data.can_test || !profile.is_test())
+}
+
+fn form_profile(app: &AppWindow) -> ClientProfile {
+    let data = app.global::<SettingsForm>().get_data();
+    ClientProfile::new(data.workshop, data.test)
 }
 
 fn pending_profile_retry() -> &'static Mutex<Option<ClientProfile>> {
@@ -205,6 +223,7 @@ pub fn role_label(role: Option<&str>) -> &'static str {
         Some("admin") => tr!("АДМИНИСТРАТОР", "АДМІНІСТРАТОР", "ADMIN"),
         Some("moderator") => tr!("МОДЕРАТОР", "МОДЕРАТОР", "MODERATOR"),
         Some("builder") => tr!("СТРОИТЕЛЬ", "БУДІВЕЛЬНИК", "BUILDER"),
+        Some("tester") => tr!("ТЕСТИРОВЩИК", "ТЕСТУВАЛЬНИК", "TESTER"),
         _ => tr!("ИГРОК", "ГРАВЕЦЬ", "PLAYER"),
     }
 }
@@ -218,11 +237,17 @@ pub fn relabel_role(app: &AppWindow) {
     ROLE.with(|role| app.set_role(role_label(role.borrow().as_deref()).into()));
 }
 
-/// Extract `profile.role` from a `stats_player` payload.
-pub fn extract_player_role(data: Option<&serde_json::Value>) -> Option<String> {
-    data.and_then(|v| v.pointer("/profile/role"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
+/// `profile.roles` of a `stats_player` payload; a control plane without the list
+/// still names one role in `profile.role`.
+fn player_roles(data: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(profile) = data.and_then(|v| v.get("profile")) else {
+        return Vec::new();
+    };
+    let named = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    match profile.get("roles").and_then(|roles| roles.as_array()) {
+        Some(roles) => roles.iter().filter_map(named).collect(),
+        None => profile.get("role").and_then(named).into_iter().collect(),
+    }
 }
 
 /// Format footer `server-label` (`App.tsx:357`, `Shell.tsx:56-57,128`).
@@ -257,6 +282,10 @@ pub fn format_footer_server_label(
 
 /// Recompute and apply the footer `server-label` from active profile, committed workshop server, and CMS `serverIp`.
 pub fn sync_footer_server_label(app: &AppWindow) {
+    if app.get_test_server() {
+        app.set_server_label(tr!("ТЕСТОВЫЙ СЕРВЕР", "ТЕСТОВИЙ СЕРВЕР", "TEST SERVER").into());
+        return;
+    }
     let main = app.get_main_data();
     let workshop_server = committed_workshop_server()
         .lock()
@@ -280,19 +309,18 @@ pub fn apply_role_outcome(app: &AppWindow, outcome: &crate::stats::StatsOutcome)
     if !outcome.stale && outcome.error.is_some() {
         return false;
     }
-    let role = extract_player_role(outcome.data.as_ref());
-    let can_workshop = has_workshop_access(role.as_deref());
+    let roles = player_roles(outcome.data.as_ref());
+    let can_workshop = has_workshop_access(&roles);
+    let can_test = has_test_access(&roles);
+    let role = roles.into_iter().next();
     app.set_role(role_label(role.as_deref()).into());
-    ROLE.with(|cell| *cell.borrow_mut() = role.clone());
+    ROLE.with(|cell| *cell.borrow_mut() = role);
     let mut data = app.get_main_data();
     data.can_workshop = can_workshop;
-    data.profile_blocked = data.profile_changing
-        || (!can_workshop && app.get_workshop())
-        || !data.profile_error.is_empty();
-    let should_downgrade = !can_workshop
-        && app.get_workshop()
-        && !data.profile_changing
-        && data.profile_error.is_empty();
+    data.can_test = can_test;
+    let refused = !may_use(&data, shown_profile(app));
+    data.profile_blocked = data.profile_changing || refused || !data.profile_error.is_empty();
+    let should_downgrade = refused && !data.profile_changing && data.profile_error.is_empty();
     app.set_main_data(data);
     sync_footer_server_label(app);
     should_downgrade
@@ -437,7 +465,7 @@ pub fn trigger_role_refresh(app: &AppWindow, state: Arc<LauncherAppState>, handl
         .await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             if apply_role_outcome(&app, &outcome) {
-                select_profile(&app, state, handle, false);
+                select_profile(&app, state, handle, ClientProfile::Game);
             }
         });
     });
@@ -455,7 +483,7 @@ pub fn trigger_pack_check(
     let generation = if silent {
         let data = app.get_main_data();
         if !app.get_show_main()
-            || !data.checked
+            || !(data.checked || data.test_off)
             || data.checking
             || data.launching
             || data.phase != "idle"
@@ -486,8 +514,9 @@ pub fn trigger_pack_check(
         if pack_check_gen().load(Ordering::Acquire) != generation {
             return;
         }
+        let test_off = matches!(&result, Err(error) if error.contains(TEST_SERVER_OFF));
         if let Err(error) = &result {
-            if silent {
+            if silent && !test_off {
                 return;
             }
             eprintln!("check_modpack_version: {error}");
@@ -500,6 +529,7 @@ pub fn trigger_pack_check(
             if !silent {
                 data.checking = false;
             }
+            data.test_off = test_off;
             match result {
                 Ok(version) => {
                     crate::update::apply_version_patch(&app, &version);
@@ -516,7 +546,10 @@ pub fn trigger_pack_check(
                     };
                     data.check_error = "".into();
                 }
-                Err(error) => data.check_error = error.into(),
+                Err(error) => {
+                    data.checked = data.checked && !test_off;
+                    data.check_error = error.into();
+                }
             }
             app.set_main_data(data);
             // Pack check done: a waiting invite retries now (Tauri
@@ -566,28 +599,29 @@ pub fn dirty_profile_switch_error() -> &'static str {
     )
 }
 
-/// Switch active profile (`Game` / `Workshop`), resyncing pack check, server status, and footer IP;
+/// Switch active profile, resyncing pack check, server status, and footer IP;
 /// on error revert `app.workshop` and surface `main_data.profile_error` + `Shell.command-error` (F16).
 pub fn select_profile(
     app: &AppWindow,
     state: Arc<LauncherAppState>,
     handle: Handle,
-    workshop: bool,
+    profile: ClientProfile,
 ) {
     if SUPPRESS_WORKSHOP_CHANGE.with(Cell::get) {
         return;
     }
     let form = app.global::<SettingsForm>();
     let mut main = app.get_main_data();
-    if workshop && !main.can_workshop {
-        set_workshop_quietly(app, form.get_data().workshop);
+    let current = form_profile(app);
+    if !may_use(&main, profile) {
+        show_profile(app, current);
         return;
     }
-    if form.get_data().workshop == workshop && main.profile_error.is_empty() {
+    if current == profile && main.profile_error.is_empty() {
         return;
     }
     if form.get_dirty() {
-        set_workshop_quietly(app, form.get_data().workshop);
+        show_profile(app, current);
         app.set_command_error(dirty_profile_switch_error().into());
         return;
     }
@@ -596,7 +630,7 @@ pub fn select_profile(
         || app.get_update_busy()
         || app.get_update_data().launching
     {
-        set_workshop_quietly(app, form.get_data().workshop);
+        show_profile(app, current);
         return;
     }
     form.set_blocked(true);
@@ -615,11 +649,6 @@ pub fn select_profile(
     let weak = app.as_weak();
     let spawn = handle.clone();
     spawn.spawn(async move {
-        let profile = if workshop {
-            ClientProfile::Workshop
-        } else {
-            ClientProfile::Game
-        };
         let result = settings::select_profile(&state, profile)
             .await
             .and_then(|value| serde_json::to_value(value).map_err(|e| e.to_string()));
@@ -627,8 +656,8 @@ pub fn select_profile(
             Ok(value) => {
                 crate::settings_tabs::apply_response(&app, &value);
                 set_committed_workshop_server(value["workshopServer"].as_str().unwrap_or_default());
-                let actual_workshop = value["activeProfile"] == "workshop";
-                set_workshop_quietly(&app, actual_workshop);
+                let actual = form_profile(&app);
+                show_profile(&app, actual);
                 app.global::<SettingsForm>().set_blocked(false);
                 app.set_command_error("".into());
                 *pending_profile_retry()
@@ -638,7 +667,7 @@ pub fn select_profile(
                 let mut data = app.get_main_data();
                 data.profile_changing = false;
                 data.profile_error = "".into();
-                data.profile_blocked = !data.can_workshop && actual_workshop;
+                data.profile_blocked = !may_use(&data, actual);
                 // Invalidate stale pack & server status from the previous profile
                 // (mirrors Tauri's invalidateModpackCheck() + MainScreen key={profile} remount).
                 data.checking = true;
@@ -649,6 +678,7 @@ pub fn select_profile(
                 data.latest = "...".into();
                 data.size = "—".into();
                 data.check_error = "".into();
+                data.test_off = false;
                 data.launch_error = "".into();
                 data.launch_stale = false;
                 data.online = false;
@@ -682,11 +712,10 @@ pub fn select_profile(
             Err(error) => {
                 let friendly = friendly_error(&error, ErrorContext::SelectProfile);
                 let form = app.global::<SettingsForm>();
-                let previous_workshop = form.get_data().workshop;
                 form.set_error(friendly.message.clone().into());
                 form.set_raw_error(friendly.raw.into());
                 form.set_blocked(false);
-                set_workshop_quietly(&app, previous_workshop);
+                show_profile(&app, form_profile(&app));
                 app.set_command_error(friendly.message.clone().into());
 
                 let mut data = app.get_main_data();
@@ -728,8 +757,12 @@ pub fn retry_pending_profile_if_idle(app: &AppWindow) {
     let Some((state, handle)) = session else {
         return;
     };
-    let workshop = target == ClientProfile::Workshop && app.get_main_data().can_workshop;
-    select_profile(app, state, handle, workshop);
+    let target = if may_use(&app.get_main_data(), target) {
+        target
+    } else {
+        ClientProfile::Game
+    };
+    select_profile(app, state, handle, target);
 }
 
 /// Re-check modpack and launcher updates when a game session exits to `Idle`.
@@ -870,13 +903,12 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
             crate::content::apply_cached_or_default(&app);
             crate::skin_upload::wire_upload(&app, settings_state.clone(), settings_handle.clone());
             app.set_username(settings["username"].as_str().unwrap_or_default().into());
-            let active_workshop = settings["activeProfile"] == "workshop";
+            let active = form_profile(&app);
             set_committed_workshop_server(settings["workshopServer"].as_str().unwrap_or_default());
-            set_workshop_quietly(&app, active_workshop);
+            show_profile(&app, active);
             let mut data = app.get_main_data();
-            data.profile_blocked = data.profile_changing
-                || (active_workshop && !data.can_workshop)
-                || !data.profile_error.is_empty();
+            data.profile_blocked =
+                data.profile_changing || !may_use(&data, active) || !data.profile_error.is_empty();
             app.set_main_data(data);
             sync_footer_server_label(&app);
             // Shell avatar follows the signed-in user like Tauri's Shell block.
@@ -1495,6 +1527,34 @@ mod tests {
         assert!(super::apply_role_outcome(&app, &revoked));
         assert_eq!(app.get_role(), "ИГРОК");
         assert!(!app.get_main_data().can_workshop);
+        assert!(app.get_main_data().profile_blocked);
+    }
+
+    #[test]
+    fn losing_the_tester_mark_leaves_the_test_server() {
+        use crate::stats::StatsOutcome;
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        let profile = |value: serde_json::Value| StatsOutcome {
+            data: Some(serde_json::json!({ "profile": value })),
+            saved_at: Some(1),
+            stale: false,
+            error: None,
+        };
+        let tester = profile(serde_json::json!({"role": null, "roles": ["tester"]}));
+        assert!(!super::apply_role_outcome(&app, &tester));
+        assert_eq!(app.get_role(), "ТЕСТИРОВЩИК");
+        super::show_profile(&app, super::ClientProfile::TestGame);
+        assert!(!super::apply_role_outcome(&app, &tester));
+
+        super::show_profile(&app, super::ClientProfile::TestWorkshop);
+        assert!(super::apply_role_outcome(&app, &tester));
+
+        let builder = profile(serde_json::json!({"role": "builder", "roles": ["builder"]}));
+        super::show_profile(&app, super::ClientProfile::Workshop);
+        assert!(!super::apply_role_outcome(&app, &builder));
+        super::show_profile(&app, super::ClientProfile::TestWorkshop);
+        assert!(super::apply_role_outcome(&app, &builder));
         assert!(app.get_main_data().profile_blocked);
     }
 

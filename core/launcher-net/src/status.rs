@@ -247,11 +247,11 @@ pub fn split_host_port(target: &str) -> (String, u16) {
     (host, if raknet.is_some() { 25565 } else { port })
 }
 
-pub fn ping(host: &str, port: u16) -> ServerStatus {
+fn offline(host: &str, port: u16) -> ServerStatus {
     let checked_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let offline = ServerStatus {
+    ServerStatus {
         online: false,
         rooms: None,
         game_available: None,
@@ -266,7 +266,22 @@ pub fn ping(host: &str, port: u16) -> ServerStatus {
         location_name: String::new(),
         server_latency_ms: None,
         checked_at,
-    };
+    }
+}
+
+/// Reachability and latency over the game's own RakNet port; it reports no player count.
+pub fn raknet_ping(host: &str, port: u16) -> ServerStatus {
+    let started = Instant::now();
+    let online = crate::tcp_fallback::raknet_reachable(host, port);
+    ServerStatus {
+        online,
+        server_latency_ms: online.then(|| started.elapsed().as_millis() as u64),
+        ..offline(host, port)
+    }
+}
+
+pub fn ping(host: &str, port: u16) -> ServerStatus {
+    let offline = offline(host, port);
     match query(host, port) {
         Ok((json, latency)) => ServerStatus {
             online: true,

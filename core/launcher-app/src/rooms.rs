@@ -45,13 +45,26 @@ pub fn select_room(
     pending: &PendingRoom,
     id: Option<String>,
 ) -> Result<(), String> {
-    if id.is_some() && state.config.blocking_read().active_profile != ClientProfile::Game {
-        return Err(tr!(
-            "Чтобы принять приглашение, выбери профиль «Игра».",
-            "Щоб прийняти запрошення, обери профіль «Гра».",
-            "Switch to the Game profile to accept the invite."
-        )
-        .into());
+    if id.is_some() {
+        match state.config.blocking_read().active_profile {
+            ClientProfile::Game => {}
+            ClientProfile::Workshop => {
+                return Err(tr!(
+                    "Чтобы принять приглашение, выбери профиль «Игра».",
+                    "Щоб прийняти запрошення, обери профіль «Гра».",
+                    "Switch to the Game profile to accept the invite."
+                )
+                .into());
+            }
+            ClientProfile::TestGame | ClientProfile::TestWorkshop => {
+                return Err(tr!(
+                    "Приглашение ведёт на основной сервер. Чтобы принять его, выключи тест.",
+                    "Запрошення веде на основний сервер. Щоб прийняти його, вимкни тест.",
+                    "The invite leads to the main server. Turn the test off to accept it."
+                )
+                .into());
+            }
+        }
     }
     if id.as_ref().is_some_and(|id| !valid_target(id)) {
         return Err(tr!(

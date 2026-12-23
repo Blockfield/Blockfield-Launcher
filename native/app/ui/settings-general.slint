@@ -8,8 +8,8 @@ export component SettingsGeneral inherits Rectangle {
     in property <string> username;
     private property <length> account-height: Math.max(50px, 40px + (SettingsForm.password-open ? 48px : 0px) + (SettingsForm.account-error != "" ? account-error.height + 8px : 0px) + (SettingsForm.password-changed ? 22px : 0px)) + 25px;
     private property <length> directory-height: 75px;
-    private property <length> workshop-height: SettingsForm.data.workshop ? 90px : 0px;
-    private property <length> tcp-height: SettingsForm.data.workshop ? 0px : 75px;
+    private property <length> workshop-height: SettingsForm.data.workshop && !SettingsForm.data.test ? 90px : 0px;
+    private property <length> tcp-height: SettingsForm.data.workshop || SettingsForm.data.test ? 0px : 75px;
     height: root.account-height + root.directory-height + root.workshop-height + root.tcp-height + 90px + 75px + 90px + 75px;
     private property <length> account-top-y: (SettingsForm.password-open || SettingsForm.account-error != "" || SettingsForm.password-changed) ? 0px : 5px;
     SettingRow {
@@ -31,17 +31,17 @@ export component SettingsGeneral inherits Rectangle {
     }
     SettingRow {
         y: root.account-height; width: parent.width; row-height: root.directory-height;
-        icon: @image-url("../assets/icons/folder.svg"); label: SettingsForm.data.workshop ? @tr("ПАПКА МАСТЕРСКОЙ") : @tr("ПАПКА ИГРЫ");
-        hint: SettingsForm.data.workshop ? [@tr("Настройки, клавиши, миры и логи"), @tr("мастерской хранятся отдельно от игры.")] : [@tr("Расположение всех игровых файлов и"), @tr("профилей игрока.")];
-        EditablePath { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: SettingsForm.data.workshop ? @tr("ПАПКА МАСТЕРСКОЙ") : @tr("ПАПКА ИГРЫ"); value <=> SettingsForm.data.game-dir; browse => { SettingsForm.browse("dir"); } }
+        icon: @image-url("../assets/icons/folder.svg"); label: SettingsForm.data.test ? @tr("ПАПКА ТЕСТА") : SettingsForm.data.workshop ? @tr("ПАПКА МАСТЕРСКОЙ") : @tr("ПАПКА ИГРЫ");
+        hint: SettingsForm.data.test ? [@tr("Файлы и настройки теста хранятся"), @tr("отдельно от основной игры.")] : SettingsForm.data.workshop ? [@tr("Настройки, клавиши, миры и логи"), @tr("мастерской хранятся отдельно от игры.")] : [@tr("Расположение всех игровых файлов и"), @tr("профилей игрока.")];
+        EditablePath { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: SettingsForm.data.test ? @tr("ПАПКА ТЕСТА") : SettingsForm.data.workshop ? @tr("ПАПКА МАСТЕРСКОЙ") : @tr("ПАПКА ИГРЫ"); value <=> SettingsForm.data.game-dir; browse => { SettingsForm.browse("dir"); } }
     }
-    if SettingsForm.data.workshop: SettingRow {
+    if root.workshop-height > 0px: SettingRow {
         y: root.account-height + root.directory-height; width: parent.width; row-height: root.workshop-height;
         icon: @image-url("../assets/icons/gamepad-2.svg"); label: @tr("АДРЕС МАСТЕРСКОЙ");
         hint: [@tr("Отдельный хост подключения к"), @tr("мастерской. Аккаунту нужен"), @tr("доступ к строительству.")];
         FormInput { y: (parent.height - 25px - self.height) / 2; width: parent.width - 284px; label: @tr("АДРЕС МАСТЕРСКОЙ"); placeholder: @tr("Хост или хост:порт"); value <=> SettingsForm.data.workshop-server; edited => { SettingsForm.edited(); } }
     }
-    if !SettingsForm.data.workshop: SettingRow {
+    if root.tcp-height > 0px: SettingRow {
         y: root.account-height + root.directory-height; width: parent.width; row-height: root.tcp-height;
         icon: @image-url("../assets/icons/wifi.svg"); label: @tr("ПОДКЛЮЧЕНИЕ ПО TCP");
         hint: [@tr("Обходит проблемы с UDP и VPN,"), @tr("если высокий пинг или обрывы.")];

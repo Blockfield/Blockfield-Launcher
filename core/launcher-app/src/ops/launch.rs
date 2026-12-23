@@ -18,7 +18,7 @@
 use super::install::pack_phase_complete;
 use super::java::{java_runtime_ready, resolved_java_path, system_java_available};
 use super::pack_check::{
-    installed_pack, pack_base_url_for, recent_pack_for_launch, record_recent_pack,
+    fetch_pack, installed_pack, pack_base_url_for, recent_pack_for_launch, record_recent_pack,
 };
 use crate::rooms::PendingRoom;
 use crate::{EventSink, GameIdentity, LauncherAppState, LauncherEvent, PackState};
@@ -114,8 +114,7 @@ async fn fresh_pack_state(profile: ClientProfile) -> Result<PackState, String> {
     if let Some(recent) = recent_pack_for_launch(profile, &base) {
         return Ok(recent);
     }
-    let (info, meta, resolved_pack_url) =
-        launcher_net::pack::fetch_launcher_and_pack(&base).await?;
+    let (info, meta, resolved_pack_url) = fetch_pack(profile, &base).await?;
     let pack = PackState {
         profile,
         info,
@@ -166,8 +165,8 @@ fn launch_cross_check_server(
     game_leg_server: &str,
 ) -> String {
     match profile {
-        ClientProfile::Game => pack_server.unwrap_or_default().to_owned(),
         ClientProfile::Workshop => game_leg_server.to_owned(),
+        _ => pack_server.unwrap_or_default().to_owned(),
     }
 }
 
@@ -437,6 +436,7 @@ pub async fn launch_game(
             *state.pack.write().await = Some(fresh.clone());
             Some(fresh)
         }
+        Some(Err(error)) if config.active_profile.is_test() => return Err(error),
         Some(Err(error)) => {
             log::warn!("launch: pack manifest unreachable, using cached state: {error}");
             offline_pack_for_launch(cached_pack, config.active_profile)
@@ -561,7 +561,9 @@ async fn launch_with_identity_prefetched(
     let prefetched_game_leg = prefetched.game_leg;
     let game_leg_fut = async {
         match config.active_profile {
-            ClientProfile::Game => String::new(),
+            ClientProfile::Game | ClientProfile::TestGame | ClientProfile::TestWorkshop => {
+                String::new()
+            }
             ClientProfile::Workshop => {
                 if pack.is_some() {
                     if let Some(leg) = prefetched_game_leg {
@@ -833,7 +835,15 @@ async fn launch_with_identity_prefetched(
         let _ = std::fs::remove_file(bridge_dir.join("room-request.json"));
     }
     let _ = std::fs::remove_file(bridge_dir.join("game-presence.json"));
-    let mut child = launcher_core::host_env::command(&java)
+    let mut command = launcher_core::host_env::command(&java);
+    if let Some(base) = pack
+        .as_ref()
+        .filter(|pack| pack.profile.is_test())
+        .and_then(|pack| pack.info.pack.strip_suffix("/pack.toml"))
+    {
+        command.env("BLOCKFIELD_PACK_URL", base);
+    }
+    let mut child = command
         .env("BLOCKFIELD_BRIDGE_DIR", &bridge_dir)
         .env("BLOCKFIELD_SERVER", quick_play.as_deref().unwrap_or(""))
         .args(&args)
@@ -1023,6 +1033,14 @@ mod tests {
         assert!(config
             .target("raknet;workshop.blockfield.pro:25566")
             .is_err());
+        assert_eq!(
+            launch_cross_check_server(
+                ClientProfile::TestWorkshop,
+                Some(workshop_pack_server),
+                game_leg_server
+            ),
+            workshop_pack_server
+        );
         assert_eq!(
             launch_cross_check_server(ClientProfile::Game, Some(game_leg_server), ""),
             game_leg_server

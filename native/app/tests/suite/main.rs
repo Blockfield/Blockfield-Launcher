@@ -22,4 +22,5 @@ mod d6_parity;
 mod init_failure;
 mod self_update_e2e;
 mod settings_backend;
+mod test_switch;
 mod uninstall_cleanup;

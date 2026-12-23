@@ -113,6 +113,7 @@ fn show_login(app: &AppWindow, mode: &str, set_password: bool, username: &str) {
         app.set_role(crate::backend::role_label(None).into());
         let mut data = app.get_main_data();
         data.can_workshop = false;
+        data.can_test = false;
         data.profile_blocked = false;
         data.profile_error = "".into();
         app.set_main_data(data);

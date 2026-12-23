@@ -1,5 +1,5 @@
 export struct SettingsData {
-    game-dir: string, java-path: string, workshop-server: string, workshop: bool,
+    game-dir: string, java-path: string, workshop-server: string, workshop: bool, test: bool,
     ram: int, max-ram: int, auto-update: bool, discord-presence: bool,
     hide-while-playing: bool, force-tcp: bool, pre-launch: string, post-exit: string, lang: string,
 }
@@ -25,6 +25,7 @@ export global SettingsForm {
     callback set-ram(float);
     callback browse(string);
     callback profile(bool);
+    callback test-server(bool);
     callback save();
     callback reset();
     callback change-password();

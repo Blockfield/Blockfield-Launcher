@@ -7,6 +7,7 @@ use launcher_core::{
     errors::{ErrorContext, friendly_error},
     validate::{clamp_ram_gb, ram_limit_gb},
 };
+use serde::Deserialize;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
@@ -34,12 +35,14 @@ fn current_lang() -> slint::SharedString {
 }
 
 pub fn apply_response(app: &AppWindow, value: &serde_json::Value) {
+    let profile = ClientProfile::deserialize(&value["activeProfile"]).unwrap_or_default();
     let max = ram_limit_gb(value["maxRamMb"].as_f64().unwrap_or(0.0));
     app.global::<SettingsForm>().set_data(SettingsData {
         game_dir: value["gameDir"].as_str().unwrap_or_default().into(),
         java_path: value["javaPath"].as_str().unwrap_or_default().into(),
         workshop_server: value["workshopServer"].as_str().unwrap_or_default().into(),
-        workshop: value["activeProfile"] == "workshop",
+        workshop: profile.is_workshop(),
+        test: profile.is_test(),
         ram: clamp_ram_gb(value["ramMb"].as_f64().unwrap_or(4096.0) / 1024.0, max) as i32,
         max_ram: max as i32,
         auto_update: value["autoUpdate"].as_bool().unwrap_or(true),
@@ -76,11 +79,7 @@ pub fn config_from_form(data: &SettingsData) -> Result<LauncherConfig, String> {
         .into());
     }
     Ok(LauncherConfig {
-        active_profile: if data.workshop {
-            ClientProfile::Workshop
-        } else {
-            ClientProfile::Game
-        },
+        active_profile: ClientProfile::new(data.workshop, data.test),
         workshop_server: data.workshop_server.to_string(),
         game_dir: data.game_dir.to_string(),
         java_path: data.java_path.to_string(),
@@ -195,7 +194,9 @@ pub fn wire(app: &AppWindow, core: Core) {
     app.global::<SettingsForm>().on_profile(move |workshop| {
         let Some(app) = weak.upgrade() else { return };
         if let Some((state, handle)) = &profile_core {
-            crate::backend::select_profile(&app, state.clone(), handle.clone(), workshop);
+            let test = app.global::<SettingsForm>().get_data().test;
+            let profile = ClientProfile::new(workshop, test);
+            crate::backend::select_profile(&app, state.clone(), handle.clone(), profile);
         } else {
             let form = app.global::<SettingsForm>();
             if form.get_data().workshop == workshop {
@@ -227,6 +228,20 @@ pub fn wire(app: &AppWindow, core: Core) {
             if app.get_active() == 1 {
                 app.invoke_update_retry();
             }
+        }
+    });
+    let weak = app.as_weak();
+    let test_core = core.clone();
+    app.global::<SettingsForm>().on_test_server(move |test| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut data = app.global::<SettingsForm>().get_data();
+        if let Some((state, handle)) = &test_core {
+            let profile = ClientProfile::new(data.workshop, test);
+            crate::backend::select_profile(&app, state.clone(), handle.clone(), profile);
+        } else {
+            data.test = test;
+            app.global::<SettingsForm>().set_data(data);
+            app.set_test_server(test);
         }
     });
     let weak = app.as_weak();

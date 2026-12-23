@@ -88,6 +88,7 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
             // stored username stays so the user can sign straight back in.
             app.set_role(crate::backend::role_label(None).into());
             data.can_workshop = false;
+            data.can_test = false;
             data.profile_blocked = false;
             data.profile_error = "".into();
             crate::auth::show_login_expired(app);
@@ -150,7 +151,7 @@ fn auto_join_target(app: &AppWindow) -> Option<slint::SharedString> {
         .lock()
         .unwrap()
         .clone()?;
-    if app.get_workshop() {
+    if app.get_workshop() || app.get_test_server() {
         return None;
     }
     let data = app.get_main_data();
