@@ -333,7 +333,7 @@ fn visual_password_alignment_and_login_firstrun_geometry_and_focus() {
         assert_eq!(app.get_login_username().as_str(), "NetherG");
     }
 
-    // Items 5 & 16: FirstRun hints wrap (>20px tall) and path inputs are editable at x≈625.
+    // Items 5 & 16: FirstRun hints stay on one line above an editable path input that spans the row.
     {
         let app = AppWindow::new().unwrap();
         let (_host, _activity) = wire_app(&app, Backend::Fixtures).unwrap();
@@ -346,8 +346,8 @@ fn visual_password_alignment_and_login_firstrun_geometry_and_focus() {
                 .next()
                 .expect("firstrun game dir hint");
         assert!(
-            dir_hint.size().height > 20.0,
-            "item 5: firstrun game dir hint must wrap onto 2 lines, got height {}",
+            dir_hint.size().height <= 20.0,
+            "item 5: firstrun game dir hint must fit one line, got height {}",
             dir_hint.size().height
         );
 
@@ -355,9 +355,14 @@ fn visual_password_alignment_and_login_firstrun_geometry_and_focus() {
             .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
             .expect("item 16: firstrun game dir must be an editable TextInput");
         assert!(
-            (dir_input.absolute_position().x - 637.0).abs() <= 2.5,
-            "item 16: firstrun game dir TextInput x ({}) must sit inside x=625 field",
+            (dir_input.absolute_position().x - 393.0).abs() <= 2.5,
+            "item 16: firstrun game dir TextInput x ({}) must sit under its label",
             dir_input.absolute_position().x
+        );
+        assert!(
+            dir_input.size().width >= 460.0,
+            "item 16: firstrun game dir TextInput width ({}) must show a whole default path",
+            dir_input.size().width
         );
     }
 }
