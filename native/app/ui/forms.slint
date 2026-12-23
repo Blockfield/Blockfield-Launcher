@@ -27,15 +27,18 @@ export component AuthHeader inherits VerticalLayout {
 
 // Two-column row matching Tauri Setting (28px icon box + 12px gap + 220px
 // label/wrapping-hint block + 24px gap = 284px, content fills the rest).
+// A stacked row puts the content under the label, so a long path fits whole.
 export component FieldRow inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <string> hint;
     in property <length> content-height: 40px;
     in property <bool> last: false;
+    in property <bool> stacked: false;
     private property <length> edge: Math.floor(1px / 1phx) * 1phx;
+    private property <length> label-width: root.stacked ? root.width - 40px : 220px;
     private property <length> label-stack-height: 20px + hint-text.preferred-height;
-    private property <length> body-height: Math.max(root.content-height, root.label-stack-height);
+    private property <length> body-height: root.stacked ? root.label-stack-height + 8px + root.content-height : Math.max(root.content-height, root.label-stack-height);
     height: root.body-height + 24px + (root.last ? 0px : root.edge);
     Rectangle {
         x: 0px;
@@ -58,7 +61,7 @@ export component FieldRow inherits Rectangle {
     Text {
         x: 40px;
         y: 12px;
-        width: 220px;
+        width: root.label-width;
         height: 16px;
         text: root.label;
         font-size: 11px;
@@ -69,16 +72,16 @@ export component FieldRow inherits Rectangle {
     hint-text := Text {
         x: 40px;
         y: 32px;
-        width: 220px;
+        width: root.label-width;
         text: root.hint;
         font-size: 11px;
         color: Tokens.muted-foreground;
         wrap: word-wrap;
     }
     Rectangle {
-        x: 284px;
-        y: 12px + (root.body-height - root.content-height) / 2;
-        width: parent.width - 284px;
+        x: root.stacked ? 40px : 284px;
+        y: root.stacked ? 12px + root.label-stack-height + 8px : 12px + (root.body-height - root.content-height) / 2;
+        width: parent.width - self.x;
         height: root.content-height;
         @children
     }
