@@ -154,6 +154,7 @@ export component FirstRunScreen inherits Rectangle {
                     icon: @image-url("../assets/icons/folder.svg");
                     label: @tr("ПАПКА ИГРЫ");
                     hint: @tr("Рекомендуемая папка, можно изменить.");
+                    stacked: true;
                     AuthPathField {
                         width: 100%;
                         label: @tr("Папка игры");
@@ -165,6 +166,7 @@ export component FirstRunScreen inherits Rectangle {
                     icon: @image-url("../assets/icons/coffee.svg");
                     label: @tr("СРЕДА JAVA");
                     hint: @tr("Необязательно: лаунчер выберет Java сам.");
+                    stacked: true;
                     AuthPathField {
                         width: 100%;
                         label: "Java";

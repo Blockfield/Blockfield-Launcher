@@ -287,7 +287,7 @@ pub fn apply_login(app: &AppWindow, variant: &str) -> Result<(), String> {
 pub fn apply_firstrun(app: &AppWindow) -> Result<(), String> {
     app.set_show_main(false);
     app.set_show_login(false);
-    app.set_firstrun_game_dir("/home/operator/.blockfield".into());
+    app.set_firstrun_game_dir("/var/home/operator/.local/share/blockfield-test/game".into());
     app.set_firstrun_java_path("".into());
     app.set_firstrun_ram(4);
     app.set_firstrun_maxram(16);
