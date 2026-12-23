@@ -44,7 +44,7 @@ pub async fn select_profile(
     Ok(settings_response(current.active()))
 }
 
-/// Saves the launcher language and points both game folders' `options.txt` at it.
+/// Saves the launcher language and points `options.txt` in every game folder at it.
 /// Errors are reported per step; a missing options file is seeded on first launch instead.
 pub fn save_language(state: &LauncherAppState, lang: launcher_core::i18n::Lang) -> Vec<String> {
     let mut errors = Vec::new();
@@ -53,7 +53,7 @@ pub fn save_language(state: &LauncherAppState, lang: launcher_core::i18n::Lang) 
     if let Err(error) = launcher_core::config::save_config(&state.app_data_dir, &config) {
         errors.push(format!("launcher config: {error}"));
     }
-    for dir in [&config.game_dir, &config.workshop_game_dir] {
+    for dir in config.game_dirs() {
         if !dir.is_empty() {
             if let Err(error) = super::launch::set_game_language(Path::new(dir), lang.game_code()) {
                 errors.push(format!("{dir}/options.txt: {error}"));

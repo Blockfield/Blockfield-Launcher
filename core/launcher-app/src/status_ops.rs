@@ -30,13 +30,13 @@ async fn resolve_probe_target(
     // stays a launch-time guard.
     let target = match config.active_profile {
         ClientProfile::Workshop => config.workshop_probe_target()?,
-        ClientProfile::Game => {
+        ClientProfile::Game | ClientProfile::TestGame | ClientProfile::TestWorkshop => {
             let game_target = match state
                 .pack
                 .read()
                 .await
                 .as_ref()
-                .filter(|pack| pack.profile == ClientProfile::Game)
+                .filter(|pack| pack.profile == config.active_profile)
             {
                 Some(pack) => pack.info.server.clone(),
                 None => pack::fetch_launcher_info(&base).await?.server,
@@ -48,17 +48,31 @@ async fn resolve_probe_target(
             ))?
         }
     };
-    let (host, port) = status::split_host_port(&target);
+    let (host, port) = if config.active_profile.is_test() {
+        status::split_host_port(target.trim_start_matches("raknet;"))
+    } else {
+        status::split_host_port(&target)
+    };
     Ok((host, port, base, config.active_profile))
 }
 
-/// Lightweight TCP SLP probe without `/api/rooms` or IP geolocation lookups.
+/// The test server shares its address with production, whose proxy answers TCP there,
+/// so only the RakNet port the game connects to tells whether the test server is up.
+fn probe(profile: ClientProfile, host: &str, port: u16) -> ServerStatus {
+    if profile.is_test() {
+        status::raknet_ping(host, port)
+    } else {
+        status::ping(host, port)
+    }
+}
+
+/// Lightweight probe without `/api/rooms` or IP geolocation lookups.
 pub async fn server_ping(
     state: &LauncherAppState,
     pack_base: &str,
 ) -> Result<ServerStatus, String> {
-    let (host, port, _, _) = resolve_probe_target(state, pack_base).await?;
-    tokio::task::spawn_blocking(move || status::ping(&host, port))
+    let (host, port, _, profile) = resolve_probe_target(state, pack_base).await?;
+    tokio::task::spawn_blocking(move || probe(profile, &host, port))
         .await
         .map_err(|e| format!("status task failed: {e}"))
 }
@@ -70,7 +84,7 @@ pub async fn server_status(
     let (host, port, base, active_profile) = resolve_probe_target(state, pack_base).await?;
     let ping_host = host.clone();
     let (status, (region_code, location_name), rooms) = tokio::join!(
-        tokio::task::spawn_blocking(move || status::ping(&ping_host, port)),
+        tokio::task::spawn_blocking(move || probe(active_profile, &ping_host, port)),
         status::locate(&host, port),
         async {
             if active_profile == ClientProfile::Game

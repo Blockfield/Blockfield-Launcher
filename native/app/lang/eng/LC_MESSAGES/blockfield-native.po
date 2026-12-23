@@ -758,3 +758,39 @@ msgstr "when ping spikes or drops."
 
 msgid "Подключаться к серверу по TCP"
 msgstr "Connect to the server over TCP"
+
+msgid "ТЕСТ"
+msgstr "TEST"
+
+msgid "Тестовый сервер"
+msgstr "Test server"
+
+msgid "ТЕСТОВЫЙ СЕРВЕР"
+msgstr "TEST SERVER"
+
+msgid "ВЫКЛЮЧЕН"
+msgstr "OFF"
+
+msgid "ПАПКА ТЕСТА"
+msgstr "TEST FOLDER"
+
+msgid "ПОДГОТОВКА ТЕСТА"
+msgstr "PREPARING THE TEST"
+
+msgid "Файлы и настройки теста хранятся"
+msgstr "Test files and settings are kept"
+
+msgid "отдельно от основной игры."
+msgstr "apart from the main game."
+
+msgid "Версия до выпуска. Возможны ошибки, а сервер могут перезапустить или выключить без предупреждения."
+msgstr "An unreleased version. Expect bugs; the server may restart or go off without warning."
+
+msgid "Есть приглашение на основной сервер. Чтобы войти, выключи тест."
+msgstr "There's an invite to the main server. Turn the test off to join."
+
+msgid "Войти могут участники мастерской. Карты скопированы с основного сервера, правки там не появятся."
+msgstr "Workshop members can join. Maps are copied from the main server; edits won't appear there."
+
+msgid "Список матчей открывается в игре, на планшете. Карты и настройки скопированы с основного сервера."
+msgstr "The match list opens in the game, on the tablet. Maps and settings are copied from the main server."

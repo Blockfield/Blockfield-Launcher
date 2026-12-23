@@ -150,7 +150,7 @@ fn auto_join_target(app: &AppWindow) -> Option<slint::SharedString> {
         .lock()
         .unwrap()
         .clone()?;
-    if app.get_workshop() {
+    if app.get_workshop() || app.get_test_server() {
         return None;
     }
     let data = app.get_main_data();

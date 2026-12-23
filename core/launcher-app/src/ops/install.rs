@@ -576,10 +576,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
     if let Ok(Some(java_exe)) = &java_res {
         let java_path = java_exe.to_string_lossy().to_string();
         let mut cfg = state.config.write().await;
-        match config.active_profile {
-            ClientProfile::Game => cfg.java_path = java_path.clone(),
-            ClientProfile::Workshop => cfg.workshop_java_path = java_path.clone(),
-        }
+        cfg.set_active_java(java_path.clone());
         config.java_path = java_path.clone();
         let _ = launcher_core::config::save_config(&state.app_data_dir, &cfg);
         log::info!("Java installed, path saved: {java_path}");

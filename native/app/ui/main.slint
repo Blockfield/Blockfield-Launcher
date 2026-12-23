@@ -16,7 +16,7 @@ export struct MainData {
     server-address: string, server-ip-fallback: string,
     operation-name: string, season: string, description: string, server-name: string,
     installed: string, latest: string, size: string, checked: bool, checking: bool,
-    needs-setup: bool, needs-update: bool, check-error: string,
+    needs-setup: bool, needs-update: bool, check-error: string, test-off: bool,
     phase: string, launching: bool, launch-status: string, progress: int, launch-error: string, launch-stale: bool,
     can-workshop: bool, profile-changing: bool, profile-blocked: bool, profile-error: string, pending-room: bool,
 }
@@ -79,6 +79,7 @@ export component MainScreen inherits Rectangle {
     in property <[Room]> rooms;
     in property <[string]> room-names;
     in-out property <bool> workshop: false;
+    in property <bool> test-server: false;
     in-out property <int> room-index: 0;
     in-out property <int> details-view: 0;
     in-out property <string> room-message;
@@ -94,17 +95,17 @@ export component MainScreen inherits Rectangle {
     private property <bool> game-busy: root.data.phase != "idle";
     private property <bool> disabled: !root.data.checked || root.data.checking || root.data.launching || root.game-busy || root.data.profile-changing || root.data.profile-blocked;
     private property <bool> room-disabled: root.data.launching || (root.data.phase != "running" && (root.data.checking || !root.data.checked || root.game-busy));
-    private property <bool> banner: root.room-message != "" || (root.workshop && root.data.pending-room);
+    private property <bool> banner: root.room-message != "" || ((root.workshop || root.test-server) && root.data.pending-room);
     private property <string> state-text: root.data.checking ? @tr("ПРОВЕРКА…") : root.data.check-error != "" ? @tr("НЕ ПРОВЕРЕН") : root.data.needs-setup ? (root.data.needs-update ? @tr("ДОСТУПНО ОБНОВЛЕНИЕ") : @tr("НУЖНА ПОДГОТОВКА")) : @tr("АКТУАЛЕН");
     private property <color> state-color: root.data.checking ? Tokens.secondary-foreground : root.data.check-error != "" || root.data.needs-setup ? Tokens.primary : Tokens.success;
-    private property <string> launch-label: root.game-busy ? (root.data.phase == "running" ? @tr("В ИГРЕ") : root.data.phase == "finishing" ? @tr("ЗАВЕРШЕНИЕ") : root.data.phase == "unknown" ? @tr("ПРОВЕРКА…") : @tr("ЗАПУСК")) : root.data.launching ? @tr("ЗАПУСК") : root.data.launch-error != "" ? @tr("ПОВТОРИТЬ") : root.data.checking ? "..." : root.data.check-error != "" ? @tr("НЕ ПРОВЕРЕН") : !root.data.checked ? "..." : root.data.needs-setup ? (root.data.needs-update ? @tr("ОБНОВИТЬ") : @tr("ПОДГОТОВИТЬ")) : root.workshop ? @tr("СТРОИТЬ") : @tr("ИГРАТЬ");
-    private property <string> launch-sub: root.data.phase == "running" ? @tr("Игра запущена") : root.data.phase == "finishing" ? @tr("Команды после выхода") : root.data.launching ? MainText.launch-sub(root.data.launch-status, root.data.progress) : root.data.launch-error != "" ? @tr("Подробности ниже") : root.data.checking ? @tr("ПРОВЕРКА…") : root.data.check-error != "" ? @tr("ПРОВЕРЬ ЕЩЁ РАЗ") : !root.data.checked ? @tr("ПРОВЕРКА…") : root.data.needs-setup ? (root.data.needs-update ? @tr("ДОСТУПНО ОБНОВЛЕНИЕ") : @tr("НУЖНА ПОДГОТОВКА")) : @tr("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ");
+    private property <string> launch-label: root.game-busy ? (root.data.phase == "running" ? @tr("В ИГРЕ") : root.data.phase == "finishing" ? @tr("ЗАВЕРШЕНИЕ") : root.data.phase == "unknown" ? @tr("ПРОВЕРКА…") : @tr("ЗАПУСК")) : root.data.launching ? @tr("ЗАПУСК") : root.data.launch-error != "" ? @tr("ПОВТОРИТЬ") : root.data.checking ? "..." : root.data.test-off ? @tr("ВЫКЛЮЧЕН") : root.data.check-error != "" ? @tr("НЕ ПРОВЕРЕН") : !root.data.checked ? "..." : root.data.needs-setup ? (root.data.needs-update ? @tr("ОБНОВИТЬ") : @tr("ПОДГОТОВИТЬ")) : root.workshop ? @tr("СТРОИТЬ") : @tr("ИГРАТЬ");
+    private property <string> launch-sub: root.data.phase == "running" ? @tr("Игра запущена") : root.data.phase == "finishing" ? @tr("Команды после выхода") : root.data.launching ? MainText.launch-sub(root.data.launch-status, root.data.progress) : root.data.launch-error != "" ? @tr("Подробности ниже") : root.data.checking ? @tr("ПРОВЕРКА…") : root.data.test-off ? @tr("ТЕСТОВЫЙ СЕРВЕР") : root.data.check-error != "" ? @tr("ПРОВЕРЬ ЕЩЁ РАЗ") : !root.data.checked ? @tr("ПРОВЕРКА…") : root.data.needs-setup ? (root.data.needs-update ? @tr("ДОСТУПНО ОБНОВЛЕНИЕ") : @tr("НУЖНА ПОДГОТОВКА")) : root.test-server ? @tr("ТЕСТОВЫЙ СЕРВЕР") : @tr("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ");
     background: Tokens.background;
     TopoBackdrop { x: 0px; y: 0px;}
     GridBackdrop { x: 0px; y: 0px;intensity: 0.5; }
     content := Rectangle {
         x: (parent.width - self.width) / 2; y: 20px; width: Math.min(1600px, parent.width) - 40px; height: parent.height - 40px;
-        operation := SmallLabel { x: 0px; y: 0px;height: 15px; text: @tr("ИГРА"); letter-spacing: 2.8px; }
+        operation := SmallLabel { x: 0px; y: 0px;height: 15px; text: root.test-server ? @tr("ТЕСТ") : @tr("ИГРА"); letter-spacing: 2.8px; }
         Rectangle { x: operation.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: parent.width - self.x; height: 1phx; background: Tokens.secondary; }
         summary := Rectangle { x: 0px;
             y: Tokens.line-height(15px, 1phx) + 12px; height: Math.max(Tokens.line-height(42.5px, 1phx) + 6px + 2 * Tokens.line-height(21.125px, 1phx), server.height);
@@ -115,7 +116,7 @@ export component MainScreen inherits Rectangle {
             }
             Text { x: 0px;
                 y: Tokens.line-height(42.5px, 1phx) + 6px; width: Math.min(620px, parent.width - 364px); height: 2 * Tokens.line-height(21.125px, 1phx);
-                text: root.workshop ? @tr("Строительство карт с отдельными настройками и папкой игры.") : (root.data.description != "" ? root.data.description : @tr("Командные матчи с захватом точек. Выбирай класс и снаряжение, занимай позиции и сохраняй билеты своей команды."));
+                text: root.test-server ? @tr("Версия до выпуска. Возможны ошибки, а сервер могут перезапустить или выключить без предупреждения.") : root.workshop ? @tr("Строительство карт с отдельными настройками и папкой игры.") : (root.data.description != "" ? root.data.description : @tr("Командные матчи с захватом точек. Выбирай класс и снаряжение, занимай позиции и сохраняй билеты своей команды."));
                 // Inter hhea ascent/descent are 1984/-494 at 2048 UPEM; avoid self font-metric binding recursion.
                 color: Tokens.secondary-foreground; font-size: 13px; wrap: word-wrap; line-height-factor: Tokens.line-height(21.125px, 1phx) / 13px * 2048 / 2478;
             }
@@ -130,12 +131,12 @@ export component MainScreen inherits Rectangle {
                         Rectangle { width: 6px; height: 15px;
                             StatusDot { x: 0px; y: 4.5px; pulse: root.data.online && MainMotion.enabled; tint: root.data.updating ? Tokens.primary : root.data.online ? Tokens.success : #e36a5d; }
                         }
-                        SmallLabel { text: root.data.maintenance != "" ? @tr("ТЕХРАБОТЫ") : root.data.updating ? @tr("ОБНОВЛЯЕТСЯ") : root.data.online ? @tr("ОНЛАЙН") : @tr("НЕДОСТУПЕН"); color: root.data.updating ? Tokens.primary : root.data.online ? Tokens.success : #e36a5d; letter-spacing: 1.6px; }
+                        SmallLabel { text: root.data.maintenance != "" ? @tr("ТЕХРАБОТЫ") : root.data.updating ? @tr("ОБНОВЛЯЕТСЯ") : root.data.online ? @tr("ОНЛАЙН") : root.data.test-off ? @tr("ВЫКЛЮЧЕН") : @tr("НЕДОСТУПЕН"); color: root.data.updating ? Tokens.primary : root.data.online ? Tokens.success : #e36a5d; letter-spacing: 1.6px; }
                     }
                 }
                 Image { x: 16px + 1phx; y: 20px + 1phx + Tokens.line-height(15px, 1phx) + (Tokens.line-height(19.5px, 1phx) - 14px) / 2; width: 14px; height: 14px; source: @image-url("../assets/icons/shield-check.svg"); colorize: Tokens.primary; }
-                Text { x: 38px + 1phx; y: 20px + 1phx + Tokens.line-height(15px, 1phx); height: Tokens.line-height(19.5px, 1phx); width: parent.width - 54px - 2phx; text: root.workshop ? @tr("Мастерская") : (root.data.server-name != "" ? root.data.server-name : @tr("BLOCKFIELD · ОСНОВНОЙ")); color: Tokens.neutral-100; font-size: 13px; letter-spacing: 2.34px; overflow: elide; }
-                SmallLabel { x: 16px + 1phx; y: 28px + 1phx + Tokens.line-height(15px, 1phx) + Tokens.line-height(19.5px, 1phx); height: Tokens.line-height(15px, 1phx); width: parent.width - 32px - 2phx; text: root.data.server-address != "" ? root.data.server-address : root.workshop ? @tr("Адрес в настройках профиля") : (root.data.server-ip-fallback != "" ? root.data.server-ip-fallback : "play.blockfield.pro"); letter-spacing: 0.8px; overflow: elide; }
+                Text { x: 38px + 1phx; y: 20px + 1phx + Tokens.line-height(15px, 1phx); height: Tokens.line-height(19.5px, 1phx); width: parent.width - 54px - 2phx; text: root.test-server ? @tr("Тестовый сервер") : root.workshop ? @tr("Мастерская") : (root.data.server-name != "" ? root.data.server-name : @tr("BLOCKFIELD · ОСНОВНОЙ")); color: Tokens.neutral-100; font-size: 13px; letter-spacing: 2.34px; overflow: elide; }
+                SmallLabel { x: 16px + 1phx; y: 28px + 1phx + Tokens.line-height(15px, 1phx) + Tokens.line-height(19.5px, 1phx); height: Tokens.line-height(15px, 1phx); width: parent.width - 32px - 2phx; text: root.data.server-address != "" ? root.data.server-address : root.test-server ? "" : root.workshop ? @tr("Адрес в настройках профиля") : (root.data.server-ip-fallback != "" ? root.data.server-ip-fallback : "play.blockfield.pro"); letter-spacing: 0.8px; overflow: elide; }
             }
         }
         play := GlowPanel { x: 0px;
@@ -203,7 +204,7 @@ export component MainScreen inherits Rectangle {
         }
         if root.banner: Rectangle { x: 0px;
             y: play.y + play.height + 8px; height: 18px;
-            Text { x: 0px; y: 0px;text: root.room-message != "" ? root.room-message : @tr("Есть приглашение в игру. Чтобы войти, выбери профиль «Игра»."); color: Tokens.secondary-foreground; font-size: 12px; }
+            Text { x: 0px; y: 0px;text: root.room-message != "" ? root.room-message : root.test-server ? @tr("Есть приглашение на основной сервер. Чтобы войти, выключи тест.") : @tr("Есть приглашение в игру. Чтобы войти, выбери профиль «Игра»."); color: Tokens.secondary-foreground; font-size: 12px; }
             if root.room-message != "": ActionArea { y: 0px;x: parent.width - 60px; width: 60px; height: 18px; label: @tr("Закрыть"); clicked => { root.room-message = ""; } Text { x: 0px; y: 0px;text: @tr("Закрыть"); color: Tokens.secondary-foreground; font-size: 12px; } }
         }
         details := Rectangle { x: 0px;
@@ -225,8 +226,9 @@ export component MainScreen inherits Rectangle {
                 }
                 body := Rectangle {
                     x: 16px; y: 56px + 1phx; width: parent.width - 32px; height: parent.height - 72px - 1phx;
-                    if root.details-view == 0 && root.workshop: Text { x: 0px; y: 0px; width: parent.width; text: @tr("Войти могут участники мастерской, пока открыта сессия. Адрес подключения задаётся в настройках этого профиля."); color: Tokens.secondary-foreground; font-size: 13px; wrap: word-wrap; line-height-factor: 1.625 * 2048 / 2478; }
-                    if root.details-view == 0 && !root.workshop: RoomList {
+                    if root.details-view == 0 && root.test-server: Text { x: 0px; y: 0px; width: parent.width; text: root.workshop ? @tr("Войти могут участники мастерской. Карты скопированы с основного сервера, правки там не появятся.") : @tr("Список матчей открывается в игре, на планшете. Карты и настройки скопированы с основного сервера."); color: Tokens.secondary-foreground; font-size: 13px; wrap: word-wrap; line-height-factor: 1.625 * 2048 / 2478; }
+                    if root.details-view == 0 && root.workshop && !root.test-server: Text { x: 0px; y: 0px; width: parent.width; text: @tr("Войти могут участники мастерской, пока открыта сессия. Адрес подключения задаётся в настройках этого профиля."); color: Tokens.secondary-foreground; font-size: 13px; wrap: word-wrap; line-height-factor: 1.625 * 2048 / 2478; }
+                    if root.details-view == 0 && !root.workshop && !root.test-server: RoomList {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         rooms: root.rooms;
                         room-names: root.room-names;

@@ -171,6 +171,7 @@ component LauncherActionButton inherits ActionArea {
 export component UpdateScreen inherits Rectangle {
     in property <UpdateData> data;
     in property <bool> workshop: false;
+    in property <bool> test-server: false;
     callback retry();
     callback cancel();
     callback launch();
@@ -207,7 +208,7 @@ export component UpdateScreen inherits Rectangle {
     GridBackdrop { x: 0px; y: 0px; intensity: 0.5; }
     content := Rectangle {
         x: (parent.width - self.width) / 2; y: 20px; width: Math.min(1600px, parent.width) - 40px; height: parent.height - 40px;
-        operation := SmallLabel { x: 0px; y: 0px; height: 15px; text: root.workshop ? @tr("ПОДГОТОВКА МАСТЕРСКОЙ") : @tr("ПОДГОТОВКА ИГРЫ"); letter-spacing: 2.8px; }
+        operation := SmallLabel { x: 0px; y: 0px; height: 15px; text: root.test-server ? @tr("ПОДГОТОВКА ТЕСТА") : root.workshop ? @tr("ПОДГОТОВКА МАСТЕРСКОЙ") : @tr("ПОДГОТОВКА ИГРЫ"); letter-spacing: 2.8px; }
         status-box := HorizontalLayout { x: parent.width - self.preferred-width; y: 0px; width: self.preferred-width; height: 15px; spacing: 8px; alignment: end;
             Rectangle { width: 6px; height: 15px;
                 StatusDot { x: 0px; y: 4.5px; tint: root.op-status-color; }
