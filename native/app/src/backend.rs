@@ -237,11 +237,17 @@ pub fn relabel_role(app: &AppWindow) {
     ROLE.with(|role| app.set_role(role_label(role.borrow().as_deref()).into()));
 }
 
-/// Extract `profile.role` from a `stats_player` payload.
-pub fn extract_player_role(data: Option<&serde_json::Value>) -> Option<String> {
-    data.and_then(|v| v.pointer("/profile/role"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
+/// `profile.roles` of a `stats_player` payload; a control plane without the list
+/// still names one role in `profile.role`.
+fn player_roles(data: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(profile) = data.and_then(|v| v.get("profile")) else {
+        return Vec::new();
+    };
+    let named = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    match profile.get("roles").and_then(|roles| roles.as_array()) {
+        Some(roles) => roles.iter().filter_map(named).collect(),
+        None => profile.get("role").and_then(named).into_iter().collect(),
+    }
 }
 
 /// Format footer `server-label` (`App.tsx:357`, `Shell.tsx:56-57,128`).
@@ -303,18 +309,12 @@ pub fn apply_role_outcome(app: &AppWindow, outcome: &crate::stats::StatsOutcome)
     if !outcome.stale && outcome.error.is_some() {
         return false;
     }
-    let role = extract_player_role(outcome.data.as_ref());
-    let tester = outcome
-        .data
-        .as_ref()
-        .and_then(|data| data.pointer("/profile/tester"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let can_test = has_test_access(role.as_deref(), tester);
-    let role = role.or_else(|| tester.then(|| "tester".to_string()));
-    let can_workshop = has_workshop_access(role.as_deref());
+    let roles = player_roles(outcome.data.as_ref());
+    let can_workshop = has_workshop_access(&roles);
+    let can_test = has_test_access(&roles);
+    let role = roles.into_iter().next();
     app.set_role(role_label(role.as_deref()).into());
-    ROLE.with(|cell| *cell.borrow_mut() = role.clone());
+    ROLE.with(|cell| *cell.borrow_mut() = role);
     let mut data = app.get_main_data();
     data.can_workshop = can_workshop;
     data.can_test = can_test;
@@ -1541,7 +1541,7 @@ mod tests {
             stale: false,
             error: None,
         };
-        let tester = profile(serde_json::json!({"role": null, "tester": true}));
+        let tester = profile(serde_json::json!({"role": null, "roles": ["tester"]}));
         assert!(!super::apply_role_outcome(&app, &tester));
         assert_eq!(app.get_role(), "ТЕСТИРОВЩИК");
         super::show_profile(&app, super::ClientProfile::TestGame);
@@ -1550,7 +1550,7 @@ mod tests {
         super::show_profile(&app, super::ClientProfile::TestWorkshop);
         assert!(super::apply_role_outcome(&app, &tester));
 
-        let builder = profile(serde_json::json!({"role": "builder", "tester": false}));
+        let builder = profile(serde_json::json!({"role": "builder", "roles": ["builder"]}));
         super::show_profile(&app, super::ClientProfile::Workshop);
         assert!(!super::apply_role_outcome(&app, &builder));
         super::show_profile(&app, super::ClientProfile::TestWorkshop);
