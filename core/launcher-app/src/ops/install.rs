@@ -323,6 +323,8 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         })
         .map_or(0, |j| j.size);
     state.downloader.add_grand_total(java_wire_bytes);
+    let pack_total = state.downloader.hold_total();
+    let runtime_total = state.downloader.hold_total();
     emit_status(
         &state.events,
         "setup",
@@ -361,6 +363,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
     let modpack_tracker = cancel_tracker.clone();
     let modpack_branch = async {
         let _guard = modpack_tracker.guard(BRANCH_MODPACK);
+        let pack_total = pack_total;
         if launcher_core::dev::freeze_pack() {
             log::warn!(
                 "dev: BLOCKFIELD_DEV_FREEZE_PACK is set, leaving {} untouched",
@@ -440,6 +443,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
             on_status: modpack_tracker.status_sink(BRANCH_MODPACK),
             on_progress: pack_progress_sink(&state.events),
             force_verify: false,
+            total_hold: Some(pack_total),
         })
         .await?;
 
@@ -532,6 +536,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         )
         .await?;
         state.downloader.add_grand_total(plan.total_bytes());
+        drop(runtime_total);
         if plan.needs_work() {
             let runtime_status = runtime_tracker.status_sink(BRANCH_RUNTIME);
             launcher_net::minecraft::execute_download_plan(
@@ -835,6 +840,7 @@ pub async fn verify_files(
             on_status: pack_status_sink(&state.events),
             on_progress: pack_progress_sink(&state.events),
             force_verify: true,
+            total_hold: Some(state.downloader.hold_total()),
         })
         .await?;
 

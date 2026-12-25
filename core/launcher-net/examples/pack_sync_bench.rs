@@ -465,6 +465,7 @@ async fn main() {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -486,6 +487,7 @@ async fn main() {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -507,6 +509,7 @@ async fn main() {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -540,6 +543,7 @@ async fn main() {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -560,6 +564,7 @@ async fn main() {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -580,6 +585,7 @@ async fn main() {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();

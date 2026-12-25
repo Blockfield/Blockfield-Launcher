@@ -520,6 +520,7 @@ pub async fn ensure_launch_dependencies(
 ) -> Result<(), String> {
     emit(status, "runtime", "Fetching version manifest", false);
     let plan = plan_launch_dependencies(game_dir, minecraft_version, loader_version_id).await?;
+    downloader.add_grand_total(plan.total_bytes());
     execute_download_plan(downloader, status, &plan).await
 }
 

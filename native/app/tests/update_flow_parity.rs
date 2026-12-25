@@ -99,33 +99,38 @@ fn test_f04_bridge_updates_update_screen() {
         data.mirror_speed, "12.4 МБ/с",
         "Review #10: DownloadMirror preserves fallback mirror_speed"
     );
-    assert_eq!(
-        data.speed, "—",
-        "Review #10: DownloadMirror resets live throughput speed"
-    );
 
     let mut progress = DownloadProgressPayload::files("mods/blockfield.jar".into(), 1, 4);
     progress.unit = ProgressUnit::Bytes;
-    progress.total_bytes_downloaded = 512;
-    progress.total_bytes_all = 2048;
+    progress.total_bytes_downloaded = 1024;
+    progress.total_bytes_all = 4096;
     bridge::apply(&app, LauncherEvent::DownloadProgress(progress));
     let data = app.get_update_data();
     assert_eq!(data.progress_unit, "bytes");
     assert_eq!(data.current_file, "mods/blockfield.jar");
-    assert_eq!(data.downloaded, "512 Б");
-    assert_eq!(data.total, "2 КБ");
-    assert_eq!(data.remaining, "3");
-    // Unified weighted scale: network transfer maps 0..100% into 15..85% (15 + 70 * 0.25 = 32.5).
-    assert!((data.progress - 32.5).abs() < 0.01);
+    assert_eq!(data.downloaded, "1 КБ");
+    assert_eq!(data.total, "4 КБ");
+    assert_eq!(data.remaining, "3 КБ");
+    // Unified weighted scale: network transfer maps 0..100% into 5..97% (5 + 92 * 0.25 = 28).
+    assert!((data.progress - 28.0).abs() < 0.01);
 
     bridge::apply(
         &app,
         LauncherAppState::status_event("runtime", "Подготовка Minecraft", false),
     );
     let data = app.get_update_data();
-    assert_eq!(data.step1, 2, "F04: runtime marks step1 done");
+    assert_eq!(data.step1, 1, "the pack is still downloading in parallel");
     assert_eq!(data.step2, 1, "F04: runtime activates step2");
     assert!(!data.can_cancel);
+    bridge::apply(
+        &app,
+        LauncherAppState::status_event(
+            "modpack",
+            launcher_app::ops::install::pack_ready_status(),
+            false,
+        ),
+    );
+    assert_eq!(app.get_update_data().step1, 2, "pack ready closes step1");
 }
 
 fn test_f04_default_update_data_matches_tauri() {

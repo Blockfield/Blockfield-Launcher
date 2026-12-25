@@ -658,8 +658,6 @@ async fn launch_with_identity_prefetched(
 
     let runtime_plan = {
         state.downloader.reset_cancel();
-        // Floor so the frontend always has a non-zero denominator for progress.
-        state.downloader.set_grand_total(16 * 1024 * 1024);
         emit_status(
             &state.events,
             "launch",
@@ -703,6 +701,7 @@ async fn launch_with_identity_prefetched(
                         .to_string(),
                 );
             }
+            state.downloader.add_grand_total(plan.total_bytes());
             if plan.needs_work() {
                 let launch_status = minecraft_status_sink(&state.events);
                 launcher_net::minecraft::execute_download_plan(
