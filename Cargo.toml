@@ -5,3 +5,7 @@ members = ["shared", "core/launcher-core", "core/launcher-net", "core/launcher-a
 [workspace.package]
 edition = "2021"
 rust-version = "1.90"
+
+[profile.dev.package]
+scrypt = { opt-level = 3 }
+salsa20 = { opt-level = 3 }
