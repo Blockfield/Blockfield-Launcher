@@ -2,8 +2,9 @@ import { Tokens } from "tokens.slint";
 import { ActionArea } from "controls.slint";
 import { PlayerHead } from "avatars.slint";
 import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
-import { MainMotion, Spinner } from "main-controls.slint";
-import { FormError } from "settings-inputs.slint";
+import { MainMotion, PageHeader, SectionHead, Spinner } from "main-controls.slint";
+import { FormButton, FormError } from "inputs.slint";
+import { ScrollArea } from "scroll.slint";
 
 export struct StatsRow {
     uuid: string,
@@ -39,11 +40,12 @@ export struct StatsFilter {
     label: string,
 }
 
-// Underline tab exactly like StatsScreen.tsx FilterGroup: h-8, 12px text,
-// 1px bottom rule, amber when current, dim otherwise.
 component StatsFilterButton inherits ActionArea {
     in property <bool> current;
     callback chosen();
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.current;
     height: 32px;
     width: Math.max(32px, filter-text.preferred-width);
     clicked => { root.chosen(); }
@@ -52,7 +54,7 @@ component StatsFilterButton inherits ActionArea {
         width: parent.width;
         height: parent.height - 1phx;
         text: root.label;
-        font-size: 12px;
+        font-size: Tokens.text-body;
         color: root.current || root.hovered ? Tokens.foreground : Tokens.muted-foreground;
         vertical-alignment: center;
         horizontal-alignment: center;
@@ -60,76 +62,33 @@ component StatsFilterButton inherits ActionArea {
     }
     Rectangle {
         x: 0px;
-        y: parent.height - 1phx;
+        y: parent.height - 1px;
         width: parent.width;
-        height: 1phx;
+        height: 2px;
         background: root.current ? Tokens.primary : transparent;
-    }
-}
-
-component StatsRefreshButton inherits ActionArea {
-    in property <bool> loading;
-    callback refresh();
-    width: 32px;
-    height: 32px;
-    clicked => { root.refresh(); }
-    border-width: 1phx;
-    border-color: root.hovered && root.enabled ? Tokens.ring : Tokens.border;
-    private property <color> tint: root.hovered && root.enabled ? Tokens.foreground : Tokens.secondary-foreground;
-    if root.loading: Spinner {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 13px;
-        height: 13px;
-        tint: root.tint;
-    }
-    if !root.loading: Image {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 13px;
-        height: 13px;
-        source: @image-url("../assets/icons/refresh-cw.svg");
-        colorize: root.tint;
-    }
-}
-
-component StatsPagerButton inherits ActionArea {
-    height: 32px;
-    width: Math.max(48px, pager-text.preferred-width + 24px);
-    opacity: root.enabled ? 1 : 0.55;
-    border-width: 1phx;
-    border-color: root.hovered && root.enabled ? Tokens.ring : Tokens.border;
-    pager-text := Text {
-        x: 0px;
-        width: parent.width;
-        height: parent.height;
-        text: root.label;
-        font-size: 11px;
-        color: root.hovered && root.enabled ? Tokens.foreground : Tokens.secondary-foreground;
-        vertical-alignment: center;
-        horizontal-alignment: center;
-        animate color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     }
 }
 
 component StatsSiteLink inherits ActionArea {
     callback opened();
-    height: 15px;
+    width: link-text.preferred-width + 17px;
+    height: 24px;
     clicked => { root.opened(); }
     Image {
         x: 0px;
-        y: 2px;
+        y: 6.5px;
         width: 11px;
         height: 11px;
         source: @image-url("../assets/icons/external-link.svg");
         colorize: root.hovered ? Tokens.primary : Tokens.secondary-foreground;
         animate colorize { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     }
-    Text {
+    link-text := Text {
         x: 17px;
+        y: 0px;
         height: parent.height;
         text: root.label;
-        font-size: 11px;
+        font-size: Tokens.text-small;
         color: root.hovered ? Tokens.primary : Tokens.secondary-foreground;
         vertical-alignment: center;
         animate color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
@@ -156,21 +115,20 @@ component StatsCell inherits Rectangle {
     out property <length> cell-h: Math.max(51px, 20px + lbl.preferred-height + val.preferred-height);
     background: Tokens.card;
     lbl := Text {
-        x: 12px;
+        x: 8px;
         y: 8px;
-        width: parent.width - 24px;
+        width: parent.width - 16px;
         text: root.label;
-        font-size: 9px;
-        letter-spacing: 1.44px;
+        font-size: Tokens.text-small;
         color: Tokens.muted-foreground;
         wrap: word-wrap;
     }
     val := Text {
-        x: 12px;
+        x: 8px;
         y: 8px + lbl.preferred-height + 4px;
-        width: parent.width - 24px;
+        width: parent.width - 16px;
         text: root.value;
-        font-size: 12px;
+        font-size: Tokens.text-body;
         color: Tokens.foreground;
         overflow: elide;
     }
@@ -225,47 +183,12 @@ export component StatsScreen inherits Rectangle {
     GridBackdrop { intensity: 0.4; }
 
     VerticalLayout {
-        x: 20px;
+        x: (parent.width - self.width) / 2;
         y: 20px;
-        width: parent.width - 40px;
+        width: Math.min(1600px, parent.width) - 40px;
         height: parent.height - 40px;
         spacing: 12px;
-
-        // Title row (StatsScreen.tsx:145-155): tightly left-aligned like Tauri's flex-wrap items-baseline gap-3.
-        title-row := HorizontalLayout {
-            height: 26px;
-            spacing: 12px;
-            Text {
-                horizontal-stretch: 0;
-                text: @tr("ТОП");
-                font-size: 26px;
-                font-weight: Tokens.weight-medium;
-                letter-spacing: 1.56px;
-                color: #fafafa;
-                vertical-alignment: center;
-            }
-            Text {
-                horizontal-stretch: 0;
-                text: @tr("ЛИДЕРБОРД");
-                font-size: 10px;
-                letter-spacing: 1.8px;
-                color: Tokens.muted-foreground;
-                vertical-alignment: bottom;
-            }
-            if root.board-stale: Text {
-                horizontal-stretch: 1;
-                // e2e hook only, no pixels change.
-                accessible-role: text;
-                accessible-label: root.board-stale-label;
-                text: root.board-stale-label;
-                font-size: 11px;
-                color: Tokens.primary;
-                vertical-alignment: bottom;
-                horizontal-alignment: left;
-                overflow: elide;
-            }
-            if !root.board-stale: Rectangle { horizontal-stretch: 1; }
-        }
+        PageHeader { title: @tr("ТОП"); note: @tr("ЛИДЕРБОРД"); detail: root.board-stale ? root.board-stale-label : ""; detail-warning: true; }
 
         // Filter bar (StatsScreen.tsx:157-185): bottom border sits flush under tabs so table starts at y=201.
         Rectangle {
@@ -307,15 +230,18 @@ export component StatsScreen inherits Rectangle {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Rectangle {
-                    width: 32px;
+                    width: refresh-button.width;
                     height: 36px;
-                    StatsRefreshButton {
+                    refresh-button := FormButton {
                         x: 0px;
                         y: 0px;
-                        label: @tr("Обновить статистику");
-                        loading: root.board-state == 0;
+                        compact: true;
+                        text: root.board-stale ? @tr("ПОВТОРИТЬ") : "";
+                        label: root.board-stale ? @tr("ПОВТОРИТЬ") : @tr("Обновить статистику");
+                        icon: @image-url("../assets/icons/refresh-cw.svg");
+                        busy: root.board-state == 0;
                         enabled: root.board-state != 0;
-                        refresh => { root.refresh(); }
+                        clicked => { root.refresh(); }
                     }
                 }
             }
@@ -353,12 +279,20 @@ export component StatsScreen inherits Rectangle {
                         y: 0px;
                         width: parent.width;
                         height: parent.height;
-                        FormError {
+                        board-failure := FormError {
                             x: 16px;
                             y: 16px;
                             width: parent.width - 32px;
                             message: @tr("Статистика недоступна. Попробуй позже.");
                             raw: root.board-error;
+                        }
+                        FormButton {
+                            x: 16px;
+                            y: board-failure.y + board-failure.height + 12px;
+                            compact: true;
+                            text: @tr("ПОВТОРИТЬ");
+                            icon: @image-url("../assets/icons/refresh-cw.svg");
+                            clicked => { root.refresh(); }
                         }
                     }
                     if root.board-state == 2: Rectangle {
@@ -371,7 +305,7 @@ export component StatsScreen inherits Rectangle {
                             y: 16px;
                             width: parent.width - 32px;
                             text: @tr("За этот период результатов ещё нет");
-                            font-size: 12px;
+                            font-size: Tokens.text-body;
                             color: Tokens.muted-foreground;
                             horizontal-alignment: center;
                         }
@@ -389,21 +323,20 @@ export component StatsScreen inherits Rectangle {
                             width: parent.width - 24px;
                             height: 31px;
                             spacing: 0px;
-                            Text { width: 62px; text: @tr("Место"); font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground; vertical-alignment: center; }
-                            Text { width: board.col-pool * 0.26; text: @tr("Игрок"); font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground; vertical-alignment: center; }
-                            Text { width: board.col-pool * 0.085; text: "MMR"; font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                            Text { width: board.col-pool * 0.123; text: @tr("Очки"); font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                            Text { width: board.col-pool * 0.159; text: "K/D"; font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                            Text { width: board.col-pool * 0.154; text: @tr("Захваты"); font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                            Text { width: board.col-pool * 0.219; text: @tr("Матчи / победы"); font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                            Text { width: 62px; text: @tr("Место"); font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; vertical-alignment: center; }
+                            Text { width: board.col-pool * 0.26; text: @tr("Игрок"); font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; vertical-alignment: center; }
+                            Text { width: board.col-pool * 0.085; text: "MMR"; font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                            Text { width: board.col-pool * 0.123; text: @tr("Очки"); font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                            Text { width: board.col-pool * 0.159; text: "K/D"; font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                            Text { width: board.col-pool * 0.154; text: @tr("Захваты"); font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                            Text { width: board.col-pool * 0.219; text: @tr("Матчи / победы"); font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; vertical-alignment: center; horizontal-alignment: right; }
                         }
                         Rectangle { x: 0px; y: 31px; width: parent.width; height: 1phx; background: Tokens.border; }
-                        flick := Flickable {
+                        flick := ScrollArea {
                             x: 0px;
                             y: 32px;
                             width: parent.width;
                             height: Math.max(0px, parent.height - 32px - parent.pager-h);
-                            content-width: self.width;
                             content-height: rows-layout.preferred-height;
                             rows-layout := VerticalLayout {
                                 x: 0px;
@@ -419,10 +352,11 @@ export component StatsScreen inherits Rectangle {
                                         width: parent.width - 24px;
                                         height: parent.height - 1phx;
                                         spacing: 0px;
-                                        Text { width: 62px; text: row.rank; font-size: 12px; color: Tokens.muted-foreground; vertical-alignment: center; }
+                                        Text { width: 62px; text: row.rank; font-size: Tokens.text-body; color: Tokens.muted-foreground; vertical-alignment: center; }
                                         player-btn := ActionArea {
                                             width: board.col-pool * 0.26;
                                             height: parent.height;
+                                            focus-offset: -2px;
                                             label: @tr("Профиль {} на сайте", row.name);
                                             clicked => { root.open-player(row.uuid); }
                                             HorizontalLayout {
@@ -439,7 +373,7 @@ export component StatsScreen inherits Rectangle {
                                                 Text {
                                                     horizontal-stretch: 1;
                                                     text: row.name;
-                                                    font-size: 12px;
+                                                    font-size: Tokens.text-body;
                                                     color: player-btn.hovered ? Tokens.primary : (row.own ? Tokens.foreground : Tokens.neutral-100);
                                                     vertical-alignment: center;
                                                     overflow: elide;
@@ -447,49 +381,50 @@ export component StatsScreen inherits Rectangle {
                                                 }
                                             }
                                         }
-                                        Text { width: board.col-pool * 0.085; text: row.mmr; font-size: 12px; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                                        Text { width: board.col-pool * 0.123; text: row.score; font-size: 12px; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                                        Text { width: board.col-pool * 0.159; text: row.kd; font-size: 12px; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                                        Text { width: board.col-pool * 0.154; text: row.captures; font-size: 12px; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
-                                        Text { width: board.col-pool * 0.219; text: row.battles; font-size: 12px; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                                        Text { width: board.col-pool * 0.085; text: row.mmr; font-size: Tokens.text-body; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                                        Text { width: board.col-pool * 0.123; text: row.score; font-size: Tokens.text-body; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                                        Text { width: board.col-pool * 0.159; text: row.kd; font-size: Tokens.text-body; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                                        Text { width: board.col-pool * 0.154; text: row.captures; font-size: Tokens.text-body; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
+                                        Text { width: board.col-pool * 0.219; text: row.battles; font-size: Tokens.text-body; color: row.own ? Tokens.foreground : Tokens.secondary-foreground; vertical-alignment: center; horizontal-alignment: right; }
                                     }
                                     Rectangle { x: 0px; y: parent.height - 1phx; width: parent.width; height: 1phx; background: Tokens.secondary; }
                                 }
                             }
                         }
-                        // Pager anchored to the table bottom (StatsScreen.tsx:253-275).
-                        if root.total > 0: Rectangle {
+                    }
+                    if root.total > 0 && root.board-state != 1: Rectangle {
+                        x: 0px;
+                        y: parent.height - 49px;
+                        width: parent.width;
+                        height: 49px;
+                        background: Tokens.chrome;
+                        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1phx; background: Tokens.border; }
+                        FormButton {
+                            x: 12px;
+                            y: 9px;
+                            compact: true;
+                            text: @tr("НАЗАД");
+                            enabled: root.has-prev;
+                            clicked => { if root.board-state != 0 { root.page-delta(-1); } }
+                        }
+                        Text {
                             x: 0px;
-                            y: parent.height - 49px;
+                            y: 1px;
                             width: parent.width;
-                            height: 49px;
-                            background: Tokens.chrome;
-                            Rectangle { x: 0px; y: 0px; width: parent.width; height: 1phx; background: Tokens.border; }
-                            StatsPagerButton {
-                                x: 12px;
-                                y: 9px;
-                                label: @tr("Назад");
-                                enabled: root.has-prev;
-                                clicked => { root.page-delta(-1); }
-                            }
-                            Text {
-                                x: 0px;
-                                y: 1px;
-                                width: parent.width;
-                                height: parent.height - 1px;
-                                text: @tr("Стр. {} из {} · игроков: {}", root.page, root.pages, root.total);
-                                font-size: 11px;
-                                color: Tokens.muted-foreground;
-                                vertical-alignment: center;
-                                horizontal-alignment: center;
-                            }
-                            StatsPagerButton {
-                                x: parent.width - self.width - 12px;
-                                y: 9px;
-                                label: @tr("Далее");
-                                enabled: root.has-next;
-                                clicked => { root.page-delta(1); }
-                            }
+                            height: parent.height - 1px;
+                            text: @tr("Стр. {} из {} · игроков: {}", root.page, root.pages, root.total);
+                            font-size: Tokens.text-small;
+                            color: Tokens.muted-foreground;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                        FormButton {
+                            x: parent.width - self.width - 12px;
+                            y: 9px;
+                            compact: true;
+                            text: @tr("ДАЛЕЕ");
+                            enabled: root.has-next;
+                            clicked => { if root.board-state != 0 { root.page-delta(1); } }
                         }
                     }
                 }
@@ -499,39 +434,27 @@ export component StatsScreen inherits Rectangle {
                     width: 300px;
                     clip: true;
                     background: Tokens.chrome;
-                    HorizontalLayout {
+                    SectionHead { x: 16px; y: 14px; width: parent.width - 32px; title: @tr("Ты"); code: root.self-rank-code; }
+                    self-scroll := ScrollArea {
                         x: 16px;
-                        y: 16px;
-                        width: parent.width - 32px;
-                        height: 12px;
-                        spacing: 12px;
-                        Rectangle { width: 6px; height: 12px; Rectangle { x: 0px; y: 3px; width: 6px; height: 6px; background: Tokens.primary; } }
-                        Text { horizontal-stretch: 0; text: @tr("Ты"); font-size: 10px; letter-spacing: 1.8px; color: Tokens.foreground; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; height: 12px; Rectangle { x: 0px; y: Math.floor(5.5px / 1phx) * 1phx; width: parent.width; height: 1phx; background: Tokens.secondary; } }
-                        Text { horizontal-stretch: 0; text: root.self-rank-code; font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
-                    }
-                    self-scroll := Flickable {
-                        x: 16px;
-                        y: 36px;
-                        width: parent.width - 32px;
-                        height: Math.max(0px, parent.height - 75px);
-                        interactive: false;
-                        content-width: self.width;
+                        y: 40px;
+                        width: parent.width - 20px;
+                        height: Math.max(0px, parent.height - 80px);
                         content-height: self-body.preferred-height;
                         self-body := VerticalLayout {
                             x: 0px;
                             y: 0px;
-                            width: self-scroll.width;
+                            width: self-scroll.width - 12px;
                             alignment: start;
                             spacing: 8px;
                             if root.self-state == 0: StatsSpin { vertical-stretch: 0; height: 96px; }
                             if root.self-state == 1: Text {
                                 text: @tr("Сыгранных матчей пока нет");
-                                font-size: 12px;
+                                font-size: Tokens.text-body;
                                 color: Tokens.muted-foreground;
                                 horizontal-alignment: center;
                             }
-                            if root.self-state == 2: FormError {
+                            if root.self-state == 2 && root.board-state != 1: FormError {
                                 width: parent.width;
                                 message: @tr("Твоя статистика недоступна.");
                                 raw: root.self-error;
@@ -539,12 +462,12 @@ export component StatsScreen inherits Rectangle {
                             if root.self-state == 3: VerticalLayout {
                                 alignment: start;
                                 spacing: 8px;
-                                if root.self-stale: Text {
+                                if root.self-stale && !root.board-stale: Text {
                                     // e2e hook only, no pixels change.
                                     accessible-role: text;
                                     accessible-label: root.self-stale-label;
                                     text: root.self-stale-label;
-                                    font-size: 11px;
+                                    font-size: Tokens.text-small;
                                     color: Tokens.primary;
                                     wrap: word-wrap;
                                 }
@@ -554,7 +477,7 @@ export component StatsScreen inherits Rectangle {
                                     PlayerHead { y: (parent.height - self.height) / 2; face: root.self-face; }
                                     Text {
                                         text: root.self-name;
-                                        font-size: 13px;
+                                        font-size: Tokens.text-brand;
                                         color: Tokens.neutral-100;
                                         vertical-alignment: center;
                                         overflow: elide;
@@ -592,19 +515,19 @@ export component StatsScreen inherits Rectangle {
                                 if root.rating.length > 0: VerticalLayout {
                                     alignment: start;
                                     spacing: 4px;
-                                    Text { text: @tr("Рейтинг"); font-size: 10px; letter-spacing: 1.8px; color: Tokens.muted-foreground; }
+                                    Text { text: @tr("Рейтинг"); font-size: Tokens.text-small; letter-spacing: Tokens.tracking-label; color: Tokens.muted-foreground; }
                                     VerticalLayout {
                                         alignment: start;
                                         spacing: 0px;
                                         for r in root.rating: HorizontalLayout {
                                             height: 18px;
                                             spacing: 8px;
-                                            Text { horizontal-stretch: 1; text: r.when; font-size: 11px; color: Tokens.muted-foreground; vertical-alignment: center; }
-                                            Text { text: r.after; font-size: 11px; color: Tokens.secondary-foreground; vertical-alignment: center; }
+                                            Text { horizontal-stretch: 1; text: r.when; font-size: Tokens.text-small; color: Tokens.muted-foreground; vertical-alignment: center; }
+                                            Text { text: r.after; font-size: Tokens.text-small; color: Tokens.secondary-foreground; vertical-alignment: center; }
                                             Text {
                                                 text: r.delta;
-                                                font-size: 11px;
-                                                color: r.up ? Tokens.success : #c98b8b;
+                                                font-size: Tokens.text-small;
+                                                color: r.up ? Tokens.success : Tokens.error;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -613,48 +536,30 @@ export component StatsScreen inherits Rectangle {
                                 if root.matches.length > 0: VerticalLayout {
                                     alignment: start;
                                     spacing: 4px;
-                                    Text { text: @tr("Последние матчи"); font-size: 10px; letter-spacing: 1.8px; color: Tokens.muted-foreground; }
+                                    Text { text: @tr("Последние матчи"); font-size: Tokens.text-small; letter-spacing: Tokens.tracking-label; color: Tokens.muted-foreground; }
                                     VerticalLayout {
                                         alignment: start;
                                         spacing: 0px;
                                         for m in root.matches: HorizontalLayout {
                                             height: 20px;
                                             spacing: 8px;
-                                            Text { horizontal-stretch: 1; text: m.when + " · " + m.mode; font-size: 11px; color: Tokens.muted-foreground; vertical-alignment: center; overflow: elide; }
+                                            Text { horizontal-stretch: 1; text: m.when + " · " + m.mode; font-size: Tokens.text-small; color: Tokens.muted-foreground; vertical-alignment: center; overflow: elide; }
                                             Text {
                                                 text: m.outcome;
-                                                font-size: 11px;
-                                                color: m.good ? Tokens.success : (m.bad ? #c98b8b : Tokens.muted-foreground);
+                                                font-size: Tokens.text-small;
+                                                color: m.good ? Tokens.success : (m.bad ? Tokens.error : Tokens.muted-foreground);
                                                 vertical-alignment: center;
                                             }
-                                            Text { text: m.kd; font-size: 11px; color: Tokens.secondary-foreground; vertical-alignment: center; }
+                                            Text { text: m.kd; font-size: Tokens.text-small; color: Tokens.secondary-foreground; vertical-alignment: center; }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    if self-body.preferred-height > self-scroll.height: Rectangle {
-                        x: parent.width - 8px;
-                        y: self-scroll.y + 2px;
-                        width: 4px;
-                        height: Math.max(1px, self-scroll.height - 4px);
-                        private property <length> max-scroll: Math.max(1px, self-body.preferred-height - self-scroll.height);
-                        private property <length> thumb-h: Math.max(20px, self.height * (self-scroll.height / Math.max(1px, self-body.preferred-height)));
-                        private property <float> ratio: Math.max(0, Math.min(1, -self-scroll.content-y / self.max-scroll));
-                        Rectangle {
-                            x: 0px;
-                            y: (parent.height - parent.thumb-h) * parent.ratio;
-                            width: 4px;
-                            height: parent.thumb-h;
-                            border-radius: 2px;
-                            background: Tokens.muted-border;
-                        }
-                    }
                     StatsSiteLink {
                         x: 16px;
-                        y: parent.height - 31px;
-                        width: parent.width - 32px;
+                        y: parent.height - 32px;
                         label: @tr("Открыть на сайте");
                         opened => { root.open-site(); }
                     }

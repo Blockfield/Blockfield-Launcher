@@ -51,6 +51,9 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
                 data.progress = -1;
             }
             game_became_idle = was_busy && status.phase == GamePhase::Idle;
+            if game_became_idle || status.phase == GamePhase::Running {
+                clear_room_message(app);
+            }
             game_exited = was_in_game && status.phase == GamePhase::Idle;
             crate::update::apply_game_status(app, &status);
             retry = true;
@@ -77,7 +80,6 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
             return;
         }
         LauncherEvent::RoomPending => {
-            data.pending_room = true;
             // A new invite re-arms the one-shot (Tauri `handledRoom.current =
             // null` on `room://pending` in src/app/components/MainScreen.tsx).
             *handled().lock().unwrap() = None;
@@ -94,6 +96,7 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
             crate::auth::show_login_expired(app);
         }
     }
+    data.pending_room = crate::main_ops::invite_waits();
     app.set_main_data(data);
     if game_became_idle {
         crate::backend::retry_pending_profile_if_idle(app);
@@ -176,6 +179,11 @@ fn auto_join_target(app: &AppWindow) -> Option<slint::SharedString> {
         "idle" if data.checked && !data.checking => Some(id.into()),
         _ => None,
     }
+}
+
+pub(crate) fn clear_room_message(app: &AppWindow) {
+    app.set_room_message("".into());
+    app.set_room_message_raw("".into());
 }
 
 fn percent(done: u64, total: u64) -> i32 {

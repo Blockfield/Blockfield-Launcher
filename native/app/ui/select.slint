@@ -13,6 +13,7 @@ export component MainSelect inherits Rectangle {
     in property <[string]> options;
     in-out property <int> selected: 0;
     in property <bool> enabled: true;
+    in property <length> focus-offset: 2px;
     out property <bool> open: popup.is-open;
     private property <int> active: 0;
     private property <string> search: "";
@@ -69,10 +70,10 @@ export component MainSelect inherits Rectangle {
             clicked => { keys.focus(); root.keyboard-focus = false; root.active = root.selected; if popup.is-open { popup.close(); } else { popup.show(); } }
         }
     }
-    if root.keyboard-focus && (keys.has-focus || popup.is-open): Rectangle { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-width: 2px; border-color: Tokens.primary; }
+    if root.keyboard-focus && (keys.has-focus || popup.is-open): Rectangle { x: -root.focus-offset - 2px; y: -root.focus-offset - 2px; width: root.width + 2 * root.focus-offset + 4px; height: root.height + 2 * root.focus-offset + 4px; border-width: 2px; border-color: Tokens.primary; }
     Text { y: 0px;
         x: 12px + 1phx; width: parent.width - 50px - 2 * 1phx; height: parent.height; text: root.options[root.selected];
-        color: Tokens.foreground; font-size: 14px; font-weight: Tokens.weight-medium; vertical-alignment: center; overflow: elide;
+        color: Tokens.foreground; font-size: Tokens.text-brand; font-weight: Tokens.weight-medium; vertical-alignment: center; overflow: elide;
     }
     Image {
         x: parent.width - 26px - 1phx; y: 9px; width: 14px; height: 14px;
@@ -106,7 +107,7 @@ export component MainSelect inherits Rectangle {
                 for option[index] in root.options: Rectangle {
                     x: 0px; y: index * 36px; width: popup-scroll.width; height: 36px;
                     background: root.active == index ? Tokens.border : transparent;
-                    Text { y: 0px; x: 8px; width: parent.width - 34px; height: parent.height; text: option; color: root.selected == index ? Tokens.primary : Tokens.secondary-foreground; font-size: 14px; vertical-alignment: center; overflow: elide; }
+                    Text { y: 0px; x: 8px; width: parent.width - 34px; height: parent.height; text: option; color: root.selected == index ? Tokens.primary : Tokens.secondary-foreground; font-size: Tokens.text-brand; vertical-alignment: center; overflow: elide; }
                     if root.selected == index: Image { x: parent.width - 22px; y: 11px; width: 14px; height: 14px; source: @image-url("../assets/icons/check.svg"); colorize: Tokens.primary; }
                     TouchArea { x: 0px; y: 0px; mouse-cursor: pointer; moved => { root.active = index; } clicked => { root.active = index; root.choose(); } }
                 }

@@ -118,6 +118,7 @@ fn save_result(app: &AppWindow, result: Result<(), String>) {
             let friendly = friendly_error(&error, ErrorContext::SettingsSave);
             form.set_error(friendly.message.into());
             form.set_raw_error(friendly.raw.into());
+            crate::unsaved::save_failed(app);
         }
     }
 }
@@ -223,7 +224,7 @@ pub fn wire(app: &AppWindow, core: Core) {
             *profile_snapshot.borrow_mut() = data;
             app.set_details_view(0);
             app.set_room_index(0);
-            app.set_room_message("".into());
+            crate::bridge::clear_room_message(&app);
             app.set_workshop(workshop);
             if app.get_active() == 1 {
                 app.invoke_update_retry();
@@ -278,6 +279,7 @@ pub fn wire(app: &AppWindow, core: Core) {
                     if ok {
                         crate::backend::set_committed_workshop_server(&saved_workshop_server);
                         crate::backend::on_settings_saved(&app, resync_state, resync_handle);
+                        crate::unsaved::save_succeeded(&app);
                     }
                 });
             });
@@ -287,10 +289,14 @@ pub fn wire(app: &AppWindow, core: Core) {
             } else {
                 Ok(())
             };
-            if result.is_ok() {
+            let ok = result.is_ok();
+            if ok {
                 *save_snapshot.borrow_mut() = data;
             }
             save_result(&app, result);
+            if ok {
+                crate::unsaved::save_succeeded(&app);
+            }
         }
     });
     let weak = app.as_weak();
@@ -338,6 +344,9 @@ pub fn wire(app: &AppWindow, core: Core) {
             let Some(app) = weak.upgrade() else { return };
             let form = app.global::<SettingsForm>();
             if form.get_account_busy() || (password_change && form.get_password().is_empty()) {
+                return;
+            }
+            if !password_change && crate::unsaved::defer_logout(&app) {
                 return;
             }
             let password = form.get_password().to_string();

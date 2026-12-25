@@ -30,6 +30,9 @@ msgstr "PNG 64×32. Optional."
 msgid "PNG 64×64. Без загрузки на сервере"
 msgstr "PNG 64×64. Until you upload one, the"
 
+msgid "{} ГБ"
+msgstr "{} GB"
+
 msgid "АДРЕС МАСТЕРСКОЙ"
 msgstr "WORKSHOP ADDRESS"
 
@@ -57,6 +60,9 @@ msgstr "Animated Minecraft skin; drag to rotate"
 msgid "Без команды"
 msgstr "No command"
 
+msgid "Без сохранения изменения пропадут."
+msgstr "Unsaved changes will be lost."
+
 msgid "Брифинг"
 msgstr "Briefing"
 
@@ -78,6 +84,9 @@ msgstr "ON"
 msgid "ВОЙТИ"
 msgstr "SIGN IN"
 
+msgid "ВОЙТИ В ЛОББИ"
+msgstr "JOIN LOBBY"
+
 msgid "ВХОД"
 msgstr "SIGN IN"
 
@@ -90,17 +99,23 @@ msgstr "SIGN OUT"
 msgid "ВЫКЛ"
 msgstr "OFF"
 
+msgid "ВЫКЛЮЧЕН"
+msgstr "OFF"
+
 msgid "Версия {} установлена. Перезапусти лаунчер."
 msgstr "Version {} installed. Restart the launcher."
 
-msgid "Войди в аккаунт Blockfield или создай новый. Никнейм станет твоим именем в игре."
-msgstr "Sign in to your Blockfield account or create one. Your nickname is your in-game name."
+msgid "Версия до выпуска. Возможны ошибки, а сервер могут перезапустить или выключить без предупреждения."
+msgstr "An unreleased version. Expect bugs; the server may restart or go off without warning."
 
-msgid "Войти в лобби"
-msgstr "Join lobby"
+msgid "Войди в аккаунт Blockfield."
+msgstr "Sign in to your Blockfield account."
 
 msgid "Войти могут участники мастерской, пока открыта сессия. Адрес подключения задаётся в настройках этого профиля."
 msgstr "Workshop members can join while a session is open. Set the server address in this profile's settings."
+
+msgid "Войти могут участники мастерской. Карты скопированы с основного сервера, правки там не появятся."
+msgstr "Workshop members can join. Maps are copied from the main server; edits won't appear there."
 
 msgid "Выбери комплект оружия, доступный твоему классу."
 msgstr "Pick a weapon kit available to your class."
@@ -123,14 +138,17 @@ msgstr "Runs before Minecraft. A failed"
 msgid "Выполняется после завершения"
 msgstr "Runs after the Minecraft process"
 
+msgid "ГБ"
+msgstr "GB"
+
 msgid "ГОТОВО"
 msgstr "DONE"
 
+msgid "ДАЛЕЕ"
+msgstr "NEXT"
+
 msgid "ДОСТУПНО ОБНОВЛЕНИЕ"
 msgstr "UPDATE AVAILABLE"
-
-msgid "Далее"
-msgstr "Next"
 
 msgid "Для скинов с узкими руками."
 msgstr "For skins with slim arms."
@@ -141,8 +159,14 @@ msgstr "Version {} available"
 msgid "Доступно для игры: 2–{} ГБ"
 msgstr "Available for the game: 2–{} GB"
 
+msgid "Есть несохранённые изменения"
+msgstr "Unsaved changes"
+
 msgid "Есть приглашение в игру. Чтобы войти, выбери профиль «Игра»."
 msgstr "You have a game invite. Switch to the Game profile to join."
+
+msgid "Есть приглашение на основной сервер. Чтобы войти, выключи тест."
+msgstr "There's an invite to the main server. Turn the test off to join."
 
 msgid "ЖУРНАЛ ОБНОВЛЕНИЯ"
 msgstr "UPDATE LOG"
@@ -159,11 +183,17 @@ msgstr "UPLOAD"
 msgid "ЗАГРУЗКА ОБНОВЛЕНИЯ"
 msgstr "DOWNLOADING UPDATE"
 
+msgid "ЗАГРУЗКА ОТМЕНЕНА"
+msgstr "DOWNLOAD CANCELLED"
+
 msgid "ЗАГРУЗКА ПАКА"
 msgstr "DOWNLOADING PACK"
 
 msgid "ЗАГРУЗКА…"
 msgstr "UPLOADING…"
+
+msgid "ЗАКРЫТЬ"
+msgstr "CLOSE"
 
 msgid "ЗАПУСК"
 msgstr "LAUNCHING"
@@ -203,6 +233,9 @@ msgstr "PLAYERS"
 
 msgid "ИДЁТ ОБНОВЛЕНИЕ"
 msgstr "UPDATE IN PROGRESS"
+
+msgid "ИДУТ ТЕХРАБОТЫ"
+msgstr "MAINTENANCE"
 
 msgid "ИСТОЧНИК"
 msgstr "SOURCE"
@@ -246,6 +279,9 @@ msgstr "Red: {}"
 msgid "Крупные файлы скачиваются дольше. Текущий файл, объём и источник — ниже."
 msgstr "Large files take longer. The current file, size and source are shown below."
 
+msgid "ЛАУНЧЕР НЕ ЗАПУСТИЛСЯ"
+msgstr "LAUNCHER DIDN'T START"
+
 msgid "ЛИДЕРБОРД"
 msgstr "LEADERBOARD"
 
@@ -270,8 +306,14 @@ msgstr "Matches / wins"
 msgid "Место"
 msgstr "Rank"
 
+msgid "НАЗАД"
+msgstr "BACK"
+
 msgid "НЕ ПРОВЕРЕН"
 msgstr "NOT CHECKED"
+
+msgid "НЕ СОХРАНЯТЬ"
+msgstr "DON'T SAVE"
 
 msgid "НЕДОСТУПЕН"
 msgstr "OFFLINE"
@@ -284,9 +326,6 @@ msgstr "NEW PASSWORD"
 
 msgid "НУЖНА ПОДГОТОВКА"
 msgstr "SETUP NEEDED"
-
-msgid "Назад"
-msgstr "Back"
 
 msgid "Настройки берутся из переменных окружения при запуске лаунчера"
 msgstr "Settings come from environment variables at launcher start"
@@ -306,11 +345,17 @@ msgstr "Optional: the launcher picks"
 msgid "Необязательно: лаунчер выберет Java сам."
 msgstr "Optional: the launcher picks Java automatically."
 
+msgid "Неофициальный продукт Minecraft. Не одобрен Mojang или Microsoft и не связан с ними."
+msgstr "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft."
+
 msgid "Нет аккаунта? Зарегистрироваться"
 msgstr "No account? Sign up"
 
 msgid "Никнейм в игре. Пароль нужен для"
 msgstr "In-game nickname. The password signs"
+
+msgid "Никнейм станет твоим именем в игре."
+msgstr "Your nickname becomes your in-game name."
 
 msgid "Новые версии проверяются при запуске лаунчера. Установка — только по твоей команде."
 msgstr "New versions are checked when the launcher starts. Installation starts when you choose."
@@ -324,8 +369,14 @@ msgstr "BROWSE"
 msgid "ОБНОВИТЬ"
 msgstr "UPDATE"
 
+msgid "ОБНОВЛЕНИЕ ВЫПОЛНЯЕТСЯ"
+msgstr "UPDATING"
+
 msgid "ОБНОВЛЕНИЕ ПАКА"
 msgstr "PACK UPDATE"
+
+msgid "ОБНОВЛЕНИЯ"
+msgstr "UPDATES"
 
 msgid "ОБНОВЛЯЕТСЯ"
 msgstr "UPDATING"
@@ -339,17 +390,20 @@ msgstr "ONLINE"
 msgid "ОСТАЛОСЬ"
 msgstr "REMAINING"
 
+msgid "ОТКРЫТЬ НАСТРОЙКИ"
+msgstr "OPEN SETTINGS"
+
 msgid "ОТМЕНА"
 msgstr "CANCEL"
+
+msgid "ОТМЕНИТЬ ИЗМЕНЕНИЯ"
+msgstr "DISCARD CHANGES"
 
 msgid "ОШИБКА"
 msgstr "ERROR"
 
 msgid "Обновить статистику"
 msgstr "Refresh stats"
-
-msgid "Обновление выполняется"
-msgstr "Updating"
 
 msgid "Обновление завершено."
 msgstr "Update complete."
@@ -359,6 +413,9 @@ msgstr "Launcher update"
 
 msgid "Обновление не завершилось"
 msgstr "The update failed"
+
+msgid "Обходит проблемы с UDP и VPN,"
+msgstr "Bypasses UDP and VPN issues"
 
 msgid "Ожидание подключения…"
 msgstr "Waiting for connection…"
@@ -381,11 +438,20 @@ msgstr "Score"
 msgid "ПАК"
 msgstr "PACK"
 
+msgid "ОТМЕНЕНО"
+msgstr "CANCELLED"
+
+msgid "ПАК НЕ ПРОВЕРЕН"
+msgstr "PACK NOT CHECKED"
+
 msgid "ПАПКА ИГРЫ"
 msgstr "GAME FOLDER"
 
 msgid "ПАПКА МАСТЕРСКОЙ"
 msgstr "WORKSHOP FOLDER"
+
+msgid "ПАПКА ТЕСТА"
+msgstr "TEST FOLDER"
 
 msgid "ПАРОЛЬ"
 msgstr "PASSWORD"
@@ -399,6 +465,9 @@ msgstr "FIRST LAUNCH"
 msgid "ПЕРЕД ЗАПУСКОМ"
 msgstr "BEFORE LAUNCH"
 
+msgid "ПЕРЕЗАПУСТИТЬ ЛАУНЧЕР"
+msgstr "RESTART LAUNCHER"
+
 msgid "ПИНГ"
 msgstr "PING"
 
@@ -411,11 +480,17 @@ msgstr "BY ACCOUNT"
 msgid "ПОВТОРИТЬ"
 msgstr "RETRY"
 
+msgid "ПОВТОРИТЬ ЗАПУСК"
+msgstr "RETRY LAUNCH"
+
 msgid "ПОВТОРИТЬ ОБНОВЛЕНИЕ"
 msgstr "RETRY THE UPDATE"
 
 msgid "ПОДГОТОВИТЬ"
 msgstr "SET UP"
+
+msgid "ПОДГОТОВКА"
+msgstr "PREPARING"
 
 msgid "ПОДГОТОВКА MINECRAFT"
 msgstr "PREPARING MINECRAFT"
@@ -426,14 +501,26 @@ msgstr "PREPARING GAME"
 msgid "ПОДГОТОВКА МАСТЕРСКОЙ"
 msgstr "PREPARING WORKSHOP"
 
+msgid "ПОДГОТОВКА ТЕСТА"
+msgstr "PREPARING THE TEST"
+
 msgid "ПОДКЛЮЧЕНИЕ К СЕРВЕРУ"
 msgstr "CONNECT TO SERVER"
+
+msgid "ПОДКЛЮЧЕНИЕ ПО TCP"
+msgstr "TCP CONNECTION"
 
 msgid "ПОСЛЕ ВЫХОДА ИЗ ИГРЫ"
 msgstr "AFTER THE GAME EXITS"
 
 msgid "ПОСЛЕДНИЙ"
 msgstr "LATEST"
+
+msgid "ПРОВЕРИТЬ ОБНОВЛЕНИЯ"
+msgstr "CHECK FOR UPDATES"
+
+msgid "ПРОВЕРИТЬ СНОВА"
+msgstr "CHECK AGAIN"
 
 msgid "ПРОВЕРИТЬ ФАЙЛЫ"
 msgstr "VERIFY FILES"
@@ -450,14 +537,14 @@ msgstr "VERIFYING FILES"
 msgid "ПРОВЕРКА…"
 msgstr "CHECKING…"
 
-msgid "ПРОВЕРЬ ЕЩЁ РАЗ"
-msgstr "CHECK AGAIN"
-
 msgid "ПРОГРЕСС"
 msgstr "PROGRESS"
 
 msgid "ПРОДОЛЖИТЬ"
 msgstr "CONTINUE"
+
+msgid "ПРОДОЛЖИТЬ ОБНОВЛЕНИЕ"
+msgstr "CONTINUE UPDATE"
 
 msgid "Память, ГБ"
 msgstr "Memory, GB"
@@ -468,14 +555,11 @@ msgstr "Game folder"
 msgid "Перезапуск лаунчера…"
 msgstr "Restarting the launcher…"
 
-msgid "Перезапустить лаунчер"
-msgstr "Restart launcher"
-
-msgid "Повторить"
-msgstr "Retry"
-
 msgid "Поддержка Blockfield в Discord"
 msgstr "Blockfield support on Discord"
+
+msgid "Подключаться к серверу по TCP"
+msgstr "Connect to the server over TCP"
 
 msgid "Подробности"
 msgstr "Details"
@@ -483,11 +567,17 @@ msgstr "Details"
 msgid "Подробности ниже"
 msgstr "Details below"
 
+msgid "Показать пароль"
+msgstr "Show password"
+
 msgid "Показывать активность в Discord"
 msgstr "Show activity in Discord"
 
 msgid "Показывать в Discord состояние игры,"
 msgstr "Show the game state, map and match"
+
+msgid "Политика конфиденциальности"
+msgstr "Privacy policy"
 
 msgid "Последние матчи"
 msgstr "Recent matches"
@@ -497,9 +587,6 @@ msgstr "Last checked: {}"
 
 msgid "Предыдущий матч"
 msgstr "Previous match"
-
-msgid "Проверить обновления"
-msgstr "Check for updates"
 
 msgid "Проверка обновлений…"
 msgstr "Checking for updates…"
@@ -546,11 +633,17 @@ msgstr "Rating"
 msgid "Рекомендуемая папка, можно изменить."
 msgstr "Recommended default; you can change it."
 
-msgid "СБРОС"
-msgstr "RESET"
-
 msgid "СЕРВЕР"
 msgstr "SERVER"
+
+msgid "СЕРВЕР НЕДОСТУПЕН"
+msgstr "SERVER UNAVAILABLE"
+
+msgid "СЕРВЕР ОБНОВЛЯЕТСЯ"
+msgstr "SERVER IS UPDATING"
+
+msgid "СКАЧАТЬ"
+msgstr "DOWNLOAD"
 
 msgid "СКИН"
 msgstr "SKIN"
@@ -569,6 +662,9 @@ msgstr "LOADOUT"
 
 msgid "СОСТОЯНИЕ"
 msgstr "STATE"
+
+msgid "СОСТОЯНИЕ ПАКА"
+msgstr "PACK STATUS"
 
 msgid "СОХРАНЕНИЕ…"
 msgstr "SAVING…"
@@ -603,14 +699,23 @@ msgstr "Blue: {}"
 msgid "Скрывать лаунчер во время игры"
 msgstr "Hide the launcher while playing"
 
+msgid "Скрыть пароль"
+msgstr "Hide password"
+
 msgid "Следующие точки захвата"
 msgstr "Next capture points"
 
 msgid "Следующий матч"
 msgstr "Next match"
 
+msgid "Сохранить изменения в настройках?"
+msgstr "Save changes in Settings?"
+
 msgid "Список матчей недоступен. Повтор автоматически."
 msgstr "Match list unavailable. Retrying automatically."
+
+msgid "Список матчей открывается в игре, на планшете. Карты и настройки скопированы с основного сервера."
+msgstr "The match list opens in the game, on the tablet. Maps and settings are copied from the main server."
 
 msgid "Статистика недоступна. Попробуй позже."
 msgstr "Stats are unavailable. Try again later."
@@ -627,6 +732,12 @@ msgstr "No matches played yet"
 msgid "ТЕКУЩИЙ ФАЙЛ"
 msgstr "CURRENT FILE"
 
+msgid "ТЕСТ"
+msgstr "TEST"
+
+msgid "ТЕСТОВЫЙ СЕРВЕР"
+msgstr "TEST SERVER"
+
 msgid "ТЕХРАБОТЫ"
 msgstr "MAINTENANCE"
 
@@ -642,8 +753,14 @@ msgstr "Your stats are unavailable."
 msgid "Текущая версия: {}"
 msgstr "Current version: {}"
 
+msgid "Тестовый сервер"
+msgstr "Test server"
+
 msgid "Ты"
 msgstr "You"
+
+msgid "УСТАНОВИТЬ {}"
+msgstr "INSTALL {}"
 
 msgid "УСТАНОВЛЕН"
 msgstr "INSTALLED"
@@ -660,11 +777,8 @@ msgstr "Have an account? Sign in"
 msgid "Уменьшить память"
 msgstr "Decrease memory"
 
-msgid "Установить {}"
-msgstr "Install {}"
-
-msgid "Установить обновление"
-msgstr "Install update"
+msgid "Условия использования"
+msgstr "Terms of use"
 
 msgid "Установка обновления…"
 msgstr "Installing the update…"
@@ -674,6 +788,9 @@ msgstr "Latest version installed"
 
 msgid "ФАЙЛЫ ПРОВЕРЕНЫ"
 msgstr "FILES VERIFIED"
+
+msgid "Файлы и настройки теста хранятся"
+msgstr "Test files and settings are kept"
 
 msgid "Хост или хост:порт"
 msgstr "Host or host:port"
@@ -687,8 +804,8 @@ msgstr "LAUNCH STEPS"
 msgid "ЯЗЫК"
 msgstr "LANGUAGE"
 
-msgid "таким ником."
-msgstr "skin with this nickname."
+msgid "аккаунта с таким ником."
+msgstr "account's skin for this nickname."
 
 msgid "входа в лаунчер."
 msgstr "you in to the launcher."
@@ -698,6 +815,9 @@ msgstr "building access."
 
 msgid "его раньше можно через ярлык"
 msgstr "Open it earlier from the launcher"
+
+msgid "если высокий пинг или обрывы."
+msgstr "when ping spikes or drops."
 
 msgid "игры."
 msgstr "starts."
@@ -717,8 +837,11 @@ msgstr "logs are kept apart from the game."
 msgid "мастерской. Аккаунту нужен"
 msgstr "workshop. The account needs"
 
-msgid "остаётся скин лицензионного аккаунта с"
-msgstr "server keeps the licensed account's"
+msgid "остаётся скин лицензионного"
+msgstr "server keeps the licensed"
+
+msgid "отдельно от основной игры."
+msgstr "apart from the main game."
 
 msgid "открытым."
 msgstr "open."
@@ -737,60 +860,3 @@ msgstr "The launcher has to stay"
 
 msgid "установленной сборки перед запуском"
 msgstr "build's files before the game"
-
-msgid "Политика конфиденциальности"
-msgstr "Privacy policy"
-
-msgid "Условия использования"
-msgstr "Terms of use"
-
-msgid "Неофициальный продукт Minecraft. Не одобрен Mojang или Microsoft и не связан с ними."
-msgstr "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft."
-
-msgid "ПОДКЛЮЧЕНИЕ ПО TCP"
-msgstr "TCP CONNECTION"
-
-msgid "Обходит проблемы с UDP и VPN,"
-msgstr "Bypasses UDP and VPN issues"
-
-msgid "если высокий пинг или обрывы."
-msgstr "when ping spikes or drops."
-
-msgid "Подключаться к серверу по TCP"
-msgstr "Connect to the server over TCP"
-
-msgid "ТЕСТ"
-msgstr "TEST"
-
-msgid "Тестовый сервер"
-msgstr "Test server"
-
-msgid "ТЕСТОВЫЙ СЕРВЕР"
-msgstr "TEST SERVER"
-
-msgid "ВЫКЛЮЧЕН"
-msgstr "OFF"
-
-msgid "ПАПКА ТЕСТА"
-msgstr "TEST FOLDER"
-
-msgid "ПОДГОТОВКА ТЕСТА"
-msgstr "PREPARING THE TEST"
-
-msgid "Файлы и настройки теста хранятся"
-msgstr "Test files and settings are kept"
-
-msgid "отдельно от основной игры."
-msgstr "apart from the main game."
-
-msgid "Версия до выпуска. Возможны ошибки, а сервер могут перезапустить или выключить без предупреждения."
-msgstr "An unreleased version. Expect bugs; the server may restart or go off without warning."
-
-msgid "Есть приглашение на основной сервер. Чтобы войти, выключи тест."
-msgstr "There's an invite to the main server. Turn the test off to join."
-
-msgid "Войти могут участники мастерской. Карты скопированы с основного сервера, правки там не появятся."
-msgstr "Workshop members can join. Maps are copied from the main server; edits won't appear there."
-
-msgid "Список матчей открывается в игре, на планшете. Карты и настройки скопированы с основного сервера."
-msgstr "The match list opens in the game, on the tablet. Maps and settings are copied from the main server."

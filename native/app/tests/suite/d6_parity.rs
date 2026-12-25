@@ -73,7 +73,7 @@ fn f07_stats_self_null_totals_and_totals_mmr_fallback() {
 }
 
 /// F21: Leaderboard uses server-returned `page` for pager & synthetic ranks,
-/// and both board/self errors render expandable `FormError` ("Подробности").
+/// and the shared board/self error renders one expandable `FormError` ("Подробности").
 #[test]
 fn f21_stats_server_page_and_error_detail() {
     let app = test_app();
@@ -105,7 +105,7 @@ fn f21_stats_server_page_and_error_detail() {
         "synthetic rank derives from server page 3: (3-1)*25 + 1 = 51"
     );
 
-    // ErrorDetail spoiler renders for both board and self errors.
+    // The same outage is shown once even when both requests fail.
     app.set_active(2);
     let err = stats::StatsOutcome {
         data: None,
@@ -120,8 +120,8 @@ fn f21_stats_server_page_and_error_detail() {
         .collect();
     assert_eq!(
         details.len(),
-        2,
-        "both board and self errors must expose expandable Подробности controls"
+        1,
+        "one failure must be reported once, with expandable Подробности"
     );
 }
 
@@ -156,6 +156,7 @@ fn f20_skin_editable_paths_and_upload_error_detail() {
     // Upload error exposes FormError with expandable raw detail.
     app.set_skin_error("Не удалось загрузить скин.".into());
     app.set_skin_raw_error("Drasl: 500 Internal Server Error".into());
+    app.show().unwrap();
     let details: Vec<_> = ElementHandle::find_by_accessible_label(&app, "Подробности")
         .filter(|el| el.accessible_role() != Some(AccessibleRole::Text))
         .collect();

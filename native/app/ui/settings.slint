@@ -1,12 +1,12 @@
 import { Tokens } from "tokens.slint";
-import { FocusControl } from "controls.slint";
-import { SettingRow, SettingsToggle, SettingsButton } from "settings-fields.slint";
+import { SettingRow } from "settings-fields.slint";
 import { SettingsGeneral } from "settings-general.slint";
 import { SettingsRuntime } from "settings-runtime.slint";
 import { SettingsCommands } from "settings-commands.slint";
 import { SettingsForm } from "settings-model.slint";
-import { EditablePath, FormButton, FormError } from "settings-inputs.slint";
-import { Spinner } from "main-controls.slint";
+import { PathField, FormButton, FormError, FormToggle } from "inputs.slint";
+import { PageHeader, Spinner } from "main-controls.slint";
+import { ScrollArea } from "scroll.slint";
 import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
 import { SkinPreview } from "../../skin3d/src/slint_preview.slint";
 import { LauncherUpdatePanel, LauncherUpdateData } from "update.slint";
@@ -14,95 +14,14 @@ import { DevPanel, DevData } from "dev.slint";
 import { LinkButton } from "forms.slint";
 import { LangSwitch, SiteLinks } from "lang.slint";
 
-component SettingsScroll inherits Rectangle {
-    in property <length> content-height;
-    private property <length> max-scroll: Math.max(0px, root.content-height - root.height);
-    private property <bool> scrollable: root.max-scroll > 0px;
-    private property <length> track-margin: 4px;
-    private property <length> track-height: Math.max(1px, root.height - 2 * root.track-margin);
-    private property <length> thumb-height: root.scrollable
-        ? Math.max(24px, root.track-height * (root.height / Math.max(1px, root.content-height)))
-        : 0px;
-    private property <length> thumb-travel: Math.max(1px, root.track-height - root.thumb-height);
-    private property <float> scroll-ratio: root.scrollable
-        ? Math.max(0, Math.min(1, -flick.content-y / root.max-scroll))
-        : 0;
-    clip: true;
-    flick := Flickable {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        content-width: self.width;
-        content-height: root.content-height;
-        interactive: false;
-        TouchArea {
-            x: 0px;
-            y: 0px;
-            width: parent.content-width;
-            height: Math.max(parent.height, parent.content-height);
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                    FocusControl.clear();
-                }
-            }
-        }
-        @children
-    }
-    if root.scrollable: Rectangle {
-        x: parent.width - 10px;
-        y: 0px;
-        width: 10px;
-        height: parent.height;
-        private property <length> drag-start-y;
-        private property <length> drag-start-viewport;
-        thumb := Rectangle {
-            x: 3px;
-            y: root.track-margin + root.thumb-travel * root.scroll-ratio;
-            width: 5px;
-            height: root.thumb-height;
-            border-radius: 2px;
-            background: sb-touch.pressed ? Tokens.ring : (sb-touch.has-hover ? Tokens.scroll-hover : Tokens.border);
-            border-width: 1phx;
-            border-color: sb-touch.pressed ? Tokens.primary : (sb-touch.has-hover ? Tokens.secondary-foreground : Tokens.scroll-border);
-        }
-        sb-touch := TouchArea {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
-            mouse-cursor: pointer;
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                    if self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height {
-                        parent.drag-start-y = self.mouse-y;
-                        parent.drag-start-viewport = flick.content-y;
-                    } else {
-                        let frac = Math.max(0, Math.min(1, (self.mouse-y - root.track-margin - root.thumb-height / 2) / root.thumb-travel));
-                        flick.content-y = -root.max-scroll * frac;
-                        parent.drag-start-y = self.mouse-y;
-                        parent.drag-start-viewport = flick.content-y;
-                    }
-                }
-            }
-            moved => {
-                if self.pressed {
-                    let dy = self.mouse-y - parent.drag-start-y;
-                    let next = parent.drag-start-viewport - root.max-scroll * (dy / root.thumb-travel);
-                    flick.content-y = Math.max(-root.max-scroll, Math.min(0px, next));
-                }
-            }
-        }
-    }
-}
-
 component SettingsTabButton inherits Rectangle {
     in property <string> label;
     in property <bool> current;
     in property <bool> focused;
     callback chosen();
-    // e2e hook only: exposes the tab to the Slint testing tree, no pixels change.
     accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
     accessible-label: root.label;
     accessible-action-default => { root.chosen(); }
     height: 44px;
@@ -113,9 +32,9 @@ component SettingsTabButton inherits Rectangle {
         width: parent.width;
         height: parent.height - 2px;
         text: root.label;
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 0.88px;
+        font-size: Tokens.text-body;
+        font-weight: Tokens.weight-medium;
+        letter-spacing: Tokens.tracking-tight;
         color: root.current ? Tokens.foreground : (press-touch.has-hover ? Tokens.foreground : Tokens.secondary-foreground);
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -167,7 +86,7 @@ export component SettingsScreen inherits Rectangle {
     callback install();
     callback restart();
     // WebKit floors CSS borders after zoom; phx preserves that at fractional DPI.
-    private property <length> edge: Math.floor(1px / 1phx) * 1phx;
+    private property <length> edge: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
     private property <length> label-leading: Math.floor(16.5px / 1phx) * 1phx;
     private property <length> hint-leading: Math.floor(15.125px / 1phx) * 1phx;
     private property <length> skin-row-height: root.label-leading + 3 * root.hint-leading + 28px + root.edge;
@@ -181,36 +100,14 @@ export component SettingsScreen inherits Rectangle {
         y: 20px;
         width: Math.min(1600px, parent.width) - 40px;
         height: parent.height - 40px;
-        title-text := Text {
-            x: 0px;
-            // Taller than the 26px line box so semibold ascenders (Й breve) are not
-            // clipped; symmetric around y13 keeps glyph and panel geometry fixed.
-            y: -4px;
-            height: 34px;
-            text: root.title;
-            font-size: 26px;
-            font-weight: 600;
-            letter-spacing: 1.56px;
-            color: #fafafa;
-            vertical-alignment: center;
-        }
-        Text {
-            x: title-text.preferred-width + 12px;
-            y: 0px;
-            height: 26px;
-            text: root.subtitle;
-            font-size: 10px;
-            letter-spacing: 1.8px;
-            color: Tokens.muted-foreground;
-            vertical-alignment: bottom;
-        }
+        PageHeader { x: 0px; y: 0px; width: parent.width; title: root.title; note: root.subtitle; }
         panel := Rectangle {
             x: 0px;
-            y: Math.floor(26px / 1phx) * 1phx + 16px;
+            y: 48px;
             width: parent.width;
             height: parent.height - self.y;
             background: Tokens.card;
-            border-width: Math.floor(1px / 1phx) * 1phx;
+            border-width: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
             border-color: Tokens.border;
             tabbar := Rectangle {
                 private property <bool> keyboard-focus: false;
@@ -260,17 +157,17 @@ export component SettingsScreen inherits Rectangle {
                 width: parent.width - 2 * root.edge;
                 height: actions.y - self.y;
                 clip: true;
-                if root.tab == 0: SettingsScroll {
+                if root.tab == 0: ScrollArea {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     content-height: general-page.height + 16px;
                     general-page := SettingsGeneral { x: 20px; y: 8px; width: parent.width - 40px; username: root.username; }
                 }
-                if root.tab == 1: SettingsScroll {
+                if root.tab == 1: ScrollArea {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     content-height: runtime-page.height + 16px;
                     runtime-page := SettingsRuntime { x: 20px; y: 8px; width: parent.width - 40px; }
                 }
-                if root.tab == 2: SettingsScroll {
+                if root.tab == 2: ScrollArea {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     content-height: commands-page.height + 16px;
                     commands-page := SettingsCommands { x: 20px; y: 8px; width: parent.width - 40px; }
@@ -290,14 +187,13 @@ export component SettingsScreen inherits Rectangle {
                             width: parent.width;
                             icon: @image-url("../assets/icons/shirt.svg");
                             label: @tr("СКИН");
-                            hint: [@tr("PNG 64×64. Без загрузки на сервере"), @tr("остаётся скин лицензионного аккаунта с"), @tr("таким ником.")];
+                            hint: [@tr("PNG 64×64. Без загрузки на сервере"), @tr("остаётся скин лицензионного"), @tr("аккаунта с таким ником.")];
                             row-height: root.skin-row-height;
-                            EditablePath {
+                            PathField {
                                 x: 0px;
                                 y: (parent.height - 24px - root.edge - self.height) / 2;
                                 width: parent.width - 284px;
                                 label: @tr("СКИН");
-                                marks-dirty: false;
                                 value <=> root.skin-path;
                                 edited => { root.skin-message = ""; }
                                 browse => { root.browse-skin(); }
@@ -310,12 +206,11 @@ export component SettingsScreen inherits Rectangle {
                             label: @tr("ПЛАЩ");
                             hint: [@tr("PNG 64×32. Необязательно.")];
                             row-height: root.cape-row-height;
-                            EditablePath {
+                            PathField {
                                 x: 0px;
                                 y: (parent.height - 24px - root.edge - self.height) / 2;
                                 width: parent.width - 284px;
                                 label: @tr("ПЛАЩ");
-                                marks-dirty: false;
                                 value <=> root.cape-path;
                                 edited => { root.skin-message = ""; }
                                 browse => { root.browse-cape(); }
@@ -328,13 +223,11 @@ export component SettingsScreen inherits Rectangle {
                             label: @tr("ТОНКИЕ РУКИ");
                             hint: [@tr("Для скинов с узкими руками.")];
                             row-height: root.model-row-height;
-                            SettingsToggle {
+                            FormToggle {
                                 x: 0px;
                                 y: (parent.height - 24px - root.edge - self.height) / 2;
                                 label: @tr("ТОНКИЕ РУКИ");
                                 on: root.slim;
-                                on-label: @tr("ВКЛ");
-                                off-label: @tr("ВЫКЛ");
                                 toggled(value) => { root.toggle-slim(value); }
                             }
                         }
@@ -342,32 +235,33 @@ export component SettingsScreen inherits Rectangle {
                             y: root.skin-row-height + root.cape-row-height + root.model-row-height;
                             width: parent.width;
                             height: Math.max(56px, upload-error.height + 24px);
-                            upload-button := SettingsButton {
+                            upload-button := FormButton {
                                 x: parent.width - self.width;
                                 y: 12px;
                                 text: root.skin-busy ? @tr("ЗАГРУЗКА…") : @tr("ЗАГРУЗИТЬ");
                                 icon: @image-url("../assets/icons/upload.svg");
                                 primary: true;
+                                busy: root.skin-busy;
                                 enabled: (root.skin-path != "" || root.cape-path != "") && !root.skin-busy;
                                 clicked => { root.upload(); }
                             }
                             upload-error := FormError {
-                                x: upload-button.x - 12px - self.width;
+                                x: 284px;
                                 y: 12px + Math.max(0px, (40px - self.height) / 2);
-                                width: root.skin-error == "" ? 0px : Math.min(320px, Math.max(0px, upload-button.x - 12px));
+                                width: root.skin-error == "" ? 0px : Math.max(0px, upload-button.x - 12px - self.x);
                                 visible: root.skin-error != "";
                                 message: root.skin-error;
                                 raw: root.skin-raw-error;
                             }
                             if root.skin-error == "" && root.skin-message != "": Text {
-                                x: 0px;
+                                x: 284px;
                                 y: 12px;
-                                width: Math.max(0px, upload-button.x - 12px);
+                                width: Math.max(0px, upload-button.x - 12px - self.x);
                                 height: 40px;
                                 text: root.skin-message;
-                                font-size: 11px;
-                                color: Tokens.primary;
-                                horizontal-alignment: right;
+                                font-size: Tokens.text-body;
+                                color: Tokens.success;
+                                accessible-live-region: polite;
                                 vertical-alignment: center;
                                 wrap: word-wrap;
                             }
@@ -378,8 +272,8 @@ export component SettingsScreen inherits Rectangle {
                         y: 0px;
                         width: 236px + 2 * root.edge;
                         height: 339px + 2 * root.edge;
-                        background: #0b0906;
-                        border-width: Math.floor(1px / 1phx) * 1phx;
+                        background: Tokens.chrome;
+                        border-width: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
                         border-color: Tokens.border;
                         SkinPreview {
                             x: 8px + root.edge;
@@ -396,8 +290,8 @@ export component SettingsScreen inherits Rectangle {
                             width: 220px;
                             height: 14px;
                             text: root.caption;
-                            font-size: 10px;
-                            letter-spacing: 1.8px;
+                            font-size: Tokens.text-small;
+                            letter-spacing: Tokens.tracking-label;
                             color: Tokens.muted-foreground;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -431,11 +325,11 @@ export component SettingsScreen inherits Rectangle {
                         x: 0px;
                         y: parent.height - self.height;
                         width: parent.width;
-                        height: 24px + notice.preferred-height + (LangSwitch.current != "en" ? notice-tr.preferred-height + 2px : 0px);
+                        height: 30px + notice.preferred-height + (LangSwitch.current != "en" ? notice-tr.preferred-height + 2px : 0px);
                         HorizontalLayout {
                             x: 0px;
                             y: 0px;
-                            height: 19px;
+                            height: 24px;
                             spacing: 20px;
                             alignment: start;
                             LinkButton { text: @tr("Политика конфиденциальности"); clicked => { SiteLinks.open("privacy"); } }
@@ -443,11 +337,10 @@ export component SettingsScreen inherits Rectangle {
                         }
                         notice := Text {
                             x: 0px;
-                            y: 26px;
+                            y: 30px;
                             width: parent.width;
                             text: "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.";
-                            font-size: 10px;
-                            letter-spacing: 0.6px;
+                            font-size: Tokens.text-small;
                             color: Tokens.muted-foreground;
                             wrap: word-wrap;
                         }
@@ -457,7 +350,7 @@ export component SettingsScreen inherits Rectangle {
                             y: notice.y + notice.preferred-height + 2px;
                             width: parent.width;
                             text: @tr("Неофициальный продукт Minecraft. Не одобрен Mojang или Microsoft и не связан с ними.");
-                            font-size: 10px;
+                            font-size: Tokens.text-small;
                             color: Tokens.muted-foreground;
                             wrap: word-wrap;
                         }
@@ -465,35 +358,38 @@ export component SettingsScreen inherits Rectangle {
                 }
             }
             actions := Rectangle {
-                // A wrapped save error grows the footer (Tauri wraps its actions
-                // row the same way); the body above shrinks, nothing overpaints.
-                // footer-main stays instantiated so its error height is readable.
+                property <bool> needed: root.tab < 3 || SettingsForm.dirty || SettingsForm.saving || SettingsForm.error != "";
                 property <length> row-height: Math.max(40px, footer-error.height);
                 x: root.edge;
                 y: parent.height - self.height - root.edge;
                 width: parent.width - 2 * root.edge;
-                height: 24px + self.row-height + root.edge;
+                height: self.needed ? 24px + self.row-height + root.edge : 0px;
+                visible: self.needed;
                 background: Tokens.chrome;
-                Rectangle { x: 0px; y: 0px; width: parent.width; height: 1phx; background: #18130d; }
+                Rectangle { x: 0px; y: 0px; width: parent.width; height: 1phx; background: Tokens.border; }
                 footer-main := Rectangle {
                     x: 20px; width: parent.width - 40px; y: 12px; height: parent.height - 24px - root.edge;
-                    save-button := FormButton {
-                        x: parent.width - self.width; y: (parent.height - 40px) / 2;
-                        footer: true; busy: SettingsForm.saving;
-                        text: SettingsForm.saving ? @tr("СОХРАНЕНИЕ…") : SettingsForm.saved ? @tr("СОХРАНЕНО") : @tr("СОХРАНИТЬ");
-                        icon: @image-url("../assets/icons/save.svg"); horizontal-padding: 24px;
-                        primary: SettingsForm.dirty;
-                        enabled: SettingsForm.dirty && !SettingsForm.saving && !SettingsForm.blocked;
-                        clicked => { SettingsForm.save(); }
-                    }
                     footer-error := FormError {
-                        x: save-button.x - 12px - self.width; y: (parent.height - self.height) / 2;
-                        width: SettingsForm.error == "" ? 0px : 320px;
+                        x: 0px; y: (parent.height - self.height) / 2;
+                        width: Math.max(0px, reset-button.x - 16px);
+                        raw-max-height: 64px;
                         message: SettingsForm.error; raw: SettingsForm.raw-error;
                     }
-                    FormButton {
-                        x: footer-error.x - 12px - self.width; y: (parent.height - 40px) / 2;
-                        text: @tr("СБРОС"); footer: true; horizontal-padding: 20px; clicked => { SettingsForm.reset(); }
+                    reset-button := FormButton {
+                        x: save-button.x - 12px - self.width; y: (parent.height - 40px) / 2;
+                        visible: actions.needed;
+                        text: @tr("ОТМЕНИТЬ ИЗМЕНЕНИЯ");
+                        enabled: actions.needed && SettingsForm.dirty && !SettingsForm.saving;
+                        clicked => { SettingsForm.reset(); }
+                    }
+                    save-button := FormButton {
+                        x: parent.width - self.width; y: (parent.height - 40px) / 2;
+                        busy: SettingsForm.saving;
+                        text: SettingsForm.saving ? @tr("СОХРАНЕНИЕ…") : SettingsForm.saved ? @tr("СОХРАНЕНО") : @tr("СОХРАНИТЬ");
+                        icon: SettingsForm.saved ? @image-url("../assets/icons/check.svg") : @image-url("../assets/icons/save.svg");
+                        primary: SettingsForm.dirty;
+                        enabled: actions.needed && SettingsForm.dirty && !SettingsForm.saving && !SettingsForm.blocked;
+                        clicked => { SettingsForm.save(); }
                     }
                 }
             }

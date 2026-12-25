@@ -1,7 +1,7 @@
 import { Tokens } from "tokens.slint";
 import { SettingRow } from "settings-fields.slint";
 import { SettingsForm } from "settings-model.slint";
-import { FormInput } from "settings-inputs.slint";
+import { TextField } from "inputs.slint";
 
 export component SettingsCommands inherits Rectangle {
     height: 264px;
@@ -9,16 +9,16 @@ export component SettingsCommands inherits Rectangle {
         x: 0px; y: 0px; width: parent.width; row-height: 105px;
         icon: @image-url("../assets/icons/terminal.svg"); label: @tr("ПЕРЕД ЗАПУСКОМ");
         hint: [@tr("Выполняется перед Minecraft. Ошибка"), @tr("команды не отменяет запуск.")];
-        FormInput { x: 0px; y: 0px; width: parent.width - 284px; label: @tr("ПЕРЕД ЗАПУСКОМ"); multiline: true; placeholder: @tr("Без команды"); value <=> SettingsForm.data.pre-launch; edited => { SettingsForm.edited(); } }
+        TextField { x: 0px; y: 0px; width: parent.width - 284px; label: @tr("ПЕРЕД ЗАПУСКОМ"); multiline: true; placeholder: @tr("Без команды"); value <=> SettingsForm.data.pre-launch; edited => { SettingsForm.edited(); } }
     }
     SettingRow {
         y: 105px; width: parent.width; row-height: 105px;
         icon: @image-url("../assets/icons/terminal.svg"); label: @tr("ПОСЛЕ ВЫХОДА ИЗ ИГРЫ");
         hint: [@tr("Выполняется после завершения"), @tr("процесса Minecraft, в том числе при"), @tr("сбое. Лаунчер должен оставаться"), @tr("открытым.")];
-        FormInput { x: 0px; y: 0px; width: parent.width - 284px; label: @tr("ПОСЛЕ ВЫХОДА ИЗ ИГРЫ"); multiline: true; placeholder: @tr("Без команды"); value <=> SettingsForm.data.post-exit; edited => { SettingsForm.edited(); } }
+        TextField { x: 0px; y: 0px; width: parent.width - 284px; label: @tr("ПОСЛЕ ВЫХОДА ИЗ ИГРЫ"); multiline: true; placeholder: @tr("Без команды"); value <=> SettingsForm.data.post-exit; edited => { SettingsForm.edited(); } }
     }
     Text {
-        y: 218px; width: parent.width; height: 42px; font-size: 11px; color: Tokens.secondary-foreground; wrap: word-wrap;
+        y: 218px; width: parent.width; height: 42px; font-size: Tokens.text-small; color: Tokens.secondary-foreground; wrap: word-wrap;
         line-height-factor: 1.625 * 2048 / 2478;
         text: @tr("Команды выполняются в папке игры через sh (Linux) или cmd (Windows). Доступны INST_DIR, INST_MC_DIR, INST_JAVA и после выхода INST_EXIT_CODE. В sh — $INST_DIR, в cmd — %INST_DIR%. Вывод: logs/launcher-hooks.log.");
     }

@@ -12,13 +12,22 @@ Values follow the incumbent CSS/utility declarations. Component arbitrary values
 | `primary`              | `#f5a524`                                                         | `src/styles/theme.css:11`                                                            |
 | `secondary-foreground` | `#c7ae86`                                                         | `src/styles/theme.css:14`                                                            |
 | `muted-foreground`     | `#9c876a`                                                         | Native contrast lift (was `#8e7a5e`)                                                 |
-| `faint`                | `#867358`                                                         | Native contrast lift (was `#5e5040`)                                                 |
+| `faint`                | `#8f7b5f`                                                         | Native contrast lift to 4.5:1 (was `#5e5040`)                                        |
 | `border`               | `#3d3020`                                                         | Native contrast lift (was `#2a2116`)                                                 |
 | `muted-border`         | `#63503a`                                                         | Native disabled/muted border contrast lift (was `#3a2c1d`)                           |
+| `control-border`       | `#8a6f50`                                                         | Field and switch borders, 4.2:1 on `background`                                      |
 | `ring`                 | `#8a571c`                                                         | `src/styles/theme.css:27`                                                            |
 | `success`              | `#82d66b`                                                         | `src/styles/theme.css:29`                                                            |
 | `destructive`          | `#ff5c5c`                                                         | `src/styles/theme.css:19`                                                            |
-| `danger-muted`         | `#b86c6c`                                                         | Native update danger subtitle contrast lift (was `#7a3838`)                          |
+| `error`                | `#c98b8b`                                                         | Error text and icons                                                                 |
+| `danger-background`    | `#1a0e0e`                                                         | Cancel button fill                                                                   |
+| `danger-border`        | `#7a3838`                                                         | Cancel button border                                                                 |
+| `title`                | `#fafafa`                                                         | Screen titles                                                                        |
+| `placeholder`          | `#a89373`                                                         | Empty field text                                                                     |
+| `selected-bg`          | `#261e14`                                                         | Selected segment, preset and switch fill                                             |
+| `action-top`           | `#2a2116`                                                         | Upper edge of the main action                                                        |
+| `team-red`             | `#ff9d99`                                                         | Red team                                                                             |
+| `team-blue`            | `#91c8ff`                                                         | Blue team                                                                            |
 | `close-hover`          | `#5a1714`                                                         | `src/app/components/WindowChrome.tsx:81`                                             |
 | `neutral-100`          | `#f5f5f5`                                                         | `src/app/components/Logo.tsx:23`                                                     |
 | `neutral-200`          | `#e5e5e5`                                                         | `src/app/components/Shell.tsx:170`                                                   |
@@ -33,19 +42,18 @@ Values follow the incumbent CSS/utility declarations. Component arbitrary values
 | `header-height`        | `56px`                                                            | `src/app/components/Shell.tsx:76 (h-14)`                                             |
 | `footer-height`        | `32px`                                                            | `src/app/components/Shell.tsx:114 (h-8)`                                             |
 | `grid-step`            | `48px`                                                            | `src/app/components/Backdrop.tsx:18`                                                 |
-| `text-xs`              | `9px`                                                             | `src/app/components/Logo.tsx:26`                                                     |
-| `text-label`           | `10px`                                                            | `src/app/components/Shell.tsx:114`                                                   |
-| `text-small`           | `11px`                                                            | `src/app/components/Shell.tsx:103`                                                   |
+| `text-code`            | `9px`                                                             | Decorative codes only                                                                |
+| `text-small`           | `11px`                                                            | Smallest readable text: labels, navigation, compact buttons                          |
+| `text-body`            | `12px`                                                            | Descriptions, messages, field values                                                 |
 | `text-brand`           | `13px`                                                            | `src/app/components/Logo.tsx:23`                                                     |
-| `weight-normal`        | `400`                                                             | `src/styles/theme.css:26`                                                            |
+| `text-action`          | `17px`                                                            | Main action and dialog titles                                                        |
+| `text-title`           | `26px`                                                            | Screen titles and metrics                                                            |
+| `text-display`         | `44px`                                                            | Update progress                                                                      |
 | `weight-medium`        | `600`                                                             | `src/styles/theme.css:25`                                                            |
-| `tracking-chrome`      | `3px`                                                             | `src/app/components/WindowChrome.tsx:56 (0.3em × 10px)`                              |
-| `tracking-nav`         | `2.8px`                                                           | `src/app/components/Shell.tsx:169 (0.28em × 10px)`                                   |
-| `tracking-brand`       | `2.86px`                                                          | `src/app/components/Logo.tsx:23 (0.22em × 13px)`                                     |
-| `tracking-subtitle`    | `1.62px`                                                          | `src/app/components/Logo.tsx:26 (0.18em × 9px)`                                      |
-| `tracking-role`        | `1.08px`                                                          | `src/app/components/Shell.tsx:104 (0.12em × 9px)`                                    |
-| `tracking-user`        | `1.1px`                                                           | `src/app/components/Shell.tsx:103 (tracking-widest = 0.1em × 11px)`                  |
-| `tracking-footer`      | `1.6px`                                                           | `src/app/components/Shell.tsx:114 (0.16em × 10px)`                                   |
+| `tracking-tight`       | `0.5px`                                                           | Navigation, buttons, metric labels                                                   |
+| `tracking-label`       | `1px`                                                             | Section labels                                                                       |
+| `tracking-wide`        | `2px`                                                             | Window title, brand, main action                                                     |
+| `tracking-code`        | `2.8px`                                                           | Decorative codes                                                                     |
 | `transition`           | `150ms`                                                           | `src/app/components/Shell.tsx:169 (transition-colors, Tailwind 4 default)`           |
 | `transition-easing`    | `cubic-bezier(0.4, 0, 0.2, 1)`                                    | `src/app/components/Shell.tsx:169 (Tailwind 4 --default-transition-timing-function)` |
 | `pulse-half`           | `1000ms`                                                          | `src/app/components/ui-bits.tsx:23 (Tailwind pulse 2s, 50% opacity 0.5)`             |
@@ -63,4 +71,4 @@ Logo: all 17 original SVG paths/colors are copied from `icons/LogoMark.tsx:21-83
 
 Buttons inherit 600 weight from `theme.css:173-177`; this includes the brand wordmark/subtitle because Logo is inside Shell’s home button. Non-button user/footer text remains 400.
 
-The footer updater button uses `Tokens.text-label` (**10px**), matching the rest of the footer metadata (IP/support/network).
+Color, font-size and letter-spacing literals stay in `ui/tokens.slint`; screens use only the tokens above.

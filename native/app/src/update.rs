@@ -29,7 +29,7 @@ use launcher_net::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
-use crate::{AppWindow, LauncherUpdateData, UpdateData, UpdateLogLine};
+use crate::{AppWindow, LauncherUpdateData, UpdateData, UpdateLogLine, units};
 use launcher_core::tr;
 
 /// Error key from the installer branch; the panel shows [`unsupported_install_message`].
@@ -182,6 +182,48 @@ fn mirror_state() -> &'static Mutex<MirrorState> {
     MIRROR.get_or_init(|| Mutex::new(MirrorState::default()))
 }
 
+/// Remote version whose download the player cancelled or that failed: only the
+/// button or a newer version may start it again.
+fn stopped_download() -> &'static Mutex<Option<String>> {
+    static STOPPED: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    STOPPED.get_or_init(|| Mutex::new(None))
+}
+
+fn remember_stopped_download(remote_version: String) {
+    *stopped_download().lock().unwrap_or_else(|e| e.into_inner()) = Some(remote_version);
+}
+
+fn forget_stopped_download() {
+    *stopped_download().lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn download_was_stopped(remote_version: &str) -> bool {
+    stopped_download()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        == Some(remote_version)
+}
+
+pub(crate) fn cancelled_message() -> &'static str {
+    tr!(
+        "Скачанные файлы сохранены.",
+        "Завантажені файли збережено.",
+        "Downloaded files are kept."
+    )
+}
+
+fn clear_launch_error(data: &mut UpdateData) {
+    data.launch_failed = false;
+    data.error = "".into();
+    data.error_raw = "".into();
+}
+
+fn launchable(data: &UpdateData) -> bool {
+    matches!(data.phase.as_str(), "complete" | "uptodate")
+        || (data.phase == "error" && data.launch_failed)
+}
+
 fn reset_mirror_state() {
     *mirror_state().lock().unwrap_or_else(|e| e.into_inner()) = MirrorState::default();
 }
@@ -273,30 +315,6 @@ fn append_log(data: &mut UpdateData, ts: &str, msg: &str, tone: i32) {
     }
     lines.push(log_line(ts, msg, tone));
     data.log = ModelRc::new(VecModel::from(lines));
-}
-
-/// Format bytes for `UpdateScreen` (`UpdateScreen.tsx:formatBytes` parity).
-pub(crate) fn format_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.0} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
-}
-
-/// Format transfer speed (`UpdateScreen.tsx:formatSpeed` parity).
-fn format_speed(bytes_per_sec: f64) -> String {
-    if bytes_per_sec < 1024.0 {
-        format!("{} B/s", bytes_per_sec.round() as u64)
-    } else if bytes_per_sec < 1024.0 * 1024.0 {
-        format!("{:.1} KB/s", bytes_per_sec / 1024.0)
-    } else {
-        format!("{:.1} MB/s", bytes_per_sec / (1024.0 * 1024.0))
-    }
 }
 
 /// Forward `LauncherEvent::GameStatus` into `UpdateData` (`UpdateScreen.tsx` parity).
@@ -397,7 +415,7 @@ pub(crate) fn apply_mirror(app: &AppWindow, mirror: &DownloadMirrorPayload) {
         .as_deref()
         .map(str::trim)
         .filter(|speed| !speed.is_empty())
-        .map(|speed| format!("{speed} MB/s"));
+        .map(units::mirror_speed);
     let display_name = {
         let mut state = mirror_state().lock().unwrap_or_else(|e| e.into_inner());
         state.installer_mirror = Some((mirror.name.clone(), speed_label.clone()));
@@ -511,8 +529,8 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
         let total_all = progress
             .total_bytes_all
             .max(progress.total_bytes_downloaded);
-        data.downloaded = format_bytes(progress.total_bytes_downloaded).into();
-        data.total = format_bytes(total_all).into();
+        data.downloaded = units::size(progress.total_bytes_downloaded).into();
+        data.total = units::size(total_all).into();
         let frac = progress.total_bytes_downloaded as f64 / total_all as f64;
         let mut tracker = weighted_progress()
             .lock()
@@ -521,7 +539,7 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
         tracker.last_total_bytes = total_all;
         data.progress = tracker.on_network(frac);
     } else if progress.total_bytes_downloaded > 0 {
-        data.downloaded = format_bytes(progress.total_bytes_downloaded).into();
+        data.downloaded = units::size(progress.total_bytes_downloaded).into();
         data.total = "".into();
         let frac = if progress.file_count > 0 {
             progress.file_index as f64 / progress.file_count as f64
@@ -545,7 +563,7 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
                 time: now,
             });
             data.speed = if progress.speed_bytes_per_sec > 0 && !finished {
-                format_speed(progress.speed_bytes_per_sec as f64).into()
+                units::speed(progress.speed_bytes_per_sec as f64).into()
             } else {
                 "—".into()
             };
@@ -564,7 +582,7 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
                     time: now,
                 });
                 data.speed = if bytes_per_sec > 0.0 && !finished {
-                    format_speed(bytes_per_sec).into()
+                    units::speed(bytes_per_sec).into()
                 } else {
                     "—".into()
                 };
@@ -585,9 +603,10 @@ pub(crate) fn invalidate_sync(app: &AppWindow) {
     *synced_remote_version()
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
+    forget_stopped_download();
     reset_mirror_state();
     let mut data = app.get_update_data();
-    data.patch = tr!("/ ПАТЧ …", "/ ПАТЧ …", "/ PATCH …").into();
+    data.patch = tr!("ПАТЧ …", "ПАТЧ …", "PATCH …").into();
     app.set_update_data(data);
 }
 
@@ -599,9 +618,9 @@ pub(crate) fn apply_version_patch(app: &AppWindow, version: &VersionCheckResult)
     if !version.remote_version.is_empty() {
         let mut data = app.get_update_data();
         data.patch = tr!(
-            format!("/ ПАТЧ {}", version.remote_version),
-            format!("/ ПАТЧ {}", version.remote_version),
-            format!("/ PATCH {}", version.remote_version)
+            format!("ПАТЧ {}", version.remote_version),
+            format!("ПАТЧ {}", version.remote_version),
+            format!("PATCH {}", version.remote_version)
         )
         .into();
         app.set_update_data(data);
@@ -617,7 +636,7 @@ pub(crate) fn apply_version_patch(app: &AppWindow, version: &VersionCheckResult)
             .is_some_and(|r| !version.remote_version.is_empty() && r != version.remote_version)
     };
     let stale = version.needs_update || !version.java_ok || !version.loader_ok || remote_changed;
-    if !stale {
+    if !stale || download_was_stopped(&version.remote_version) {
         return;
     }
     let idle = app.get_main_data().phase == "idle" && !app.get_update_data().launching;
@@ -648,6 +667,7 @@ pub fn attach_fixtures(app: &AppWindow) {
             data.error = "".into();
             data.error_raw = "".into();
             data.launching = false;
+            data.launch_failed = false;
             data.step0 = 1;
             data.step1 = 0;
             data.step2 = 0;
@@ -665,14 +685,9 @@ pub fn attach_fixtures(app: &AppWindow) {
             if data.phase != "downloading" || !data.can_cancel {
                 return;
             }
-            data.phase = "error".into();
+            data.phase = "cancelled".into();
             data.can_cancel = false;
-            data.error = tr!(
-                "Загрузка отменена",
-                "Завантаження скасовано",
-                "Download cancelled"
-            )
-            .into();
+            data.error = cancelled_message().into();
             data.error_raw = "".into();
             data.log = crate::fixtures::cancelled_log();
             app.set_update_data(data);
@@ -682,10 +697,11 @@ pub fn attach_fixtures(app: &AppWindow) {
     app.on_update_launch(move || {
         if let Some(app) = weak.upgrade() {
             let mut data = app.get_update_data();
-            if data.phase != "complete" && data.phase != "uptodate" {
+            if !launchable(&data) || crate::unsaved::defer_update_launch(&app) {
                 return;
             }
             data.launching = true;
+            clear_launch_error(&mut data);
             data.phase = "launching".into();
             data.status_message = tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING").into();
             data.step3 = 1;
@@ -759,6 +775,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
     *synced_remote_version()
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
+    forget_stopped_download();
     reset_mirror_state();
     // Mirrors Tauri `autoLaunchRequest`: Play-triggered routing launches once sync finishes.
     let auto_launch = Arc::new(AtomicBool::new(false));
@@ -790,6 +807,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
             }
             let guard = ClearBusy::new(app, busy.clone());
             cancel_requested.store(false, Ordering::SeqCst);
+            forget_stopped_download();
             reset_for_run(app);
             let weak = app.as_weak();
             let state = state.clone();
@@ -891,18 +909,20 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
         let busy = busy.clone();
         app.on_update_launch(move || {
             let Some(app) = weak.upgrade() else { return };
+            if !launchable(&app.get_update_data())
+                || state.game.is_busy()
+                || busy.load(Ordering::SeqCst)
+                || crate::unsaved::defer_update_launch(&app)
             {
-                let data = app.get_update_data();
-                if data.phase != "complete" && data.phase != "uptodate" {
-                    return;
-                }
+                return;
             }
-            if state.game.is_busy() || busy.swap(true, Ordering::SeqCst) {
+            if busy.swap(true, Ordering::SeqCst) {
                 return;
             }
             let guard = ClearBusy::new(&app, busy.clone());
             let mut data = app.get_update_data();
             data.launching = true;
+            clear_launch_error(&mut data);
             data.phase = "launching".into();
             data.status_message = tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING").into();
             data.step3 = 1;
@@ -942,15 +962,36 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
                             data.phase = "complete".into();
                             data.status_message = "".into();
                             data.step3 = 2;
-                            append_log(&mut data, &ts, "Game process started.", 0);
+                            append_log(
+                                &mut data,
+                                &ts,
+                                tr!("Игра запущена.", "Гру запущено.", "Game process started."),
+                                0,
+                            );
                         }
                         Err(error) if crate::main_ops::is_pack_recovery_error(&error) => {
-                            append_log(&mut data, &ts, "A newer pack appeared — re-syncing.", 1);
+                            append_log(
+                                &mut data,
+                                &ts,
+                                tr!(
+                                    "Файлы пака изменились — повторяю обновление.",
+                                    "Файли пака змінилися — повторюю оновлення.",
+                                    "Pack files changed — re-syncing."
+                                ),
+                                1,
+                            );
                             resync = true;
                         }
                         Err(error) => {
-                            let line = format!("ERROR: Launch failed — {error}");
+                            let line = tr!(
+                                format!("ОШИБКА: запуск не удался — {error}"),
+                                format!("ПОМИЛКА: запуск не вдався — {error}"),
+                                format!("ERROR: Launch failed — {error}")
+                            );
                             data.phase = "error".into();
+                            data.launch_failed = true;
+                            data.status_message = "".into();
+                            crate::bridge::clear_room_message(&app);
                             set_update_error(&mut data, error, ErrorContext::Launch);
                             append_log(&mut data, &ts, &line, 3);
                         }
@@ -1241,10 +1282,10 @@ fn on_launcher_install(
                 let _ = progress.upgrade_in_event_loop(move |app| {
                     let mut data = app.get_launcher_update_data();
                     data.phase = "downloading".into();
-                    data.downloaded = fmt_launcher_bytes(downloaded).into();
+                    data.downloaded = units::size(downloaded).into();
                     match total {
                         Some(total) => {
-                            data.total = fmt_launcher_bytes(total).into();
+                            data.total = units::size(total).into();
                             data.has_total = true;
                             data.percent = downloaded
                                 .min(total)
@@ -1343,25 +1384,6 @@ fn on_launcher_restart(
     }
 }
 
-/// Progress amounts in the panel's Russian units (`0 КБ`, `2 КБ`, `21.4 МБ`),
-/// matching Tauri `LauncherUpdatePanel.tsx:bytes`.
-fn fmt_launcher_bytes(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        tr!(
-            format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0)),
-            format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0)),
-            format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-        )
-    } else {
-        tr!(
-            format!("{} КБ", ((bytes as f64) / 1024.0).round() as u64),
-            format!("{} КБ", ((bytes as f64) / 1024.0).round() as u64),
-            format!("{} KB", ((bytes as f64) / 1024.0).round() as u64)
-        )
-    }
-}
-
-/// Tauri `handleRetry` reset: checking with a fresh first step.
 fn reset_for_run(app: &AppWindow) {
     reset_speed_sample();
     reset_weighted_progress();
@@ -1386,6 +1408,7 @@ fn reset_for_run(app: &AppWindow) {
     data.error = "".into();
     data.error_raw = "".into();
     data.launching = false;
+    data.launch_failed = false;
     data.step0 = 1;
     data.step1 = 0;
     data.step2 = 0;
@@ -1393,7 +1416,11 @@ fn reset_for_run(app: &AppWindow) {
     let ts = stamp();
     data.log = log(&[(
         ts.as_str(),
-        "Establishing connection to deployment server...",
+        tr!(
+            "Подключение к серверу обновлений…",
+            "Підключення до сервера оновлень…",
+            "Connecting to the update server…"
+        ),
         1,
     )]);
     app.set_update_data(data);
@@ -1430,17 +1457,25 @@ async fn run_retry(
     on_download_start(&version);
     match install::download_modpack(state).await {
         Ok(()) => RetryOutcome::Complete(version),
-        Err(_) if cancel_requested.load(Ordering::SeqCst) => RetryOutcome::Cancelled,
-        Err(error) => RetryOutcome::DownloadFailed(error),
+        Err(_) if cancel_requested.load(Ordering::SeqCst) => {
+            RetryOutcome::Cancelled(version.remote_version)
+        }
+        Err(error) => RetryOutcome::DownloadFailed {
+            remote_version: version.remote_version,
+            error,
+        },
     }
 }
 
 enum RetryOutcome {
     UpToDate(VersionCheckResult),
     Complete(VersionCheckResult),
-    Cancelled,
+    Cancelled(String),
     CheckFailed(String),
-    DownloadFailed(String),
+    DownloadFailed {
+        remote_version: String,
+        error: String,
+    },
 }
 
 /// Tauri `UpdateScreen` run: once the check says an update is needed, the
@@ -1458,9 +1493,9 @@ fn mark_download_started(app: &AppWindow, version: &VersionCheckResult) {
     data.can_cancel = true;
     if !version.remote_version.is_empty() {
         data.patch = tr!(
-            format!("/ ПАТЧ {}", version.remote_version),
-            format!("/ ПАТЧ {}", version.remote_version),
-            format!("/ PATCH {}", version.remote_version)
+            format!("ПАТЧ {}", version.remote_version),
+            format!("ПАТЧ {}", version.remote_version),
+            format!("PATCH {}", version.remote_version)
         )
         .into();
     }
@@ -1482,25 +1517,55 @@ fn mark_download_started(app: &AppWindow, version: &VersionCheckResult) {
     data.step0 = 2;
     data.step1 = 1;
     let ts = stamp();
-    let fetched = format!(
-        "Manifest fetched: remote={}, installed={}",
-        version.remote_version, version.installed_version
-    );
+    let fetched = versions_line(version);
     append_log(&mut data, &ts, &fetched, 0);
     if !version.loader_ok {
-        append_log(&mut data, &ts, "Fabric runtime required — will install", 1);
+        append_log(
+            &mut data,
+            &ts,
+            tr!(
+                "Нужен Fabric — установлю.",
+                "Потрібен Fabric — встановлю.",
+                "Fabric is required — installing."
+            ),
+            1,
+        );
     }
     if let Some(java) = version.java.as_ref().filter(|_| !version.java_ok) {
-        let java_line = format!("Java {} required — will install", java.version);
+        let java_line = tr!(
+            format!("Нужна Java {} — установлю.", java.version),
+            format!("Потрібна Java {} — встановлю.", java.version),
+            format!("Java {} is required — installing.", java.version)
+        );
         append_log(&mut data, &ts, &java_line, 1);
     }
-    let started = format!(
-        "Update needed: {} → {}",
-        version.installed_version, version.remote_version
+    let (from, to) = (&version.installed_version, &version.remote_version);
+    let started = tr!(
+        format!("Обновление: {from} → {to}"),
+        format!("Оновлення: {from} → {to}"),
+        format!("Updating: {from} → {to}")
     );
     append_log(&mut data, &ts, &started, 1);
-    append_log(&mut data, &ts, "Waiting for backend install tasks...", 1);
+    append_log(
+        &mut data,
+        &ts,
+        tr!(
+            "Подготовка к установке…",
+            "Підготовка до встановлення…",
+            "Preparing the install…"
+        ),
+        1,
+    );
     app.set_update_data(data);
+}
+
+fn versions_line(version: &VersionCheckResult) -> String {
+    let (latest, installed) = (&version.remote_version, &version.installed_version);
+    tr!(
+        format!("Последняя версия {latest}, установлена {installed}."),
+        format!("Остання версія {latest}, встановлено {installed}."),
+        format!("Latest version {latest}, installed {installed}.")
+    )
 }
 
 /// Cancel reaches the installer only from a cancelable download; anything
@@ -1583,9 +1648,9 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.progress = 100.0;
             if !version.remote_version.is_empty() {
                 data.patch = tr!(
-                    format!("/ ПАТЧ {}", version.remote_version),
-                    format!("/ ПАТЧ {}", version.remote_version),
-                    format!("/ PATCH {}", version.remote_version)
+                    format!("ПАТЧ {}", version.remote_version),
+                    format!("ПАТЧ {}", version.remote_version),
+                    format!("PATCH {}", version.remote_version)
                 )
                 .into();
             }
@@ -1593,25 +1658,22 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
             data.mirror_bad = false;
             data.file_count = version.file_count.min(i32::MAX as usize) as i32;
-            data.downloaded = format_bytes(version.total_size).into();
-            data.total = format_bytes(version.total_size).into();
-            data.remaining = if version.total_size > 0 {
-                format!("{} files", version.file_count).into()
-            } else {
-                "—".into()
-            };
+            data.downloaded = units::size(version.total_size).into();
+            data.total = units::size(version.total_size).into();
+            data.remaining = "—".into();
             data.step0 = 2;
             data.step1 = 2;
             data.step2 = 2;
-            let fetched = format!(
-                "Manifest fetched: remote={}, installed={}",
-                version.remote_version, version.installed_version
-            );
+            let fetched = versions_line(&version);
             append_log(&mut data, &ts, &fetched, 0);
             append_log(
                 &mut data,
                 &ts,
-                "Modpack is up to date — no download needed.",
+                tr!(
+                    "Пак актуален, загрузка не нужна.",
+                    "Пак актуальний, завантаження не потрібне.",
+                    "The pack is up to date, nothing to download."
+                ),
                 0,
             );
             synced_version = Some(version);
@@ -1628,16 +1690,21 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some(version.remote_version.clone());
             }
-            let done = format!("Modpack {} installed successfully.", version.remote_version);
+            let installed = &version.remote_version;
+            let done = tr!(
+                format!("Пак {installed} установлен."),
+                format!("Пак {installed} встановлено."),
+                format!("Pack {installed} installed.")
+            );
             data.phase = "complete".into();
             data.status_message = "".into();
             data.progress_unit = "bytes".into();
             data.progress = 100.0;
             if !version.remote_version.is_empty() {
                 data.patch = tr!(
-                    format!("/ ПАТЧ {}", version.remote_version),
-                    format!("/ ПАТЧ {}", version.remote_version),
-                    format!("/ PATCH {}", version.remote_version)
+                    format!("ПАТЧ {}", version.remote_version),
+                    format!("ПАТЧ {}", version.remote_version),
+                    format!("PATCH {}", version.remote_version)
                 )
                 .into();
             }
@@ -1654,55 +1721,62 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             };
             let final_bytes = run_total.max(run_downloaded);
             if final_bytes > 0 {
-                let formatted = format_bytes(final_bytes);
+                let formatted = units::size(final_bytes);
                 data.downloaded = formatted.clone().into();
                 data.total = formatted.into();
             } else if version.total_size > 0
-                && (data.total.is_empty() || data.total == "0 B" || data.downloaded == "—")
+                && (data.total.is_empty() || data.total == units::size(0) || data.downloaded == "—")
             {
-                let formatted = format_bytes(version.total_size);
+                let formatted = units::size(version.total_size);
                 data.downloaded = formatted.clone().into();
                 data.total = formatted.into();
             }
-            data.remaining = if version.total_size > 0 {
-                format!("{} files", version.file_count).into()
-            } else {
-                "—".into()
-            };
+            data.remaining = "—".into();
             data.step0 = 2;
             data.step1 = 2;
             data.step2 = 2;
-            append_log(&mut data, &ts, "Install tasks complete.", 0);
             append_log(
                 &mut data,
                 &ts,
-                "File integrity verified during native sync.",
+                tr!(
+                    "Файлы скачаны и проверены.",
+                    "Файли завантажено й перевірено.",
+                    "Files downloaded and verified."
+                ),
                 0,
             );
             append_log(&mut data, &ts, &done, 0);
-            append_log(&mut data, &ts, "Ready for deployment.", 1);
             version.installed_version = version.remote_version.clone();
             version.needs_update = false;
             version.java_ok = true;
             version.loader_ok = true;
             synced_version = Some(version);
         }
-        RetryOutcome::Cancelled => {
-            data.phase = "error".into();
+        RetryOutcome::Cancelled(remote_version) => {
+            remember_stopped_download(remote_version);
+            data.phase = "cancelled".into();
             data.status_message = "".into();
-            data.error = tr!(
-                "Загрузка отменена",
-                "Завантаження скасовано",
-                "Download cancelled"
-            )
-            .into();
+            data.error = cancelled_message().into();
             data.error_raw = "".into();
             data.step0 = 2;
             data.step1 = 1;
-            append_log(&mut data, &ts, "Download cancelled by operator.", 2);
+            append_log(
+                &mut data,
+                &ts,
+                tr!(
+                    "Загрузка отменена.",
+                    "Завантаження скасовано.",
+                    "Download cancelled."
+                ),
+                2,
+            );
         }
         RetryOutcome::CheckFailed(error) => {
-            let line = format!("ERROR: Failed to fetch manifest — {error}");
+            let line = tr!(
+                format!("ОШИБКА: не удалось узнать версию пака — {error}"),
+                format!("ПОМИЛКА: не вдалося дізнатися версію пака — {error}"),
+                format!("ERROR: Couldn't get the pack version — {error}")
+            );
             data.phase = "error".into();
             data.mirror_status = tr!("ОФЛАЙН", "ОФЛАЙН", "OFFLINE").into();
             data.mirror_bad = true;
@@ -1710,8 +1784,16 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.step0 = 1;
             append_log(&mut data, &ts, &line, 3);
         }
-        RetryOutcome::DownloadFailed(error) => {
-            let line = format!("ERROR: Download failed — {error}");
+        RetryOutcome::DownloadFailed {
+            remote_version,
+            error,
+        } => {
+            remember_stopped_download(remote_version);
+            let line = tr!(
+                format!("ОШИБКА: загрузка не удалась — {error}"),
+                format!("ПОМИЛКА: завантаження не вдалося — {error}"),
+                format!("ERROR: Download failed — {error}")
+            );
             data.phase = "error".into();
             set_update_error(&mut data, error, ErrorContext::ModpackDownload);
             data.step0 = 2;
@@ -2737,17 +2819,6 @@ pub mod self_update {
             server.join().expect("stub thread");
         }
 
-        #[test]
-        fn progress_bytes_use_russian_units() {
-            assert_eq!(super::super::fmt_launcher_bytes(0), "0 КБ");
-            assert_eq!(super::super::fmt_launcher_bytes(512), "1 КБ");
-            assert_eq!(super::super::fmt_launcher_bytes(2048), "2 КБ");
-            assert_eq!(
-                super::super::fmt_launcher_bytes(12 * 1024 * 1024),
-                "12.0 МБ"
-            );
-        }
-
         #[cfg(target_os = "linux")]
         mod linux {
             use super::super::*;
@@ -2967,15 +3038,15 @@ pub fn default_data() -> crate::UpdateData {
         phase: "checking".into(),
         progress_unit: "bytes".into(),
         operation: "BLOCKFIELD".into(),
-        patch: tr!("/ ПАТЧ …", "/ ПАТЧ …", "/ PATCH …").into(),
+        patch: tr!("ПАТЧ …", "ПАТЧ …", "PATCH …").into(),
         description: tr!(
             "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском.",
             "Лаунчер завантажить оновлення й перевірить файли гри. Дочекайся завершення перед запуском.",
             "The launcher downloads updates and checks the game files. Wait until it finishes before launching."
         )
         .into(),
-        downloaded: "0 B".into(),
-        total: "0 B".into(),
+        downloaded: units::size(0).into(),
+        total: units::size(0).into(),
         remaining: "—".into(),
         speed: "—".into(),
         mirror_name: "—".into(),
@@ -3045,7 +3116,10 @@ mod tests {
         assert_eq!(data.step0, 1);
         super::apply_retry_outcome(
             &app,
-            super::RetryOutcome::DownloadFailed("connection reset".into()),
+            super::RetryOutcome::DownloadFailed {
+                remote_version: "2.75".into(),
+                error: "connection reset".into(),
+            },
         );
         let data = app.get_update_data();
         assert_eq!(data.phase, "error");
@@ -3184,18 +3258,61 @@ mod tests {
         i_slint_backend_testing::init_no_event_loop();
         let app = crate::AppWindow::new().unwrap();
         crate::fixtures::apply(&app);
-        super::apply_retry_outcome(&app, super::RetryOutcome::Cancelled);
+        super::apply_retry_outcome(&app, super::RetryOutcome::Cancelled("2.75".into()));
         let data = app.get_update_data();
-        assert_eq!(data.phase, "error");
-        assert_eq!(data.error, "Загрузка отменена");
+        assert_eq!(data.phase, "cancelled");
+        assert_eq!(data.error, "Скачанные файлы сохранены.");
         assert_eq!(data.error_raw, "");
         assert_eq!((data.step0, data.step1), (2, 1));
         let last = data
             .log
             .row_data(data.log.row_count().saturating_sub(1))
             .expect("cancel log line");
-        assert_eq!(last.msg, "Download cancelled by operator.");
+        assert_eq!(last.msg, "Загрузка отменена.");
         assert_eq!(last.tone, 2);
+    }
+
+    #[test]
+    fn a_stopped_download_restarts_only_for_a_newer_version() {
+        let _serial = crate::main_ops::test_serial();
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        crate::fixtures::apply(&app);
+        let mut data = app.get_main_data();
+        data.phase = "idle".into();
+        app.set_main_data(data);
+        app.set_active(1);
+        let retries = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = retries.clone();
+        app.on_update_retry(move || counter.set(counter.get() + 1));
+        let version = |remote: &str| VersionCheckResult {
+            needs_update: true,
+            remote_version: remote.into(),
+            installed_version: "2.74".into(),
+            mirror: String::new(),
+            file_count: 10,
+            total_size: 4096,
+            java: None,
+            java_ok: true,
+            loader_ok: true,
+        };
+        for outcome in [
+            super::RetryOutcome::Cancelled("2.75".into()),
+            super::RetryOutcome::DownloadFailed {
+                remote_version: "2.75".into(),
+                error: "timeout".into(),
+            },
+        ] {
+            retries.set(0);
+            super::visited_flag().store(true, Ordering::SeqCst);
+            super::apply_retry_outcome(&app, outcome);
+            super::apply_version_patch(&app, &version("2.75"));
+            assert_eq!(retries.get(), 0);
+            super::apply_version_patch(&app, &version("2.76"));
+            assert_eq!(retries.get(), 1);
+        }
+        super::forget_stopped_download();
+        super::visited_flag().store(false, Ordering::SeqCst);
     }
 
     #[test]
@@ -3226,7 +3343,7 @@ mod tests {
         );
         let data = app.get_update_data();
         assert_eq!(data.mirror_name, "Gcore CDN");
-        assert_eq!(data.mirror_speed, "4.1 MB/s");
+        assert_eq!(data.mirror_speed, "4.1 МБ/с");
         assert_eq!(data.speed, "—");
 
         // Files-mode progress and zero-speed bytes packet keep mirror_speed intact.
@@ -3236,7 +3353,7 @@ mod tests {
         );
         let data = app.get_update_data();
         assert_eq!(data.speed, "—");
-        assert_eq!(data.mirror_speed, "4.1 MB/s");
+        assert_eq!(data.mirror_speed, "4.1 МБ/с");
 
         let mut bytes_zero = DownloadProgressPayload::files("mods/a.jar".into(), 1, 10);
         bytes_zero.unit = ProgressUnit::Bytes;
@@ -3246,7 +3363,7 @@ mod tests {
         super::apply_progress(&app, &bytes_zero);
         let data = app.get_update_data();
         assert_eq!(data.speed, "—");
-        assert_eq!(data.mirror_speed, "4.1 MB/s");
+        assert_eq!(data.mirror_speed, "4.1 МБ/с");
 
         let runtime = LauncherStatusPayload {
             phase: "runtime",
@@ -3309,8 +3426,8 @@ mod tests {
         super::apply_progress(&app, &r2_progress);
         let data = app.get_update_data();
         assert_eq!(data.mirror_name, "Cloudflare R2");
-        assert_eq!(data.mirror_speed, "18.2 MB/s");
-        assert_eq!(data.speed, "2.0 MB/s");
+        assert_eq!(data.mirror_speed, "18.2 МБ/с");
+        assert_eq!(data.speed, "2.0 МБ/с");
 
         // Switching to a licensed mod hosted on Modrinth CDN updates the
         // displayed source and drops the unrelated R2 probe speed while keeping
@@ -3326,7 +3443,7 @@ mod tests {
         assert_eq!(data.current_file, "mods/VanillaBackport.jar");
         assert_eq!(data.mirror_name, "cdn.modrinth.com");
         assert_eq!(data.mirror_speed, "");
-        assert_eq!(data.speed, "2.0 MB/s");
+        assert_eq!(data.speed, "2.0 МБ/с");
 
         let ready = LauncherStatusPayload {
             phase: "ready",
@@ -3349,11 +3466,11 @@ mod tests {
         super::active_run().store(false, Ordering::SeqCst);
         super::visited_flag().store(true, Ordering::SeqCst);
         let mut data = app.get_update_data();
-        data.patch = "/ ПАТЧ 2.75".into();
+        data.patch = "ПАТЧ 2.75".into();
         app.set_update_data(data);
         super::invalidate_sync(&app);
         assert!(!super::visited_flag().load(Ordering::SeqCst));
-        assert_eq!(app.get_update_data().patch, "/ ПАТЧ …");
+        assert_eq!(app.get_update_data().patch, "ПАТЧ …");
     }
 
     #[test]
@@ -3364,8 +3481,8 @@ mod tests {
         crate::fixtures::apply(&app);
         let mut data = app.get_update_data();
         data.progress_unit = "files".into();
-        data.downloaded = "0 B".into();
-        data.total = "0 B".into();
+        data.downloaded = "0 Б".into();
+        data.total = "0 Б".into();
         app.set_update_data(data);
         let version = VersionCheckResult {
             needs_update: true,
@@ -3381,8 +3498,9 @@ mod tests {
         super::apply_retry_outcome(&app, super::RetryOutcome::Complete(version));
         let data = app.get_update_data();
         assert_eq!(data.progress_unit, "bytes");
-        assert_eq!(data.downloaded, "2 KB");
-        assert_eq!(data.total, "2 KB");
+        assert_eq!(data.downloaded, "2 КБ");
+        assert_eq!(data.total, "2 КБ");
+        assert_eq!(data.remaining, "—");
     }
 
     #[test]
@@ -3447,6 +3565,34 @@ mod tests {
             retried.get(),
             "Clash #5: newer remote_version on idle UpdateScreen must trigger resync"
         );
+
+        for outcome in [
+            super::RetryOutcome::Cancelled("2.76".into()),
+            super::RetryOutcome::DownloadFailed {
+                remote_version: "2.76".into(),
+                error: "connection reset".into(),
+            },
+        ] {
+            super::apply_retry_outcome(&app, outcome);
+            retried.set(false);
+            for tab in [1, 0] {
+                app.set_active(tab);
+                super::apply_version_patch(&app, &v2);
+                assert!(
+                    !retried.get(),
+                    "a stopped download never restarts by itself"
+                );
+                assert!(super::visited_flag().load(Ordering::SeqCst));
+            }
+        }
+        app.set_active(1);
+        let v3 = VersionCheckResult {
+            remote_version: "2.77".into(),
+            ..v2
+        };
+        super::apply_version_patch(&app, &v3);
+        assert!(retried.get(), "a newer version may start again");
+        super::forget_stopped_download();
         rt.shutdown_timeout(std::time::Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(temp_dir);
     }
@@ -3462,14 +3608,14 @@ mod tests {
         // Real initial state, no fixtures: Tauri's exact pre-version patch
         // placeholder and an empty log.
         app.set_update_data(super::default_data());
-        assert_eq!(app.get_update_data().patch, "/ ПАТЧ …");
+        assert_eq!(app.get_update_data().patch, "ПАТЧ …");
         assert_eq!(app.get_update_data().log.row_count(), 0);
         let before: String = chrono::Local::now().format("%H:%M:%S").to_string();
         super::reset_for_run(&app);
         let after: String = chrono::Local::now().format("%H:%M:%S").to_string();
         let data = app.get_update_data();
         let first = data.log.iter().next().expect("check-start log line");
-        assert_eq!(first.msg, "Establishing connection to deployment server...");
+        assert_eq!(first.msg, "Подключение к серверу обновлений…");
         assert!(
             first.ts.as_str() == before || first.ts.as_str() == after,
             "check-start stamp must be the local time, got {}",
@@ -3490,7 +3636,7 @@ mod tests {
         super::mark_download_started(&app, &version);
         super::apply_retry_outcome(&app, super::RetryOutcome::UpToDate(version));
         let data = app.get_update_data();
-        assert_eq!(data.patch, "/ ПАТЧ 9.97");
+        assert_eq!(data.patch, "ПАТЧ 9.97");
         let mut text = data.patch.to_string();
         for line in data.log.iter() {
             text.push('\n');
@@ -3527,12 +3673,12 @@ mod tests {
         // Cancel is a no-op outside a cancelable download.
         app.invoke_update_cancel();
         assert_eq!(app.get_update_data().phase, "checking");
-        // Cancel stays callable: invoking twice settles on error, never moves.
+        // Cancel stays callable: invoking twice settles on cancelled, never moves.
         crate::fixtures::apply_update(&app, "default").unwrap();
         app.invoke_update_cancel();
-        assert_eq!(app.get_update_data().phase, "error");
+        assert_eq!(app.get_update_data().phase, "cancelled");
         app.invoke_update_cancel();
-        assert_eq!(app.get_update_data().phase, "error");
+        assert_eq!(app.get_update_data().phase, "cancelled");
         // Launch is a no-op until the pack is complete.
         app.invoke_update_launch();
         assert!(!app.get_update_data().launching);
@@ -3540,6 +3686,16 @@ mod tests {
         app.invoke_update_launch();
         assert!(app.get_update_data().launching);
         assert_eq!(app.get_update_data().phase, "launching");
+        // A failed launch is retried as a launch, not as another update.
+        crate::fixtures::apply_update(&app, "error").unwrap();
+        app.invoke_update_launch();
+        assert_eq!(app.get_update_data().phase, "error");
+        crate::fixtures::apply_update(&app, "launch-error").unwrap();
+        app.invoke_update_launch();
+        let data = app.get_update_data();
+        assert_eq!(data.phase, "launching");
+        assert!(!data.launch_failed);
+        assert_eq!(data.error, "");
         // Launcher panel: check exposes the staged update, install finishes it.
         crate::fixtures::apply_launcher_update(&app, "idle").unwrap();
         app.invoke_launcher_check();
@@ -3601,8 +3757,8 @@ mod tests {
         super::apply_progress(&app, &p1);
         let data = app.get_update_data();
         assert!((data.progress - 50.0).abs() < 0.01);
-        assert_eq!(data.downloaded, "500 B");
-        assert_eq!(data.total, "1000 B");
+        assert_eq!(data.downloaded, "500 Б");
+        assert_eq!(data.total, "1000 Б");
 
         // Parallel branch expands grand_total to 4000 (fraction drops 50% -> 15%): bar stays >= 50%.
         let mut p2 = p1.clone();

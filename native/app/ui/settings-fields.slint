@@ -1,6 +1,5 @@
 import { Tokens } from "tokens.slint";
-import { FocusControl } from "controls.slint";
-import { MainMotion } from "main-controls.slint";
+
 export component SettingRow inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -8,7 +7,7 @@ export component SettingRow inherits Rectangle {
     // CSS rows use 12px vertical padding and a 260px label column.
     in property <length> row-height;
     in property <bool> last: false;
-    private property <length> edge: Math.floor(1px / 1phx) * 1phx;
+    private property <length> edge: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
     private property <length> label-leading: Math.floor(16.5px / 1phx) * 1phx;
     private property <length> hint-leading: Math.floor(15.125px / 1phx) * 1phx;
     height: root.row-height;
@@ -18,7 +17,7 @@ export component SettingRow inherits Rectangle {
         width: 28px;
         height: 28px;
         background: Tokens.chrome;
-        border-width: Math.floor(1px / 1phx) * 1phx;
+        border-width: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
         border-color: Tokens.border;
         Image {
             x: 7px;
@@ -35,8 +34,8 @@ export component SettingRow inherits Rectangle {
         width: 220px;
         height: 15px;
         text: root.label;
-        font-size: 11px;
-        letter-spacing: 1.32px;
+        font-size: Tokens.text-small;
+        letter-spacing: Tokens.tracking-label;
         color: Tokens.neutral-100;
         vertical-alignment: center;
     }
@@ -47,7 +46,7 @@ export component SettingRow inherits Rectangle {
         width: 220px;
         height: root.hint-leading;
         text: line;
-        font-size: 11px;
+        font-size: Tokens.text-small;
         color: Tokens.muted-foreground;
     }
     Rectangle {
@@ -61,127 +60,3 @@ export component SettingRow inherits Rectangle {
         x: 0px; y: root.height - root.edge; width: root.width; height: root.edge; background: Tokens.border;
     }
 }
-
-export component SettingsToggle inherits Rectangle {
-    in property <string> label;
-    in property <bool> on: false;
-    in property <string> on-label;
-    in property <string> off-label;
-    callback toggled(bool);
-    // e2e hook only: exposes the toggle to the Slint testing tree, no pixels change.
-    accessible-role: switch;
-    accessible-label: root.label;
-    accessible-checked: root.on;
-    accessible-action-default => { root.toggled(!root.on); }
-    // The state label sits left of the track on the same line: below it, it spilled out of the row.
-    width: 104px;
-    height: 28px;
-    track := TouchArea {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        mouse-cursor: pointer;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                FocusControl.clear();
-            }
-        }
-        clicked => { root.toggled(!root.on); }
-    }
-    Rectangle {
-        x: 48px;
-        y: 0px;
-        width: 56px;
-        height: 28px;
-        background: root.on ? (track.has-hover ? Tokens.toggle-hover-bg : Tokens.border) : (track.has-hover ? Tokens.card : Tokens.chrome);
-        border-width: Math.floor(1px / 1phx) * 1phx;
-        border-color: root.on ? (track.has-hover ? Tokens.primary : Tokens.primary.with-alpha(0.6)) : (track.has-hover ? Tokens.ring : Tokens.border);
-        animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
-        animate border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
-        Rectangle {
-            x: root.on ? 31px : 3px;
-            y: 4px;
-            width: 20px;
-            height: 20px;
-            background: root.on ? (track.has-hover ? Tokens.toggle-on-hover-thumb : Tokens.primary) : (track.has-hover ? Tokens.toggle-hover-thumb : Tokens.muted-border);
-            drop-shadow-blur: root.on && track.has-hover ? 8px : 0px;
-            drop-shadow-color: root.on && track.has-hover ? Tokens.primary.with-alpha(0.55) : transparent;
-            animate x { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
-            animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
-        }
-    }
-    Text {
-        x: 0px;
-        y: 8px;
-        width: 40px;
-        height: 12px;
-        text: root.on ? root.on-label : root.off-label;
-        font-size: 9px;
-        letter-spacing: 1.44px;
-        color: root.on ? Tokens.primary : (track.has-hover ? Tokens.secondary-foreground : Tokens.muted-foreground);
-        animate color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
-        horizontal-alignment: right;
-    }
-}
-
-export component SettingsButton inherits Rectangle {
-    in property <string> text;
-    in property <image> icon;
-    in property <bool> primary: false;
-    in property <bool> enabled: true;
-    in property <length> horizontal-padding: 24px;
-    callback clicked();
-    // e2e hook only: exposes the button to the Slint testing tree, no pixels change.
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { root.clicked(); }
-    height: 40px;
-    width: measure.preferred-width + (root.icon.width > 0 ? 25px : 0px) + root.horizontal-padding * 2;
-    opacity: root.enabled ? 1 : 0.5;
-    measure := Text {
-        text: root.text;
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 1.98px;
-        opacity: 0;
-    }
-    background: root.primary ? @linear-gradient(180deg, #2a2116, #11100d) : Tokens.chrome;
-    border-width: Math.floor(1px / 1phx) * 1phx;
-    border-color: root.primary ? (touch.has-hover ? Tokens.primary : Tokens.primary.with-alpha(0.4)) : (touch.has-hover ? Tokens.ring : Tokens.border);
-    touch := TouchArea {
-        x: 0px;
-        y: 0px;
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                FocusControl.clear();
-            }
-        }
-        clicked => { root.clicked(); }
-    }
-    if root.icon.width > 0: Image {
-        x: root.horizontal-padding + 1px;
-        y: 13.5px;
-        width: 13px;
-        height: 13px;
-        source: root.icon;
-        colorize: Tokens.foreground;
-    }
-    caption := Text {
-        x: root.icon.width > 0 ? root.horizontal-padding + 26px : root.horizontal-padding + 1px;
-        y: 0px;
-        width: measure.preferred-width;
-        height: parent.height;
-        text: root.text;
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 1.98px;
-        color: root.icon.width > 0 || (root.enabled && touch.has-hover) ? Tokens.foreground : Tokens.secondary-foreground;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
-

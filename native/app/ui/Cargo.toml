@@ -11,7 +11,7 @@ path = "lib.rs"
 doctest = false
 
 [dependencies]
-slint = { version = "~1.18", default-features = false, features = ["std", "backend-winit", "renderer-skia-opengl", "renderer-software", "compat-1-2", "unstable-winit-030"] }
+slint = { version = "~1.18", default-features = false, features = ["std", "backend-winit", "renderer-skia-opengl", "renderer-software", "compat-1-2", "unstable-winit-030", "accessibility"] }
 
 [build-dependencies]
 slint-build = "~1.18"

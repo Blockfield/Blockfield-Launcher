@@ -24,6 +24,10 @@ pub fn shared_pending() -> Arc<PendingRoom> {
         .clone()
 }
 
+pub(crate) fn invite_waits() -> bool {
+    pending_room(&shared_pending()).is_some()
+}
+
 /// Serializes the tests that share the process-wide pending-invite store (and
 /// the bridge auto-join one-shot): Rust runs tests on threads, so without
 /// this two tests reset and read the store under each other.
@@ -117,8 +121,12 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                     app.invoke_open_updates(auto_launch);
                     return;
                 }
+                if matches!(action, Action::Deploy) && crate::unsaved::defer_deploy(&app) {
+                    return;
+                }
                 data.check_error = "".into();
                 data.launch_error = "".into();
+                data.verify_note = "".into();
                 crate::backend::bump_pack_check_gen();
                 data.launch_stale = false;
                 if matches!(action, Action::Verify) {
@@ -149,9 +157,10 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                     let restore_hidden = !matches!(action, Action::Verify)
                         && !matches!(result, Ok(RunOutcome::Launched));
                     match result {
-                        Ok(RunOutcome::Verified(version)) => {
+                        Ok(RunOutcome::Verified { version, repaired }) => {
                             crate::update::apply_version_patch(&app, &version);
                             apply_version(&mut data, version);
+                            data.verify_note = repaired.map(verify_note).unwrap_or_default().into();
                         }
                         Ok(RunOutcome::Launched) => {}
                         Ok(RunOutcome::RouteToUpdates {
@@ -172,8 +181,10 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                         Err(error) => {
                             data.launch_stale = error.contains("PACK_STALE");
                             data.launch_error = error.into();
+                            crate::bridge::clear_room_message(&app);
                         }
                     }
+                    data.pending_room = invite_waits();
                     app.set_main_data(data);
                     if restore_hidden && !app.window().is_visible() {
                         crate::single_instance::focus_window(&app);
@@ -204,6 +215,10 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
     });
     let weak = app.as_weak();
     app.on_join(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        if app.get_main_data().phase == "idle" && crate::unsaved::defer_join(&app, &id) {
+            return;
+        }
         // A join was attempted: consume the auto-join one-shot so later
         // state changes do not rejoin the same invite (Tauri `handledRoom`).
         crate::bridge::note_join(&id);
@@ -219,6 +234,10 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                 launcher_app::rooms::select_room(&state, &pending, Some(id.to_string()))
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
+                let mut data = app.get_main_data();
+                data.pending_room = invite_waits();
+                app.set_main_data(data);
+                app.set_room_message_raw(result.as_ref().err().cloned().unwrap_or_default().into());
                 app.set_room_message(match result {
                     Ok(()) if running => tr!(
                         "Запрос передан игре. Результат входа появится в игровом меню.",
@@ -243,10 +262,10 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                         }
                         .into()
                     }
-                    Err(error) => tr!(
-                        format!("Не удалось принять приглашение. {error}"),
-                        format!("Не вдалося прийняти запрошення. {error}"),
-                        format!("Couldn't accept the invite. {error}")
+                    Err(_) => tr!(
+                        "Не удалось принять приглашение. Попробуй ещё раз.",
+                        "Не вдалося прийняти запрошення. Спробуй ще раз.",
+                        "Couldn't accept the invite. Try again."
                     )
                     .into(),
                 });
@@ -256,7 +275,10 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
 }
 
 enum RunOutcome {
-    Verified(VersionCheckResult),
+    Verified {
+        version: VersionCheckResult,
+        repaired: Option<usize>,
+    },
     Launched,
     RouteToUpdates {
         version: Option<VersionCheckResult>,
@@ -277,7 +299,8 @@ async fn run(
     weak: &slint::Weak<AppWindow>,
 ) -> Result<RunOutcome, String> {
     if matches!(action, Action::Verify) {
-        return check(state, true).await.map(RunOutcome::Verified);
+        let (version, repaired) = check(state).await?;
+        return Ok(RunOutcome::Verified { version, repaired });
     }
     // `Action::Download` and `Action::Deploy` with `needs_setup == true`
     // (ОБНОВИТЬ / ПОДГОТОВИТЬ) pre-route above via `join_continues`. Only a
@@ -332,7 +355,7 @@ async fn launch(
     .await
 }
 
-pub async fn check(state: &LauncherAppState, verify: bool) -> Result<VersionCheckResult, String> {
+async fn check(state: &LauncherAppState) -> Result<(VersionCheckResult, Option<usize>), String> {
     let profile = state.config.read().await.active_profile;
     let version = pack_check::check_modpack_version(state, |dir, meta| {
         let loader = meta
@@ -345,22 +368,23 @@ pub async fn check(state: &LauncherAppState, verify: bool) -> Result<VersionChec
             && minecraft::has_launch_dependencies(dir, &meta.minecraft, loader.as_deref())
     })
     .await?;
-    if verify && !version.needs_update && version.java_ok && version.loader_ok {
+    let mut repaired_count = None;
+    if !version.needs_update && version.java_ok && version.loader_ok {
         // `verify_files` returns the runtime files it already healed; only
         // `Err` is a failure. A non-empty list must not fail the check.
         let game_dir =
             std::path::PathBuf::from(state.config.read().await.active().game_dir.clone());
         let repaired = install::verify_files(state, Some(profile)).await;
-        handle_verify_result(repaired, &game_dir)?;
+        repaired_count = Some(handle_verify_result(repaired, &game_dir)?);
     }
-    Ok(version)
+    Ok((version, repaired_count))
 }
 
 /// `verify_files` reports healed runtime paths via `Ok`; only `Err` fails verification.
 fn handle_verify_result(
     repaired: Result<Vec<String>, String>,
     game_dir: &Path,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let repaired = repaired?;
     if !repaired.is_empty() {
         eprintln!(
@@ -369,7 +393,19 @@ fn handle_verify_result(
             format_repaired(game_dir, &repaired),
         );
     }
-    Ok(())
+    Ok(repaired.len())
+}
+
+fn verify_note(repaired: usize) -> String {
+    if repaired == 0 {
+        tr!("Файлы в порядке", "Файли в порядку", "All files are OK").into()
+    } else {
+        tr!(
+            format!("Восстановлено: {repaired}"),
+            format!("Відновлено: {repaired}"),
+            format!("Restored: {repaired}")
+        )
+    }
 }
 
 /// Log-friendly repaired list: no absolute home paths, capped at 10 entries.
@@ -406,11 +442,10 @@ pub(crate) fn apply_version(data: &mut MainData, version: VersionCheckResult) {
     data.needs_setup = version.needs_update || !version.java_ok || !version.loader_ok;
     data.installed = version.installed_version.into();
     data.latest = version.remote_version.into();
-    data.size = if version.total_size == 0 {
-        "—".into()
-    } else {
-        format!("{:.1} GB", version.total_size as f64 / 1e9).into()
-    };
+    data.size = crate::units::pack_size(version.total_size).into();
+    if data.needs_setup {
+        data.verify_note = "".into();
+    }
 }
 
 fn launcher_version() -> &'static str {
@@ -473,8 +508,13 @@ mod tests {
         // is a failure. A non-empty repaired list still verifies.
         use std::path::PathBuf;
         let game_dir = PathBuf::from("/tmp/game-profile");
-        assert!(super::handle_verify_result(Ok(vec![]), &game_dir).is_ok());
-        assert!(super::handle_verify_result(Ok(vec!["mods/a.jar".to_string()]), &game_dir).is_ok());
+        assert_eq!(super::handle_verify_result(Ok(vec![]), &game_dir), Ok(0));
+        assert_eq!(
+            super::handle_verify_result(Ok(vec!["mods/a.jar".to_string()]), &game_dir),
+            Ok(1)
+        );
+        assert_eq!(super::verify_note(0), "Файлы в порядке");
+        assert_eq!(super::verify_note(3), "Восстановлено: 3");
         assert_eq!(
             super::handle_verify_result(Err("boom".to_string()), &game_dir).unwrap_err(),
             "boom"

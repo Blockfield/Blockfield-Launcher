@@ -122,6 +122,7 @@ pub struct PreviewHost {
     busy: Arc<AtomicBool>,
     tab_visible: Cell<bool>,
     window_live: Cell<bool>,
+    animated: Cell<bool>,
     scale: Cell<f32>,
     generation: Cell<u64>,
     source_key: RefCell<Option<(String, String, bool)>>,
@@ -152,6 +153,7 @@ impl PreviewHost {
             busy: Arc::new(AtomicBool::new(false)),
             tab_visible: Cell::new(false),
             window_live: Cell::new(false),
+            animated: Cell::new(true),
             scale: Cell::new(1.0),
             generation: Cell::new(0),
             source_key: RefCell::new(None),
@@ -201,7 +203,7 @@ impl PreviewHost {
             return;
         }
         self.generation.set(self.generation.get() + 1);
-        self.clock.borrow_mut().set_running(running, Instant::now());
+        self.sync_clock();
         if running {
             self.deadline.set(Instant::now() + PERIOD);
             self.request_frame();
@@ -215,6 +217,18 @@ impl PreviewHost {
             self.delivered.get(),
             self.time()
         );
+    }
+
+    fn sync_clock(&self) {
+        let ticking = self.enabled.load(Ordering::SeqCst) && self.animated.get();
+        self.clock.borrow_mut().set_running(ticking, Instant::now());
+    }
+
+    /// Freezes the idle pose for reduced motion; dragging keeps working.
+    pub fn set_animated(&self, animated: bool) {
+        if self.animated.replace(animated) != animated {
+            self.sync_clock();
+        }
     }
 
     pub fn set_tab_visible(self: &Rc<Self>, visible: bool) {

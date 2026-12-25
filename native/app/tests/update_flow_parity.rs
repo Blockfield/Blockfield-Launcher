@@ -96,7 +96,7 @@ fn test_f04_bridge_updates_update_screen() {
         "F04: DownloadMirror updates mirror_name"
     );
     assert_eq!(
-        data.mirror_speed, "12.4 MB/s",
+        data.mirror_speed, "12.4 МБ/с",
         "Review #10: DownloadMirror preserves fallback mirror_speed"
     );
     assert_eq!(
@@ -112,8 +112,8 @@ fn test_f04_bridge_updates_update_screen() {
     let data = app.get_update_data();
     assert_eq!(data.progress_unit, "bytes");
     assert_eq!(data.current_file, "mods/blockfield.jar");
-    assert_eq!(data.downloaded, "512 B");
-    assert_eq!(data.total, "2 KB");
+    assert_eq!(data.downloaded, "512 Б");
+    assert_eq!(data.total, "2 КБ");
     assert_eq!(data.remaining, "3");
     // Unified weighted scale: network transfer maps 0..100% into 15..85% (15 + 70 * 0.25 = 32.5).
     assert!((data.progress - 32.5).abs() < 0.01);
@@ -130,12 +130,9 @@ fn test_f04_bridge_updates_update_screen() {
 
 fn test_f04_default_update_data_matches_tauri() {
     let data = update::default_data();
-    assert_eq!(
-        data.patch, "/ ПАТЧ …",
-        "F28: ASCII ellipsis in initial patch"
-    );
-    assert_eq!(data.downloaded, "0 B", "F04: initial downloaded bytes");
-    assert_eq!(data.total, "0 B", "F04: initial total bytes");
+    assert_eq!(data.patch, "ПАТЧ …", "F28: ASCII ellipsis in initial patch");
+    assert_eq!(data.downloaded, "0 Б", "F04: initial downloaded bytes");
+    assert_eq!(data.total, "0 Б", "F04: initial total bytes");
     assert_eq!(data.remaining, "—", "F04: initial remaining placeholder");
     assert_eq!(data.speed, "—", "F04: initial speed placeholder");
     assert_eq!(
@@ -379,13 +376,13 @@ fn test_f19_fatal_init_error_dedicated_screen_with_retry() {
         "F19: fatal init error shows SettingsLoad friendly message"
     );
     assert!(
-        has_text(&app, "Повторить"),
+        has_text(&app, "ПОВТОРИТЬ"),
         "F19: fatal init error screen offers Повторить button"
     );
     let retried = std::rc::Rc::new(std::cell::Cell::new(false));
     let retried_flag = retried.clone();
     app.on_retry_init(move || retried_flag.set(true));
-    let retry_btn = ElementHandle::find_by_accessible_label(&app, "Повторить")
+    let retry_btn = ElementHandle::find_by_accessible_label(&app, "ПОВТОРИТЬ")
         .find(|el| el.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Text))
         .expect("F19: Повторить button exists");
     retry_btn.invoke_accessible_default_action();
@@ -423,8 +420,8 @@ fn test_r13_error_summary_visible_at_720p_and_960p() {
         .set_size(slint::LogicalSize::new(1280.0, 960.0));
     let at_960 = ElementHandle::find_by_accessible_label(&app, msg).count();
     assert!(
-        at_720 >= 3 && at_960 == at_720,
-        "UpdateScreen error summary text renders at both 720p and 960p (720p={at_720}, 960p={at_960})"
+        at_720 == 1 && at_960 == at_720,
+        "UpdateScreen error summary text renders once at both 720p and 960p (720p={at_720}, 960p={at_960})"
     );
 }
 
@@ -441,8 +438,8 @@ fn test_f26_launcher_panel_labels_and_version() {
     });
     app.show().unwrap();
     assert!(
-        has_text(&app, "Установить 2.0.2"),
-        "F26: install button interpolates target version in sentence case"
+        has_text(&app, "УСТАНОВИТЬ 2.0.2"),
+        "F26: install button interpolates target version"
     );
     app.set_launcher_update_data(LauncherUpdateData {
         phase: "downloading".into(),
@@ -451,7 +448,7 @@ fn test_f26_launcher_panel_labels_and_version() {
         ..Default::default()
     });
     assert!(
-        has_text(&app, "Обновление выполняется"),
+        has_text(&app, "ОБНОВЛЕНИЕ ВЫПОЛНЯЕТСЯ"),
         "F26: install button shows busy label while downloading"
     );
     app.set_launcher_update_data(LauncherUpdateData {
@@ -462,8 +459,8 @@ fn test_f26_launcher_panel_labels_and_version() {
         ..Default::default()
     });
     assert!(
-        has_text(&app, "Перезапустить лаунчер"),
-        "F26: restart button uses Tauri sentence case"
+        has_text(&app, "ПЕРЕЗАПУСТИТЬ ЛАУНЧЕР"),
+        "F26: restart button names the action"
     );
 }
 
@@ -508,7 +505,7 @@ fn test_global_profile_switch_and_unfocus() {
     let retried_flag = retried.clone();
     app.on_update_retry(move || retried_flag.set(true));
     let ws_btn = ElementHandle::find_by_accessible_label(&app, "МАСТЕРСКАЯ")
-        .find(|el| el.accessible_role() == Some(AccessibleRole::Button))
+        .find(|el| el.accessible_role() == Some(AccessibleRole::RadioButton))
         .expect("workshop segment button exists");
     assert_eq!(ws_btn.accessible_enabled(), Some(true));
     ws_btn.invoke_accessible_default_action();
@@ -522,7 +519,7 @@ fn test_global_profile_switch_and_unfocus() {
     // Active update operation disables the global profile switcher.
     app.set_update_busy(true);
     let game_btn = ElementHandle::find_by_accessible_label(&app, "ИГРА")
-        .find(|el| el.accessible_role() == Some(AccessibleRole::Button))
+        .find(|el| el.accessible_role() == Some(AccessibleRole::RadioButton))
         .expect("game segment button exists");
     assert_eq!(
         game_btn.accessible_enabled(),
@@ -536,7 +533,7 @@ fn test_global_profile_switch_and_unfocus() {
     app.set_settings_tab(0);
     app.global::<SettingsForm>().set_dirty(true);
     let game_btn = ElementHandle::find_by_accessible_label(&app, "ИГРА")
-        .find(|el| el.accessible_role() == Some(AccessibleRole::Button))
+        .find(|el| el.accessible_role() == Some(AccessibleRole::RadioButton))
         .expect("game segment button exists on settings");
     game_btn.invoke_accessible_default_action();
     assert!(
