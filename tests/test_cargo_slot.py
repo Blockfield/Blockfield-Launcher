@@ -81,6 +81,28 @@ class CargoSlotTest(unittest.TestCase):
             os.environ["CI"] = "true"
             self.assertNotIn("CARGO_BUILD_JOBS", quality.command_env(("cargo", "test")))
 
+    def test_sccache_is_shared_locally_only_when_installed(self):
+        quality = load_quality()
+        cargo = ("cargo", "test")
+        with (
+            patch.dict(os.environ, CI=""),
+            patch.object(quality.shutil, "which", return_value="/bin/sccache") as which,
+        ):
+            os.environ.pop("RUSTC_WRAPPER", None)
+            env = quality.command_env(cargo)
+            self.assertEqual(env["RUSTC_WRAPPER"], "sccache")
+            self.assertIn(
+                "CARGO_MANIFEST_DIR", env["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"]
+            )
+            os.environ["RUSTC_WRAPPER"] = ""
+            self.assertEqual(quality.command_env(cargo)["RUSTC_WRAPPER"], "")
+            os.environ.pop("RUSTC_WRAPPER")
+            which.return_value = None
+            self.assertNotIn("RUSTC_WRAPPER", quality.command_env(cargo))
+            which.return_value = "/bin/sccache"
+            os.environ["CI"] = "true"
+            self.assertNotIn("RUSTC_WRAPPER", quality.command_env(cargo))
+
 
 if __name__ == "__main__":
     unittest.main()
