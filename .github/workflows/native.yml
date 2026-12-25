@@ -30,10 +30,32 @@ env:
   SLINT_EMIT_DEBUG_INFO: 1
 
 jobs:
+  tested-tree:
+    name: Look up tested tree
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.tree.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tree
+        uses: ./.github/actions/tested-tree
+        with:
+          mode: lookup
+          scopes: native-lint native-e2e-windows native-e2e-linux
+
   # Seconds-long gate before the 2-OS matrix: a fmt/clippy failure fails this
   # one Linux job instead of inside every OS leg.
   lint:
     name: lint (ubuntu)
+    needs: tested-tree
+    if: ${{ !cancelled() && needs.tested-tree.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -50,6 +72,7 @@ jobs:
           toolchain: 1.99.0
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        id: rust-cache
         with:
           shared-key: native-lint-ubuntu-24.04
           workspaces: native/app -> target
@@ -75,9 +98,17 @@ jobs:
         run: |
           cd native/app
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Record tested tree
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        uses: ./.github/actions/tested-tree
+        with:
+          mode: record
+          scopes: native-lint
 
   e2e:
     name: e2e (${{ matrix.name }})
+    needs: tested-tree
+    if: ${{ !cancelled() && needs.tested-tree.outputs.tested != 'true' }}
     # Starts alongside lint: no serial wait before the Windows leg.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
@@ -132,6 +163,7 @@ jobs:
             }
           }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        id: rust-cache
         with:
           shared-key: native-e2e-${{ matrix.os }}
           workspaces: native/app -> target
@@ -260,3 +292,9 @@ jobs:
           name: e2e-${{ runner.os }}-${{ runner.arch }}
           path: native/app/e2e-out
           retention-days: 7
+      - name: Record tested tree
+        if: steps.rust-cache.outputs.cache-hit == 'true' && inputs.update_goldens != 'true'
+        uses: ./.github/actions/tested-tree
+        with:
+          mode: record
+          scopes: native-e2e-${{ matrix.golden_os }}
