@@ -10,7 +10,7 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use launcher_app::{
     DownloadMirrorPayload, LauncherAppState, LauncherStatusPayload, SyncProgressPayload,
@@ -29,7 +29,11 @@ use launcher_net::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::runtime::Handle;
 
-use crate::{AppWindow, LauncherUpdateData, UpdateData, UpdateLogLine, units};
+use crate::{
+    AppWindow, LauncherUpdateData, UpdateData, UpdateLogLine,
+    transfer::{self, Transfer, TransferLabel},
+    units,
+};
 use launcher_core::tr;
 
 /// Error key from the installer branch; the panel shows [`unsupported_install_message`].
@@ -43,34 +47,21 @@ fn unsupported_install_message() -> &'static str {
     )
 }
 const MAX_LOG_LINES: usize = 50;
-const SPEED_UPDATE_INTERVAL: Duration = Duration::from_millis(750);
 
-struct SpeedSample {
-    bytes: u64,
-    time: Instant,
-}
-
-fn speed_sample() -> &'static Mutex<Option<SpeedSample>> {
-    static SAMPLE: OnceLock<Mutex<Option<SpeedSample>>> = OnceLock::new();
-    SAMPLE.get_or_init(|| Mutex::new(None))
-}
-
-fn reset_speed_sample() {
-    *speed_sample().lock().unwrap_or_else(|e| e.into_inner()) = None;
-}
+const NETWORK_START: f32 = 5.0;
+const NETWORK_END: f32 = 97.0;
 
 /// Strictly monotonic weighted progress model for `UpdateScreen`:
-/// - Prepare (manifest, mirrors, disk scan, chunk index, delta plan): 0–15% (or 0–65% with 0 wire bytes).
-/// - Network download: 15–85% (never decreases even when parallel branches expand `grand_total`).
-/// - Apply (bundle extraction, delta assembly, pruning, state save, verification): 85–99% (or 65–99% with 0 wire bytes).
+/// - Prepare (manifest, mirrors, disk scan, chunk index, delta plan): 0–5% (or 0–65% with 0 wire bytes).
+/// - Network download: 5–97% (never decreases even when parallel branches expand `grand_total`).
+/// - Apply (bundle extraction, delta assembly, pruning, state save, verification): 97–99% (or 65–99% with 0 wire bytes).
 /// - Completion sets 100%.
 #[derive(Default)]
 struct WeightedProgress {
     high_water: f32,
     network_active: bool,
     apply_base: Option<f32>,
-    last_downloaded_bytes: u64,
-    last_total_bytes: u64,
+    transfer: Transfer,
 }
 
 impl WeightedProgress {
@@ -92,14 +83,18 @@ impl WeightedProgress {
         };
         let target = match stage {
             SyncStage::Prepare => {
-                let ceiling = if has_network_bytes { 15.0 } else { 65.0 };
-                (ceiling * frac) as f32
+                let ceiling = if has_network_bytes {
+                    NETWORK_START
+                } else {
+                    65.0
+                };
+                ceiling * frac as f32
             }
             SyncStage::Apply => {
                 self.network_active = false;
                 let base = *self.apply_base.get_or_insert_with(|| {
                     if has_network_bytes {
-                        self.high_water.max(85.0)
+                        self.high_water.max(NETWORK_END)
                     } else if self.high_water >= 60.0 {
                         self.high_water.max(65.0)
                     } else {
@@ -115,9 +110,26 @@ impl WeightedProgress {
 
     fn on_network(&mut self, frac: f64) -> f32 {
         self.network_active = true;
-        let target = (15.0 + 70.0 * frac.clamp(0.0, 1.0)) as f32;
-        self.high_water = self.high_water.max(target.clamp(0.0, 85.0));
+        let span = NETWORK_END - NETWORK_START;
+        let target = NETWORK_START + span * frac.clamp(0.0, 1.0) as f32;
+        self.high_water = self.high_water.max(target);
         self.high_water
+    }
+
+    fn on_transfer(&mut self, progress: &DownloadProgressPayload, now: Instant) -> f32 {
+        self.transfer.record(
+            progress.total_bytes_downloaded,
+            progress.total_bytes_all,
+            progress.total_known,
+            progress.network_bytes,
+            now,
+        );
+        if self.transfer.total_known {
+            self.on_network(self.transfer.downloaded as f64 / self.transfer.total as f64)
+        } else {
+            self.network_active = true;
+            self.high_water
+        }
     }
 }
 
@@ -126,11 +138,14 @@ fn weighted_progress() -> &'static Mutex<WeightedProgress> {
     WEIGHTED.get_or_init(|| Mutex::new(WeightedProgress::default()))
 }
 
-fn reset_weighted_progress() {
+fn lock_weighted_progress() -> std::sync::MutexGuard<'static, WeightedProgress> {
     weighted_progress()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .reset();
+}
+
+fn reset_weighted_progress() {
+    lock_weighted_progress().reset();
 }
 
 /// Process-level flag indicating `UpdateScreen` owns the active sync or launch
@@ -385,7 +400,6 @@ pub(crate) fn apply_status(app: &AppWindow, status: &LauncherStatusPayload) {
         }
         "runtime" => {
             data.phase = "downloading".into();
-            data.step1 = 2;
             data.step2 = 1;
         }
         "ready" => {
@@ -396,6 +410,7 @@ pub(crate) fn apply_status(app: &AppWindow, status: &LauncherStatusPayload) {
         "launch" => {
             data.phase = "launching".into();
             data.can_cancel = false;
+            data.step1 = 2;
             data.step2 = 2;
             data.step3 = 1;
         }
@@ -409,7 +424,6 @@ pub(crate) fn apply_mirror(app: &AppWindow, mirror: &DownloadMirrorPayload) {
     if !active_run().load(Ordering::Acquire) {
         return;
     }
-    reset_speed_sample();
     let speed_label = mirror
         .speed
         .as_deref()
@@ -432,7 +446,6 @@ pub(crate) fn apply_mirror(app: &AppWindow, mirror: &DownloadMirrorPayload) {
     data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
     data.mirror_speed = speed_label.unwrap_or_default().into();
     data.mirror_bad = false;
-    data.speed = "—".into();
     app.set_update_data(data);
 }
 
@@ -441,29 +454,37 @@ pub(crate) fn apply_sync_progress(app: &AppWindow, progress: &SyncProgressPayloa
     if !active_run().load(Ordering::Acquire) {
         return;
     }
-    let (pct, local_stats) = weighted_progress()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .on_local_stage(
+    let now = Instant::now();
+    let mut data = app.get_update_data();
+    data.progress_unit = "bytes".into();
+    {
+        let mut tracker = lock_weighted_progress();
+        let (pct, local_stats) = tracker.on_local_stage(
             progress.stage,
             progress.done,
             progress.total,
             progress.has_network_bytes,
         );
-    let mut data = app.get_update_data();
-    data.progress_unit = "bytes".into();
-    data.progress = pct;
-    if local_stats {
-        if !progress.item.is_empty() {
-            data.current_file = progress.item.clone().into();
+        data.progress = pct;
+        if local_stats {
+            let transfer = &mut tracker.transfer;
+            if !progress.item.is_empty() {
+                transfer.label.offer(TransferLabel {
+                    file: progress.item.clone(),
+                    source: None,
+                });
+            }
+            let stopped = std::mem::take(&mut transfer.active);
+            if !transfer.has_bytes() {
+                data.downloaded = "—".into();
+                data.total = "".into();
+                data.remaining = "—".into();
+            }
+            show_transfer(&mut data, transfer, now, stopped);
         }
-        data.downloaded = "—".into();
-        data.total = "".into();
-        data.remaining = "—".into();
-        data.speed = "—".into();
-        reset_speed_sample();
     }
     app.set_update_data(data);
+    keep_figures_live(app);
 }
 
 /// Forward `LauncherEvent::DownloadProgress` into `UpdateData` (`UpdateScreen.tsx:applyProgress` parity).
@@ -471,125 +492,135 @@ pub(crate) fn apply_progress(app: &AppWindow, progress: &DownloadProgressPayload
     if !active_run().load(Ordering::Acquire) {
         return;
     }
+    let now = Instant::now();
     let mut data = app.get_update_data();
-    data.progress_unit = match progress.unit {
-        ProgressUnit::Bytes => "bytes",
-        ProgressUnit::Files => "files",
-    }
-    .into();
     if progress.file_count > 0 {
         data.file_index = progress.file_index.min(i32::MAX as usize) as i32;
         data.file_count = progress.file_count.min(i32::MAX as usize) as i32;
-        data.remaining = progress
-            .file_count
-            .saturating_sub(progress.file_index)
-            .to_string()
-            .into();
     }
-    if !progress.file_path.is_empty() {
-        data.current_file = progress.file_path.clone().into();
-    }
-    if let Some(source) = progress
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|source| !source.is_empty())
     {
-        data.mirror_name = source.into();
-        data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
-        data.mirror_bad = false;
-        let same_probed = mirror_state()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .installer_mirror
-            .as_ref()
-            .is_some_and(|(name, _)| name == source);
-        if !same_probed {
-            data.mirror_speed = "".into();
-        }
-    }
-    if matches!(progress.unit, ProgressUnit::Files) {
-        data.downloaded = "—".into();
-        data.total = "".into();
-        let frac = if progress.file_count > 0 {
-            progress.file_index as f64 / progress.file_count as f64
-        } else {
-            0.0
-        };
-        data.progress = weighted_progress()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .on_network(frac);
-        reset_speed_sample();
-        data.speed = "—".into();
-        app.set_update_data(data);
-        return;
-    }
-    if progress.total_bytes_all > 0 {
-        let total_all = progress
-            .total_bytes_all
-            .max(progress.total_bytes_downloaded);
-        data.downloaded = units::size(progress.total_bytes_downloaded).into();
-        data.total = units::size(total_all).into();
-        let frac = progress.total_bytes_downloaded as f64 / total_all as f64;
-        let mut tracker = weighted_progress()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        tracker.last_downloaded_bytes = progress.total_bytes_downloaded;
-        tracker.last_total_bytes = total_all;
-        data.progress = tracker.on_network(frac);
-    } else if progress.total_bytes_downloaded > 0 {
-        data.downloaded = units::size(progress.total_bytes_downloaded).into();
-        data.total = "".into();
-        let frac = if progress.file_count > 0 {
-            progress.file_index as f64 / progress.file_count as f64
-        } else {
-            0.0
-        };
-        let mut tracker = weighted_progress()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        tracker.last_downloaded_bytes = progress.total_bytes_downloaded;
-        data.progress = tracker.on_network(frac);
-    }
-    let now = Instant::now();
-    let finished =
-        progress.total_bytes_all > 0 && progress.total_bytes_downloaded >= progress.total_bytes_all;
-    let mut sample = speed_sample().lock().unwrap_or_else(|e| e.into_inner());
-    match sample.as_ref() {
-        None => {
-            *sample = Some(SpeedSample {
-                bytes: progress.total_bytes_downloaded,
-                time: now,
+        let mut tracker = lock_weighted_progress();
+        if !progress.file_path.is_empty() {
+            let source = progress
+                .source
+                .as_deref()
+                .map(str::trim)
+                .filter(|source| !source.is_empty())
+                .map(str::to_owned);
+            tracker.transfer.label.offer(TransferLabel {
+                file: progress.file_path.clone(),
+                source,
             });
-            data.speed = if progress.speed_bytes_per_sec > 0 && !finished {
-                units::speed(progress.speed_bytes_per_sec as f64).into()
-            } else {
-                "—".into()
-            };
         }
-        Some(prev) => {
-            let elapsed = now.saturating_duration_since(prev.time);
-            if finished || elapsed >= SPEED_UPDATE_INTERVAL {
-                let secs = elapsed.as_secs_f64();
-                let bytes_per_sec = if secs > 0.0 {
-                    progress.total_bytes_downloaded.saturating_sub(prev.bytes) as f64 / secs
-                } else {
-                    progress.speed_bytes_per_sec as f64
-                };
-                *sample = Some(SpeedSample {
-                    bytes: progress.total_bytes_downloaded,
-                    time: now,
-                });
-                data.speed = if bytes_per_sec > 0.0 && !finished {
-                    units::speed(bytes_per_sec).into()
-                } else {
-                    "—".into()
-                };
+        match progress.unit {
+            ProgressUnit::Files => {
+                data.progress_unit = "files".into();
+                data.downloaded = "—".into();
+                data.total = "".into();
+                data.speed = "—".into();
+                data.remaining = progress
+                    .file_count
+                    .saturating_sub(progress.file_index)
+                    .to_string()
+                    .into();
+                let frac = progress.file_index as f64 / progress.file_count.max(1) as f64;
+                data.progress = tracker.on_network(frac);
+            }
+            ProgressUnit::Bytes => {
+                data.progress_unit = "bytes".into();
+                data.progress = tracker.on_transfer(progress, now);
+                let finished = tracker.transfer.finished();
+                show_transfer(&mut data, &mut tracker.transfer, now, finished);
             }
         }
     }
-    drop(sample);
+    app.set_update_data(data);
+    keep_figures_live(app);
+}
+
+/// Write the transfer figures into the screen data, at most once per refresh interval.
+fn show_transfer(data: &mut UpdateData, transfer: &mut Transfer, now: Instant, force: bool) {
+    if !transfer.take_refresh(now, force) {
+        return;
+    }
+    if let Some(label) = transfer.label.current(now) {
+        data.current_file = label.file.clone().into();
+        if let Some(source) = label.source.as_deref() {
+            show_source(data, source);
+        }
+    }
+    if transfer.has_bytes() {
+        let whole = transfer.total;
+        data.downloaded = units::size_of(transfer.downloaded, whole).into();
+        data.total = if transfer.total_known {
+            units::size(whole).into()
+        } else {
+            "".into()
+        };
+        data.remaining = transfer
+            .remaining()
+            .map_or_else(|| "—".into(), |left| units::size_left(left, whole))
+            .into();
+    }
+    data.speed = match transfer.bytes_per_sec(now) {
+        Some(speed) => {
+            data.mirror_speed = "".into();
+            units::speed(speed).into()
+        }
+        None => "—".into(),
+    };
+}
+
+fn show_source(data: &mut UpdateData, source: &str) {
+    data.mirror_name = source.into();
+    data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
+    data.mirror_bad = false;
+    let same_probed = mirror_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .installer_mirror
+        .as_ref()
+        .is_some_and(|(name, _)| name == source);
+    if !same_probed {
+        data.mirror_speed = "".into();
+    }
+}
+
+/// Refresh the figures on a timer too, so a stalled download shows a falling speed
+/// instead of the last good one.
+fn keep_figures_live(app: &AppWindow) {
+    thread_local! {
+        static TICKER: slint::Timer = slint::Timer::default();
+    }
+    TICKER.with(|ticker| {
+        if ticker.running() {
+            return;
+        }
+        let weak = app.as_weak();
+        ticker.start(slint::TimerMode::Repeated, transfer::REFRESH, move || {
+            let app = weak
+                .upgrade()
+                .filter(|_| active_run().load(Ordering::Acquire));
+            match app {
+                Some(app) => refresh_figures(&app, Instant::now()),
+                None => TICKER.with(slint::Timer::stop),
+            }
+        });
+    });
+}
+
+fn refresh_figures(app: &AppWindow, now: Instant) {
+    let mut data = app.get_update_data();
+    if !matches!(data.phase.as_str(), "downloading" | "launching") || data.progress_unit == "files"
+    {
+        return;
+    }
+    show_transfer(
+        &mut data,
+        &mut lock_weighted_progress().transfer,
+        now,
+        false,
+    );
     app.set_update_data(data);
 }
 
@@ -1385,7 +1416,6 @@ fn on_launcher_restart(
 }
 
 fn reset_for_run(app: &AppWindow) {
-    reset_speed_sample();
     reset_weighted_progress();
     reset_mirror_state();
     let mut data = app.get_update_data();
@@ -1712,10 +1742,8 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
             data.mirror_status = tr!("ОНЛАЙН", "ОНЛАЙН", "ONLINE").into();
             data.mirror_bad = false;
             let (run_downloaded, run_total) = {
-                let mut tracker = weighted_progress()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let pair = (tracker.last_downloaded_bytes, tracker.last_total_bytes);
+                let mut tracker = lock_weighted_progress();
+                let pair = (tracker.transfer.downloaded, tracker.transfer.total);
                 tracker.reset();
                 pair
             };
@@ -3392,7 +3420,7 @@ mod tests {
     }
 
     #[test]
-    fn progress_source_updates_active_cdn_without_resetting_speed() {
+    fn progress_source_follows_the_file_without_resetting_speed() {
         let _serial = crate::main_ops::test_serial();
         i_slint_backend_testing::init_no_event_loop();
         let app = crate::AppWindow::new().unwrap();
@@ -3427,7 +3455,7 @@ mod tests {
         let data = app.get_update_data();
         assert_eq!(data.mirror_name, "Cloudflare R2");
         assert_eq!(data.mirror_speed, "18.2 МБ/с");
-        assert_eq!(data.speed, "2.0 МБ/с");
+        assert_eq!(data.speed, "—", "one sample is not a speed yet");
 
         // Switching to a licensed mod hosted on Modrinth CDN updates the
         // displayed source and drops the unrelated R2 probe speed while keeping
@@ -3438,12 +3466,19 @@ mod tests {
         modrinth.total_bytes_all = 4096;
         modrinth.speed_bytes_per_sec = 2 * 1024 * 1024;
         modrinth.source = Some("cdn.modrinth.com".into());
+        modrinth.network_bytes = 2 * 1024 * 1024;
         super::apply_progress(&app, &modrinth);
+        assert_eq!(
+            app.get_update_data().current_file,
+            "mods/blockfield.jar",
+            "a file name stays long enough to read"
+        );
+        super::refresh_figures(&app, Instant::now() + std::time::Duration::from_secs(1));
         let data = app.get_update_data();
         assert_eq!(data.current_file, "mods/VanillaBackport.jar");
         assert_eq!(data.mirror_name, "cdn.modrinth.com");
         assert_eq!(data.mirror_speed, "");
-        assert_eq!(data.speed, "2.0 МБ/с");
+        assert!(data.speed.ends_with("МБ/с"), "{}", data.speed);
 
         let ready = LauncherStatusPayload {
             phase: "ready",
@@ -3730,8 +3765,11 @@ mod tests {
         let app = crate::AppWindow::new().unwrap();
         crate::fixtures::apply(&app);
         let _active = super::enter_active_run();
+        let mut data = app.get_update_data();
+        data.phase = "downloading".into();
+        app.set_update_data(data);
 
-        // 1. Prepare phase (0..15%): stats show "—", current_file shows active step.
+        // 1. Prepare phase (0..5%): stats show "—", current_file shows active step.
         super::apply_sync_progress(
             &app,
             &SyncProgressPayload {
@@ -3743,29 +3781,38 @@ mod tests {
             },
         );
         let data = app.get_update_data();
-        assert!((data.progress - 7.5).abs() < 0.01);
+        assert!((data.progress - 2.5).abs() < 0.01);
         assert_eq!(data.current_file, "mods/core.jar");
         assert_eq!(data.downloaded, "—");
         assert_eq!(data.remaining, "—");
         assert_eq!(data.speed, "—");
 
-        // 2. Network phase (15..85%): real bytes shown; total_bytes_all expansion never decreases progress.
+        // 2. Network phase (5..97%): real bytes shown; total_bytes_all expansion never decreases progress.
         let mut p1 = DownloadProgressPayload::files("mods/a.jar".into(), 1, 2);
         p1.unit = ProgressUnit::Bytes;
         p1.total_bytes_downloaded = 500;
         p1.total_bytes_all = 1000;
+        let mut unplanned = p1.clone();
+        unplanned.total_known = false;
+        super::apply_progress(&app, &unplanned);
+        assert!(
+            (app.get_update_data().progress - 2.5).abs() < 0.01,
+            "an incomplete total must not move the bar"
+        );
         super::apply_progress(&app, &p1);
+        super::refresh_figures(&app, Instant::now() + transfer::REFRESH);
         let data = app.get_update_data();
-        assert!((data.progress - 50.0).abs() < 0.01);
+        assert!((data.progress - 51.0).abs() < 0.01);
+        assert_eq!(data.remaining, "500 Б");
         assert_eq!(data.downloaded, "500 Б");
         assert_eq!(data.total, "1000 Б");
 
-        // Parallel branch expands grand_total to 4000 (fraction drops 50% -> 15%): bar stays >= 50%.
+        // Parallel branch expands grand_total to 4000 (fraction drops 50% -> 15%): bar stays >= 51%.
         let mut p2 = p1.clone();
         p2.total_bytes_downloaded = 600;
         p2.total_bytes_all = 4000;
         super::apply_progress(&app, &p2);
-        assert!(app.get_update_data().progress >= 50.0);
+        assert!(app.get_update_data().progress >= 51.0);
 
         // Even if a broken payload reports downloaded > total, UI clamps total >= downloaded.
         let mut p3 = p1.clone();
@@ -3774,9 +3821,9 @@ mod tests {
         super::apply_progress(&app, &p3);
         let data = app.get_update_data();
         assert_eq!(data.downloaded, data.total);
-        assert!((data.progress - 85.0).abs() < 0.01);
+        assert!((data.progress - 97.0).abs() < 0.01);
 
-        // 3. Apply phase (85..99%): resets stats to "—", moves strictly forward.
+        // 3. Apply phase (97..99%): keeps the volume, drops the speed, moves strictly forward.
         super::apply_sync_progress(
             &app,
             &SyncProgressPayload {
@@ -3788,9 +3835,10 @@ mod tests {
             },
         );
         let data = app.get_update_data();
-        assert!(data.progress > 95.0 && data.progress < 100.0);
-        assert_eq!(data.downloaded, "—");
-        assert_eq!(data.remaining, "—");
+        assert!(data.progress > 98.0 && data.progress < 100.0);
+        assert_eq!(data.downloaded, "5 КБ");
+        assert_eq!(data.total, "5 КБ");
+        assert_eq!(data.remaining, "0 КБ");
         assert_eq!(data.speed, "—");
 
         // 4. Zero-wire CAS run: 0..65% Prepare/CAS + 65..99% Apply, strictly monotonic.

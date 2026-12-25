@@ -81,6 +81,13 @@ component UpdateStat inherits Rectangle {
     Text { x: 12px; y: 28px; width: parent.width - 24px; height: 18px; text: root.value; font-size: Tokens.text-body; color: root.accent ? Tokens.success : Tokens.neutral-100; font-family: root.mono ? Tokens.mono : Tokens.sans; vertical-alignment: center; overflow: elide; }
 }
 
+component PercentDigit inherits Rectangle {
+    in property <int> value;
+    width: widest.preferred-width;
+    widest := Text { text: "0"; font-size: Tokens.text-display; visible: false; accessible-role: none; }
+    Text { accessible-role: none; width: parent.width; height: parent.height; text: root.value; font-size: Tokens.text-display; color: Tokens.foreground; horizontal-alignment: center; vertical-alignment: bottom; }
+}
+
 component UpdateStep inherits Rectangle {
     in property <string> label;
     // 0 pending, 1 active, 2 done
@@ -212,7 +219,15 @@ export component UpdateScreen inherits Rectangle {
                     font-size: Tokens.text-title; color: Tokens.foreground; horizontal-alignment: right; vertical-alignment: center; }
                 if !root.progress-spinning && root.data.progress-unit != "files": HorizontalLayout {
                     x: parent.width - 220px; y: 12px; width: 220px; height: 53px; spacing: 2px; alignment: end;
-                    Text { text: Math.floor(root.progress-tenths / 10) + "." + Math.mod(root.progress-tenths, 10); font-size: Tokens.text-display; color: Tokens.foreground; vertical-alignment: bottom; }
+                    HorizontalLayout { spacing: 0px;
+                        accessible-role: text;
+                        accessible-label: Math.floor(root.progress-tenths / 10) + "." + Math.mod(root.progress-tenths, 10);
+                        if root.progress-tenths >= 1000: PercentDigit { value: Math.floor(root.progress-tenths / 1000); }
+                        if root.progress-tenths >= 100: PercentDigit { value: Math.mod(Math.floor(root.progress-tenths / 100), 10); }
+                        PercentDigit { value: Math.mod(Math.floor(root.progress-tenths / 10), 10); }
+                        Text { accessible-role: none; text: "."; font-size: Tokens.text-display; color: Tokens.foreground; vertical-alignment: bottom; }
+                        PercentDigit { value: Math.mod(root.progress-tenths, 10); }
+                    }
                     VerticalLayout { padding-bottom: 6.5px; Text { text: "%"; font-size: Tokens.text-action; color: Tokens.muted-foreground; vertical-alignment: bottom; } }
                 }
             }

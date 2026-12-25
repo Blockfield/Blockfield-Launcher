@@ -703,9 +703,9 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
             data.file_index = 18;
             data.file_count = 42;
             data.current_file = "mods/blockfield-content.jar".into();
-            data.downloaded = "512 МБ".into();
+            data.downloaded = "0.50 ГБ".into();
             data.total = "1.21 ГБ".into();
-            data.remaining = "24".into();
+            data.remaining = "727.0 МБ".into();
             data.speed = "8.4 МБ/с".into();
             data.step0 = 2;
             data.step1 = 1;

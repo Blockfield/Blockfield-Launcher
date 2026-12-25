@@ -1,12 +1,12 @@
 //! The sole core-event path into Slint's UI thread.
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc, time::Instant};
 
 use launcher_app::{EventSink, LauncherEvent};
 use launcher_core::game::GamePhase;
 use launcher_net::download::ProgressUnit;
 use slint::ComponentHandle;
 
-use crate::AppWindow;
+use crate::{AppWindow, MainData, transfer::Held};
 
 pub fn sink(app: &AppWindow) -> EventSink {
     let weak = app.as_weak();
@@ -60,19 +60,18 @@ pub fn apply(app: &AppWindow, event: LauncherEvent) {
         }
         LauncherEvent::DownloadProgress(progress) => {
             let (done, total) = match progress.unit {
-                ProgressUnit::Bytes => (progress.total_bytes_downloaded, progress.total_bytes_all),
+                ProgressUnit::Bytes if progress.total_known => {
+                    (progress.total_bytes_downloaded, progress.total_bytes_all)
+                }
+                ProgressUnit::Bytes => (0, 0),
                 ProgressUnit::Files => (progress.file_index as u64, progress.file_count as u64),
             };
             data.progress = percent(done, total);
-            if !progress.file_path.is_empty() {
-                data.launch_status = progress.file_path.clone().into();
-            }
+            show_launch_item(&mut data, &progress.file_path);
             crate::update::apply_progress(app, &progress);
         }
         LauncherEvent::SyncProgress(progress) => {
-            if !progress.item.is_empty() {
-                data.launch_status = progress.item.clone().into();
-            }
+            show_launch_item(&mut data, &progress.item);
             crate::update::apply_sync_progress(app, &progress);
         }
         LauncherEvent::DownloadMirror(mirror) => {
@@ -184,6 +183,22 @@ fn auto_join_target(app: &AppWindow) -> Option<slint::SharedString> {
 pub(crate) fn clear_room_message(app: &AppWindow) {
     app.set_room_message("".into());
     app.set_room_message_raw("".into());
+}
+
+/// Replace the item under the play button, keeping each one on screen long enough to read.
+fn show_launch_item(data: &mut MainData, item: &str) {
+    thread_local! {
+        static ITEM: RefCell<Held<String>> = RefCell::default();
+    }
+    if item.is_empty() {
+        return;
+    }
+    ITEM.with_borrow_mut(|held| {
+        held.offer(item.to_owned());
+        if let Some(shown) = held.current(Instant::now()) {
+            data.launch_status = shown.into();
+        }
+    });
 }
 
 fn percent(done: u64, total: u64) -> i32 {

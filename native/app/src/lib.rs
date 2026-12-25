@@ -21,6 +21,7 @@ pub mod single_instance;
 pub mod skin;
 pub mod skin_upload;
 pub mod stats;
+mod transfer;
 mod units;
 mod unsaved;
 pub mod update;

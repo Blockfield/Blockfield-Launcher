@@ -17,7 +17,7 @@ use crate::chunk_delta::{
     assemble_file, find_delta_base, plan_delta, FileChunkSpec, DEFAULT_MAX_DELTA_RANGES,
     DEFAULT_MAX_MERGE_GAP,
 };
-use crate::download::Downloader;
+use crate::download::{Downloader, TotalHold};
 use crate::installed_files::{self, valid_relative};
 use crate::pack_manifest::{
     candidate_urls_for_file, candidate_urls_for_small_bundle, fetch_chunk_index,
@@ -49,6 +49,9 @@ pub const PARALLEL_RANGE_STREAMS: usize = 4;
 const MIN_FREE_SPACE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum uncompressed small bundle size guard (256 MiB).
 const MAX_SMALL_BUNDLE_UNCOMPRESSED: u64 = 256 * 1024 * 1024;
+
+/// Time given to asking sources for sizes missing from a legacy manifest.
+const SIZE_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub type MirrorSink = Arc<dyn Fn(String, Option<String>) + Send + Sync>;
 pub type PackStatusSink = Arc<dyn Fn(&'static str, &str, bool) + Send + Sync>;
@@ -186,6 +189,8 @@ pub struct PackSyncOptions<'a> {
     pub on_progress: SyncProgressSink,
     /// When true (`verify_files`), force-rehash existing files before syncing and evict corrupt CAS.
     pub force_verify: bool,
+    /// Released once the pack volume is in the shared total.
+    pub total_hold: Option<TotalHold>,
 }
 
 fn file_stat_basic(path: &Path) -> Option<(u128, u64)> {
@@ -860,6 +865,18 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
 
     opts.downloader
         .add_grand_total(bundle_wire_bytes + large_wire_bytes);
+    let unsized_files: Vec<PackManifestFile> = missing_large
+        .iter()
+        .filter(|f| f.size == 0 && !delta_plans.contains_key(&f.sha256))
+        .cloned()
+        .collect();
+    opts.downloader
+        .expect_unknown_sizes(unsized_files.iter().filter_map(|f| {
+            safe_pack_path(opts.game_dir, &f.path)
+                .ok()
+                .map(|dest| crate::download::partial_path(&dest))
+        }));
+    drop(opts.total_hold);
 
     // 4. Sort missing large files largest-first (LPT) to avoid single-file tail latency.
     missing_large.sort_by_key(|a| std::cmp::Reverse(a.size));
@@ -932,6 +949,10 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
                 log::warn!(
                     "[pack-sync] small-files bundle unavailable ({err}); falling back to individual downloads"
                 );
+                opts.downloader
+                    .add_grand_total(missing_small.iter().map(|f| f.size).sum());
+                opts.downloader
+                    .abandon_planned(&small_bundle_partial(opts.game_dir), bundle_wire_bytes);
                 Ok((Vec::new(), 0u64, true))
             }
         }
@@ -1002,7 +1023,21 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             res
         },
         async {
-            let res = large_fut.await;
+            let probe = async {
+                probe_unknown_sizes(
+                    opts.downloader,
+                    opts.game_dir,
+                    &unsized_files,
+                    &mirrors,
+                    &base_dir,
+                )
+                .await;
+                std::future::pending::<()>().await;
+            };
+            let res = tokio::select! {
+                res = large_fut => res,
+                () = probe => unreachable!("the probe never resolves"),
+            };
             if res.is_err() {
                 opts.downloader.cancel();
             }
@@ -1036,8 +1071,6 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
             .filter(|f| !new_state_files.contains_key(&f.path))
             .collect();
         if !fallback_small.is_empty() {
-            let extra_bytes: u64 = fallback_small.iter().map(|f| f.size).sum();
-            opts.downloader.add_grand_total(extra_bytes);
             let fallback_total = fallback_small.len();
             let fb_counter = Arc::new(AtomicUsize::new(0));
             let fb_results: Vec<Result<(String, LocalFileEntry, u64), String>> =
@@ -1251,6 +1284,45 @@ pub async fn sync_pack(opts: PackSyncOptions<'_>) -> Result<PackSyncReport, Stri
     Ok(report)
 }
 
+fn small_bundle_partial(game_dir: &Path) -> PathBuf {
+    game_dir.join(".blockfield-small-bundle.tar.gz.part")
+}
+
+/// Ask the sources for file sizes a legacy manifest does not state, so the total is
+/// known within the first seconds instead of when the last file starts.
+async fn probe_unknown_sizes(
+    downloader: &Downloader,
+    game_dir: &Path,
+    files: &[PackManifestFile],
+    mirrors: &[ResolvedMirror],
+    base_dir: &str,
+) {
+    let probes = futures_util::stream::iter(files).for_each_concurrent(12, |entry| async move {
+        let Ok(dest) = safe_pack_path(game_dir, &entry.path) else {
+            return;
+        };
+        let Some((_, url)) = candidate_urls_for_file(entry, mirrors, base_dir)
+            .into_iter()
+            .next()
+        else {
+            return;
+        };
+        let Ok(response) = Downloader::fast_http_client().head(url).send().await else {
+            return;
+        };
+        let size = response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|&size| size > 0);
+        if let Some(size) = size.filter(|_| response.status().is_success()) {
+            downloader.announce_size(&crate::download::partial_path(&dest), size);
+        }
+    });
+    let _ = tokio::time::timeout(SIZE_PROBE_BUDGET, probes).await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fetch_and_extract_small_bundle(
     downloader: &Downloader,
@@ -1271,7 +1343,7 @@ async fn fetch_and_extract_small_bundle(
     let bundle_path = if let Some(cached) = cached_bundle_path {
         cached
     } else {
-        let partial = game_dir.join(".blockfield-small-bundle.tar.gz.part");
+        let partial = small_bundle_partial(game_dir);
         let sources = candidate_urls_for_small_bundle(bundle, mirrors, base_dir);
         if sources.is_empty() {
             return Err("No download sources for small-files.tar.gz".to_string());
@@ -1549,8 +1621,7 @@ async fn sync_single_file(
                 true,
             );
         }
-        // Delta fell back to full download: expand grand_total for the full replacement transfer.
-        downloader.add_grand_total(entry.size);
+        downloader.replace_ranges_with_full(&partial, &entry.path, &plan.fetch_ranges, entry.size);
     }
 
     // Fast path 2: Full download (4 parallel single-range streams for files >= 16 MiB).
@@ -2123,6 +2194,7 @@ mod tests {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -2147,6 +2219,7 @@ mod tests {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -2178,6 +2251,7 @@ mod tests {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
@@ -2298,6 +2372,7 @@ mod tests {
             on_status: Arc::new(|_, _, _| {}),
             on_progress: noop_sync_progress_sink(),
             force_verify: false,
+            total_hold: None,
         })
         .await
         .unwrap();
