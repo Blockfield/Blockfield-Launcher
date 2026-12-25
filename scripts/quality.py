@@ -1,6 +1,7 @@
 """Run the repository's pinned checks with argument lists on every supported OS."""
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -95,6 +96,13 @@ def wire_hooks(root=ROOT, strict=False):
 
 LOCAL_CARGO_JOBS = "4"
 QUEUED_CARGO_COMMANDS = ("build", "check", "clippy", "test")
+SCCACHE_ENV = {
+    "RUSTC_WRAPPER": "sccache",
+    "SCCACHE_BASEDIRS_GIT_ROOT": "true",
+    "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS": "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH",
+    "SCCACHE_CACHE_PROC_MACROS": "1",
+    "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+}
 
 
 def cargo_slot_path():
@@ -134,10 +142,20 @@ def cargo_slot(args):
 
 
 def command_env(args):
-    """Child environment with a local Cargo job cap; an explicit value wins."""
+    """Child environment for a command, tuned for local Cargo runs.
+
+    Caps Cargo jobs and, when sccache is installed, shares compiled crates
+    between worktrees. Explicit CARGO_BUILD_JOBS and RUSTC_WRAPPER values win;
+    an empty RUSTC_WRAPPER turns the shared cache off.
+
+    Crates that embed CARGO_MANIFEST_DIR are cached per worktree: tests resolve
+    fixtures through it and must never read another checkout.
+    """
     env = child_env()
     if str(args[0]) == "cargo" and not env.get("CI"):
         env.setdefault("CARGO_BUILD_JOBS", LOCAL_CARGO_JOBS)
+        if "RUSTC_WRAPPER" not in env and shutil.which("sccache", path=env["PATH"]):
+            env.update(SCCACHE_ENV)
     return env
 
 

@@ -43,6 +43,13 @@ check *args:
     sys.argv = ["scripts/quality.py", "check", *sys.argv[1:]]
     runpy.run_path("scripts/quality.py", run_name="__main__")
 
+clippy *args:
+    import subprocess, sys
+    clippy_args = ['--all-targets', *sys.argv[1:], '--', '-D', 'warnings']
+    workspace = subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/quality.py", "run", "cargo", "clippy", "--workspace", *clippy_args]).returncode
+    native = subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/quality.py", "run", "cargo", "clippy", "--manifest-path", "native/app/Cargo.toml", *clippy_args]).returncode
+    raise SystemExit(workspace or native)
+
 native-test *args:
     import os, runpy, sys
     os.environ["SLINT_EMIT_DEBUG_INFO"] = "1"
