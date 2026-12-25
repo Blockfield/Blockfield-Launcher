@@ -13,4 +13,4 @@ cargo clippy --manifest-path native/app/Cargo.toml --all-targets -- -D warnings
 
 ## Native tests
 
-Run `CARGO_BUILD_JOBS=4 just native-test --test <name>` while iterating and the full `CARGO_BUILD_JOBS=4 just native-test` once before pushing. Never use `--release` for tests or Clippy; build `--release` only to check the shipped binary, its performance or its packaging.
+Run `just native-test --test <name>` while iterating and the full `just native-test` once before pushing. Never use `--release` for tests or Clippy; build `--release` only to check the shipped binary, its performance or its packaging. `just` queues heavy Cargo commands across worktrees and caps them at 4 jobs; use a long timeout, because a queued command waits for its turn.
