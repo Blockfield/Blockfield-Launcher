@@ -24,8 +24,8 @@ Two layers gate every merge into `feat/native-slint` (workflow
 ## Run locally
 
 ```sh
-CARGO_BUILD_JOBS=4 just native-test
-CARGO_BUILD_JOBS=4 just native-test --test suite
+just native-test
+just native-test --test suite
 ```
 
 `just native-test` uses the CI `ci-test` profile. Do not run tests or Clippy with
