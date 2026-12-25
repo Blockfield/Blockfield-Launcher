@@ -72,6 +72,27 @@ class LauncherRelease(unittest.TestCase):
         self.assertNotIn("incomplete", notes)
         self.assertNotIn("example.org", notes)
 
+    def test_long_player_list_is_sent_back_and_shortened(self):
+        os.environ["OPENROUTER_API_KEY"] = "test"
+        short = ["- Загрузка продолжается после обрыва связи."] * 6
+
+        def answer(items):
+            sections = {key: "Лаунчер удобнее." for key, _ in rt.SECTIONS}
+            return json.dumps(
+                {"release_notes": {**sections, "players": "\n".join(items)}}
+            )
+
+        self.chat.side_effect = [
+            answer([*short, "- Лишний пункт."]),
+            answer(["- " + "слово " * 40]),
+            answer(short),
+        ]
+        with patch("time.sleep"):
+            notes = self.generate("--model", "test")
+        self.assertEqual(self.chat.call_count, 3)
+        self.assertEqual(notes.count(short[0]), 6)
+        self.assertNotIn("Лишний пункт", notes)
+
     def test_backfill_uses_source_credentials_and_excludes_unmerged_prs(self):
         os.environ.update(GH_TOKEN="release", SOURCE_GH_TOKEN="source")
         self.responses["releases"] = []
