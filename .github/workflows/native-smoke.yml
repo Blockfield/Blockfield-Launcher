@@ -28,10 +28,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tested-tree:
+    name: Look up tested tree
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.tree.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tree
+        uses: ./.github/actions/tested-tree
+        with:
+          mode: lookup
+          scopes: native-smoke
+
   smoke:
     # One build, both scales sequentially: the matrix used to compile the
     # binary twice for the same tree.
     name: smoke (scale 1 & 1.5)
+    needs: tested-tree
+    if: ${{ !cancelled() && needs.tested-tree.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -45,6 +67,7 @@ jobs:
         with:
           toolchain: 1.99.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        id: rust-cache
         with:
           shared-key: native-e2e-ubuntu-24.04
           workspaces: native/app -> target
@@ -106,3 +129,9 @@ jobs:
           name: native-smoke-logs-scale-1.5
           path: ${{ runner.temp }}/smoke-1.5
           retention-days: 7
+      - name: Record tested tree
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        uses: ./.github/actions/tested-tree
+        with:
+          mode: record
+          scopes: native-smoke

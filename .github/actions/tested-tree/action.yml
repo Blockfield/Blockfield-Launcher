@@ -1,0 +1,53 @@
+name: Tested tree
+description: Record that a job passed on this Git tree, or look up whether every listed job already did.
+inputs:
+  mode:
+    description: "'record' or 'lookup'"
+    required: true
+  scopes:
+    description: Space-separated job scopes. 'record' takes exactly one.
+    required: true
+outputs:
+  tested:
+    description: "'true' when every scope has a record for this tree"
+    value: ${{ steps.lookup.outputs.tested }}
+runs:
+  using: composite
+  steps:
+    - name: Look up records of this tree
+      id: lookup
+      if: inputs.mode == 'lookup'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SCOPES: ${{ inputs.scopes }}
+      run: |
+        tree=$(git rev-parse "HEAD^{tree}")
+        tested=true
+        for scope in $SCOPES; do
+          records=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100&name=tested-${scope}-${tree}" \
+            --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length') || records=0
+          echo "$scope: ${records:-0} record(s) for tree $tree"
+          if [ "${records:-0}" = 0 ]; then tested=false; fi
+        done
+        echo "tested=$tested" >> "$GITHUB_OUTPUT"
+    - name: Write the tree record
+      id: record
+      if: inputs.mode == 'record'
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scopes }}
+      run: |
+        tree=$(git rev-parse "HEAD^{tree}")
+        mkdir -p "$RUNNER_TEMP/tested-tree"
+        echo "$tree" > "$RUNNER_TEMP/tested-tree/tree.txt"
+        echo "name=tested-${SCOPE}-${tree}" >> "$GITHUB_OUTPUT"
+    - name: Upload the tree record
+      if: inputs.mode == 'record'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ steps.record.outputs.name }}
+        path: ${{ runner.temp }}/tested-tree/tree.txt
+        retention-days: 7
+        overwrite: true
+        if-no-files-found: error
