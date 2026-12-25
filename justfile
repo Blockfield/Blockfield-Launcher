@@ -43,6 +43,11 @@ check *args:
     sys.argv = ["scripts/quality.py", "check", *sys.argv[1:]]
     runpy.run_path("scripts/quality.py", run_name="__main__")
 
+cargo *args:
+    import runpy, sys
+    sys.argv = ["scripts/quality.py", "run", "cargo", *sys.argv[1:]]
+    runpy.run_path("scripts/quality.py", run_name="__main__")
+
 clippy *args:
     import subprocess, sys
     clippy_args = ['--all-targets', *sys.argv[1:], '--', '-D', 'warnings']
