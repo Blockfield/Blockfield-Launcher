@@ -201,13 +201,13 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
         match frame {
             0 => snapshot(&app, &directory, "main"),
             1 => app.window().dispatch_event(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(100.0, 295.0 + offset),
+                position: LogicalPosition::new(100.0, 259.0 + offset),
             }),
             2 => snapshot(&app, &directory, "deploy-hover"),
             3 => {
                 app.window().dispatch_event(WindowEvent::PointerExited);
                 if !app.get_workshop() && app.get_rooms().row_count() > 1 {
-                    click(&app, 156.0, 635.0);
+                    click(&app, 138.0, 634.0);
                     assert_eq!(app.get_room_index(), 1, "next room");
                 }
             }
@@ -216,13 +216,13 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
                 click(
                     &app,
                     if app.get_workshop() { 190.0 } else { 140.0 },
-                    402.0 + offset,
+                    375.0 + offset,
                 );
                 assert_eq!(app.get_details_view(), 1, "briefing tab");
             }
             6 => snapshot(&app, &directory, "briefing"),
             7 => {
-                click(&app, 65.0, 402.0 + offset);
+                click(&app, 65.0, 375.0 + offset);
                 assert_eq!(app.get_details_view(), 0, "rooms tab");
             }
             8 => {
@@ -234,7 +234,7 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
                 {
                     click(&app, 1020.0, 64.0);
                 } else if !app.get_workshop() && app.get_rooms().row_count() > 0 {
-                    click(&app, 180.0, 442.0 + offset);
+                    click(&app, 180.0, 421.0 + offset);
                 }
             }
             9 => snapshot(&app, &directory, "room-select"),
@@ -254,14 +254,14 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
                 key(&app, slint::platform::Key::Escape.into());
                 let data = app.get_main_data();
                 if !data.checking && data.phase == "idle" {
-                    click(&app, 1000.0, 631.0);
+                    click(&app, 1000.0, 630.0);
                     assert!(app.get_main_data().checking, "verify starts");
                 }
             }
             11 => snapshot(&app, &directory, "verifying"),
             12 => {
                 if !app.get_workshop() && app.get_rooms().row_count() > 1 {
-                    click(&app, 180.0, 442.0 + offset);
+                    click(&app, 180.0, 421.0 + offset);
                     key(&app, "b".into());
                     key(&app, slint::platform::Key::Return.into());
                     assert_eq!(app.get_room_index(), 1, "typeahead selects BRAVO");
@@ -270,7 +270,7 @@ pub fn start_main(app: &AppWindow, directory: PathBuf) -> std::io::Result<Timer>
             13 => snapshot(&app, &directory, "keyboard-select"),
             15 => {
                 let before = app.get_main_data();
-                click(&app, 100.0, 295.0 + offset);
+                click(&app, 100.0, 259.0 + offset);
                 if before.checked
                     && !before.checking
                     && !before.launching
