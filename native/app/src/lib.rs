@@ -23,6 +23,7 @@ pub mod stats;
 pub mod update;
 pub mod window_activity;
 
+pub use blockfield_ui::*;
 pub use skin3d::slint::PreviewHost;
 
 use std::rc::Rc;
@@ -30,8 +31,6 @@ use std::rc::Rc;
 use launcher_app::status_ops;
 use launcher_core::tr;
 use slint::ComponentHandle;
-
-slint::include_modules!();
 
 /// Wayland `xdg_toplevel.app_id` and X11 `WM_CLASS` matching the packaged
 /// `.desktop` `StartupWMClass` so desktop docks/taskbars resolve the launcher's

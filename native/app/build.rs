@@ -1,14 +1,4 @@
 fn main() {
-    slint_build::compile_with_config(
-        "ui/app.slint",
-        slint_build::CompilerConfiguration::new()
-            .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles)
-            // Russian is the source text in @tr(); lang/{eng,ukr} hold the translations (see src/lang.rs).
-            .with_bundled_translations("lang")
-            .with_default_translation_context(slint_build::DefaultTranslationContext::None),
-    )
-    .unwrap();
-
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         const ICON_PATH: &str = "../packaging/assets/icon.ico";
         println!("cargo:rerun-if-changed={ICON_PATH}");

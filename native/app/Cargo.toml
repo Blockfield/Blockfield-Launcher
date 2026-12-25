@@ -30,6 +30,7 @@ tar = "0.4"
 flate2 = "1"
 tempfile = "3"
 slint = { version = "~1.18", default-features = false, features = ["std", "backend-winit", "renderer-skia-opengl", "renderer-software", "compat-1-2", "unstable-winit-030"] }
+blockfield-ui = { path = "ui" }
 skin3d = { path = "../skin3d", features = ["slint"] }
 # e2e golden PNG decode/encode. Same spec as skin3d's: no new code to compile.
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -54,7 +55,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 i-slint-backend-testing = "1.18.1"
 
 [build-dependencies]
-slint-build = "~1.18"
 tauri-winres = "0.3.6"
 
 [profile.release]
