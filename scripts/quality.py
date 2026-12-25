@@ -144,8 +144,8 @@ def cargo_slot(args):
 def command_env(args):
     """Child environment for a command, tuned for local Cargo runs.
 
-    Caps Cargo jobs and, when sccache is installed, shares compiled crates
-    between worktrees. Explicit CARGO_BUILD_JOBS and RUSTC_WRAPPER values win;
+    Caps Cargo jobs, builds the ci-test profile incrementally and, when sccache
+    is installed, shares compiled crates between worktrees. Explicit CARGO_BUILD_JOBS and RUSTC_WRAPPER values win;
     an empty RUSTC_WRAPPER turns the shared cache off.
 
     Crates that embed CARGO_MANIFEST_DIR are cached per worktree: tests resolve
@@ -154,6 +154,7 @@ def command_env(args):
     env = child_env()
     if str(args[0]) == "cargo" and not env.get("CI"):
         env.setdefault("CARGO_BUILD_JOBS", LOCAL_CARGO_JOBS)
+        env.setdefault("CARGO_PROFILE_CI_TEST_INCREMENTAL", "true")
         if "RUSTC_WRAPPER" not in env and shutil.which("sccache", path=env["PATH"]):
             env.update(SCCACHE_ENV)
     return env
