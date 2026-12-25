@@ -92,7 +92,18 @@ jobs:
               $global:LASTEXITCODE = 0
             }
           }
+      - name: Look up the release dependency cache
+        id: warm
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: native-release-${{ matrix.os }}
+          workspaces: |
+            native/app -> target
+            . -> target
+          lookup-only: true
+          save-if: false
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: steps.warm.outputs.cache-hit != 'true'
         with:
           shared-key: native-release-${{ matrix.os }}
           workspaces: |
@@ -100,7 +111,7 @@ jobs:
             . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache apt .deb archives
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.warm.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/apt-archives
@@ -109,17 +120,17 @@ jobs:
             apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}-native-release-
             apt-debs-v1-${{ runner.os }}-${{ runner.arch }}-native-release-
       - name: Linux build deps
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.warm.outputs.cache-hit != 'true'
         timeout-minutes: 8
         run: scripts/install-linux-deps.sh libfontconfig-dev libxkbcommon-x11-0 squashfs-tools
       - name: Cache NSIS on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.warm.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:\Program Files (x86)\NSIS
           key: nsis-v1-${{ runner.os }}-${{ runner.arch }}
       - name: Ensure NSIS on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.warm.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $nsis = 'C:\Program Files (x86)\NSIS'
@@ -131,11 +142,14 @@ jobs:
             choco install nsis --no-progress -y
           }
       - run: just version-check
+        if: steps.warm.outputs.cache-hit != 'true'
       - run: just config-check
+        if: steps.warm.outputs.cache-hit != 'true'
         env:
           VITE_BLOCKFIELD_PACK_URL: ${{ vars.VITE_BLOCKFIELD_PACK_URL }}
           VITE_BLOCKFIELD_WORKSHOP_PACK_URL: ${{ vars.VITE_BLOCKFIELD_WORKSHOP_PACK_URL }}
       - name: Warm release build cache
+        if: steps.warm.outputs.cache-hit != 'true'
         shell: bash
         env:
           BLOCKFIELD_DISCORD_APPLICATION_ID: ${{ vars.BLOCKFIELD_DISCORD_APPLICATION_ID }}
