@@ -81,6 +81,18 @@ class CargoSlotTest(unittest.TestCase):
             os.environ["CI"] = "true"
             self.assertNotIn("CARGO_BUILD_JOBS", quality.command_env(("cargo", "test")))
 
+    def test_native_tests_are_incremental_only_locally(self):
+        quality = load_quality()
+        name = "CARGO_PROFILE_CI_TEST_INCREMENTAL"
+        with patch.dict(os.environ, CI=""):
+            os.environ.pop(name, None)
+            self.assertEqual(quality.command_env(("cargo", "test"))[name], "true")
+            os.environ[name] = "false"
+            self.assertEqual(quality.command_env(("cargo", "test"))[name], "false")
+            os.environ.pop(name)
+            os.environ["CI"] = "true"
+            self.assertNotIn(name, quality.command_env(("cargo", "test")))
+
     def test_sccache_is_shared_locally_only_when_installed(self):
         quality = load_quality()
         cargo = ("cargo", "test")
