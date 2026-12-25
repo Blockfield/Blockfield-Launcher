@@ -15,6 +15,10 @@ cargo fmt --manifest-path native/app/Cargo.toml --all
 cargo clippy --manifest-path native/app/Cargo.toml --all-targets -- -D warnings
 ```
 
+## Native tests
+
+Run `CARGO_BUILD_JOBS=4 just native-test --test <name>` while iterating and the full `CARGO_BUILD_JOBS=4 just native-test` once before pushing. Never use `--release` for tests or Clippy; build `--release` only to check the shipped binary, its performance or its packaging.
+
 ## Локализация (RU / UK / EN)
 
 - Любой пользовательский текст и сообщения об ошибках в `native/app/ui/*.slint`, `native/app/src/*.rs` и `core/*/src/*.rs` обязаны идти через `@tr(...)` (Slint с полными переводами `eng` и `ukr` в `native/app/lang/*/LC_MESSAGES/blockfield-native.po`) либо `tr!(ru, uk, en)` / `tr(...)` / `trn(...)` (Rust) по стандарту `COPY-GUIDE.md` и глоссарию `docs/i18n-glossary.json`.

@@ -43,6 +43,12 @@ check *args:
     sys.argv = ["scripts/quality.py", "check", *sys.argv[1:]]
     runpy.run_path("scripts/quality.py", run_name="__main__")
 
+native-test *args:
+    import os, runpy, sys
+    os.environ["SLINT_EMIT_DEBUG_INFO"] = "1"
+    sys.argv = ["scripts/quality.py", "run", 'cargo', 'test', '--manifest-path', 'native/app/Cargo.toml', '--locked', '--profile', 'ci-test', *sys.argv[1:]]
+    runpy.run_path("scripts/quality.py", run_name="__main__")
+
 compile-check *args:
     import runpy, sys
     sys.argv = ["scripts/quality.py", "compile", *sys.argv[1:]]
