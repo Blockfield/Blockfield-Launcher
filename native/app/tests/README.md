@@ -24,9 +24,12 @@ Two layers gate every merge into `feat/native-slint` (workflow
 ## Run locally
 
 ```sh
-cd native/app
-SLINT_EMIT_DEBUG_INFO=1 CARGO_BUILD_JOBS=4 cargo test --locked --release
+CARGO_BUILD_JOBS=4 just native-test
+CARGO_BUILD_JOBS=4 just native-test --test suite
 ```
+
+`just native-test` uses the CI `ci-test` profile. Do not run tests or Clippy with
+`--release`: thin LTO relinks every test binary and checks nothing extra.
 
 Layer 2 needs a display; use the isolated container (never the owner screen):
 
