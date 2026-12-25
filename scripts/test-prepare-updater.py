@@ -53,6 +53,23 @@ class PrepareUpdaterTests(unittest.TestCase):
                 data["platforms"][platform], data["platforms"][f"{platform}-{bundle}"]
             )
 
+    def test_notes_file_gives_the_launcher_only_the_player_section(self):
+        notes_file = self.root / "release-notes.md"
+        notes_file.write_text(
+            "---\nkind: launcher\n---\n\n## Кратко\n\nBrief\n\n"
+            "## Для игроков\n\n- First\n- Second\n\n"
+            "## Технические изменения\n\n- ci: internal\n",
+            encoding="utf-8",
+        )
+        updater.main([str(self.root), self.version, "--notes-file", str(notes_file)])
+        data = json.loads(self.manifest.read_text())
+        self.assertEqual(data["notes"], "- First\n- Second")
+
+    def test_rejects_notes_without_player_text(self):
+        for text in ("## Кратко\n\nBrief\n", "## Для игроков\n\n## Кратко\n\nBrief\n"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                updater.player_notes(text)
+
     def test_preserves_existing_metadata_and_drops_obsolete_platforms(self):
         original = {
             "version": self.version,
