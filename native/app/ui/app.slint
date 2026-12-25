@@ -23,7 +23,10 @@ import { UpdateScreen, LauncherUpdatePanel, UpdateData, LauncherUpdateData } fro
 import { Tokens } from "tokens.slint";
 import { WindowChrome, Shell } from "shell.slint";
 import { GridBackdrop, TopoBackdrop, CornerTicks, GlowPanel } from "backdrop.slint";
-import { ActionArea, StatusDot } from "controls.slint";
+import { StatusDot } from "controls.slint";
+import { AuthHeader, SupportLink } from "forms.slint";
+import { FormButton, FormError } from "inputs.slint";
+import { UnsavedDialog } from "dialog.slint";
 
 export component AppWindow inherits Window {
     in property <bool> show-main: false;
@@ -32,7 +35,6 @@ export component AppWindow inherits Window {
     in property <bool> show-init-error: false;
     in property <string> init-error;
     in property <string> init-error-raw;
-    in-out property <bool> init-error-details: false;
     callback retry-init();
     in property <string> login-mode: "login";
     in-out property <string> login-username;
@@ -68,6 +70,7 @@ export component AppWindow inherits Window {
     in-out property <int> room-index: 0;
     in-out property <int> details-view: 0;
     in-out property <string> room-message;
+    in property <string> room-message-raw;
     in-out property <int> settings-tab: 3;
     in property <[string]> settings-tabs;
     in-out property <string> stats-mode;
@@ -187,6 +190,9 @@ export component AppWindow inherits Window {
     callback navigate(int);
     callback launcher-update();
     callback support();
+    in-out property <string> unsaved-action;
+    callback unsaved-choice(string);
+    callback retry-profile();
     callback window-focused();
     title: root.dev-build ? "Blockfield Launcher DEV" : "Blockfield Launcher";
     icon: @image-url("../../packaging/assets/256x256.png");
@@ -195,9 +201,10 @@ export component AppWindow inherits Window {
     // Flipped on every re-show: Slint drops the Wayland min size when it
     // recreates a hidden window and only resends constraints when they change.
     in property <bool> constraints-nudge;
-    min-width: root.constraints-nudge ? 1281px : 1280px;
+    min-width: root.constraints-nudge ? 1279px : 1280px;
     min-height: 720px;
     no-frame: true;
+    resize-border-width: 6px;
     background: transparent;
     default-font-family: Tokens.sans;
     default-font-size: Tokens.base-size;
@@ -249,10 +256,12 @@ export component AppWindow inherits Window {
                 room-index <=> root.room-index;
                 details-view <=> root.details-view;
                 room-message <=> root.room-message;
+                room-message-raw: root.room-message-raw;
                 deploy => { root.deploy(); }
                 verify => { root.verify(); }
                 join(id) => { root.join(id); }
                 retry-join => { root.retry-join(); }
+                retry-profile => { root.retry-profile(); }
             }
             if root.active == 2: StatsScreen {
                 modes: root.stats-modes;
@@ -302,10 +311,7 @@ export component AppWindow inherits Window {
                 cancel => { root.update-cancel(); }
                 launch => { root.update-launch(); }
             }
-            if root.active == 3: SettingsScreen {                // shortcut: preserve u16's logical-pixel layout until settings adopts CSS zoom metrics.
-                private property <length> legacy-inset: 1px - 1phx;
-                x: self.legacy-inset; y: self.legacy-inset;
-                width: parent.width - 2 * self.legacy-inset; height: parent.height - Tokens.header-height - Tokens.footer-height - 2 * self.legacy-inset;
+            if root.active == 3: SettingsScreen {
                 username: root.username;
                 tabs: root.settings-tabs;
                 tab <=> root.settings-tab;
@@ -354,6 +360,8 @@ export component AppWindow inherits Window {
             raw-error: root.login-raw-error;
             can-submit: root.login-can-submit;
             focus-trigger: root.login-focus-trigger;
+            support-label: root.support-label;
+            support => { root.support(); }
             submit => { root.login-submit(); }
             toggle-mode => { root.login-toggle-mode(); }
             logout => { root.login-logout(); }
@@ -377,64 +385,44 @@ export component AppWindow inherits Window {
         }
         if root.show-init-error: Rectangle {
             background: Tokens.background;
+            TopoBackdrop { x: 0px; y: 0px; }
+            GridBackdrop { x: 0px; y: 0px; intensity: 0.4; }
             VerticalLayout {
                 x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: Math.min(512px, parent.width - 48px);
+                y: Math.max(24px, (parent.height - self.preferred-height) / 2);
+                width: Math.min(640px, parent.width - 48px);
                 height: self.preferred-height;
                 spacing: 16px;
                 alignment: start;
-                Text {
-                    text: root.init-error;
-                    color: #c98b8b;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    width: parent.width;
-                }
-                if root.init-error-raw != "": ActionArea {
-                    height: 16px;
-                    width: init-err-toggle.preferred-width + 11px;
-                    label: @tr("Подробности");
-                    clicked => { root.init-error-details = !root.init-error-details; }
-                    Path {
-                        x: 0px; y: 5px; width: 5px; height: 5px;
-                        viewbox-width: 7; viewbox-height: 7;
-                        fill: Tokens.muted-foreground;
-                        commands: root.init-error-details ? "M 0 0 L 7 0 L 3.5 7 Z" : "M 0 0 L 7 3.5 L 0 7 Z";
-                    }
-                    init-err-toggle := Text {
-                        x: 11px; y: 0px; height: parent.height;
-                        text: @tr("Подробности");
-                        font-size: 10px;
-                        letter-spacing: 1px;
-                        color: Tokens.muted-foreground;
-                        vertical-alignment: center;
-                    }
-                }
-                if root.init-error-details && root.init-error-raw != "": Text {
-                    text: root.init-error-raw;
-                    font-family: Tokens.mono;
-                    font-size: 10px;
-                    color: Tokens.muted-foreground;
-                    wrap: word-wrap;
-                    width: parent.width;
-                }
-                ActionArea {
-                    width: retry-init-label.preferred-width + 32px;
-                    height: 40px;
-                    label: @tr("Повторить");
+                AuthHeader { title: @tr("ЛАУНЧЕР НЕ ЗАПУСТИЛСЯ"); }
+                Rectangle {
+                    background: Tokens.card;
                     border-width: 1phx;
-                    border-color: self.hovered ? Tokens.primary : Tokens.primary.with-alpha(0.4);
-                    clicked => { root.retry-init(); }
-                    retry-init-label := Text {
-                        x: 16px; y: 0px; height: parent.height;
-                        text: @tr("Повторить");
-                        font-size: 12px;
-                        color: Tokens.foreground;
-                        vertical-alignment: center;
+                    border-color: Tokens.border;
+                    height: init-error-text.height + 40px;
+                    init-error-text := FormError {
+                        x: 20px;
+                        y: 20px;
+                        width: parent.width - 40px;
+                        message: root.init-error;
+                        raw: root.init-error-raw;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    FormButton {
+                        text: @tr("ПОВТОРИТЬ");
+                        icon: @image-url("../assets/icons/refresh-cw.svg");
+                        primary: true;
+                        clicked => { root.retry-init(); }
                     }
                 }
             }
+            SupportLink { x: 24px; y: parent.height - self.height - 24px; text: root.support-label; clicked => { root.support(); } }
+        }
+        if root.unsaved-action != "": UnsavedDialog {
+            saving: SettingsForm.saving;
+            chosen(choice) => { root.unsaved-choice(choice); }
         }
     }
 }

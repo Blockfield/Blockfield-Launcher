@@ -1,4 +1,5 @@
 import { Tokens } from "tokens.slint";
+import { MainMotion } from "select.slint";
 
 export component ActionArea inherits Rectangle {
     in property <bool> enabled: true;
@@ -10,6 +11,7 @@ export component ActionArea inherits Rectangle {
     private property <bool> keyboard-pressed;
     changed enabled => { if !root.enabled { root.keyboard-pressed = false; } }
     callback clicked();
+    public function show-focus() { keys.focus(); root.keyboard-focus = true; }
     forward-focus: keys;
     accessible-role: button;
     accessible-label: root.label;
@@ -49,6 +51,8 @@ export component ActionArea inherits Rectangle {
             clicked => { root.clicked(); }
         }
     }
+    if !root.enabled: TouchArea { x: 0px; y: 0px; mouse-cursor: not-allowed; }
+    @children
     if root.enabled && keys.has-focus && root.keyboard-focus: Rectangle {
         x: -root.focus-offset - 2px;
         y: -root.focus-offset - 2px;
@@ -57,7 +61,6 @@ export component ActionArea inherits Rectangle {
         border-width: 2px;
         border-color: Tokens.primary;
     }
-    @children
 }
 
 export component ChromeButton inherits ActionArea {
@@ -68,7 +71,7 @@ export component ChromeButton inherits ActionArea {
     height: 24px;
     border-radius: Tokens.radius-sm;
     background: root.hovered ? (root.destructive ? Tokens.close-hover : Tokens.secondary) : transparent;
-    animate background { duration: Tokens.transition; easing: Tokens.transition-easing; }
+    animate background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     if !root.destructive: Image {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -90,7 +93,7 @@ export component ChromeButton inherits ActionArea {
         stroke-width: 1.35px;
         stroke-line-cap: round;
         commands: "M 18 6 L 6 18 M 6 6 L 18 18";
-        animate stroke { duration: Tokens.transition; easing: Tokens.transition-easing; }
+        animate stroke { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
         accessible-role: none;
     }
 }
@@ -98,10 +101,14 @@ export component ChromeButton inherits ActionArea {
 export component NavItem inherits ActionArea {
     in property <image> icon;
     in property <bool> active;
+    in property <bool> attention;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
     private property <color> tint: root.active ? Tokens.foreground : (root.hovered ? Tokens.neutral-200 : Tokens.muted-foreground);
     width: text.preferred-width + 49px;
     height: 36px;
-    animate tint { duration: Tokens.transition; easing: Tokens.transition-easing; }
+    animate tint { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
     Image {
         x: 14px;
         y: 11.5px;
@@ -116,16 +123,24 @@ export component NavItem inherits ActionArea {
         height: parent.height;
         text: root.label;
         color: root.tint;
-        font-size: Tokens.text-label;
+        font-size: Tokens.text-body;
         font-weight: Tokens.weight-medium;
-        letter-spacing: Tokens.tracking-nav;
+        letter-spacing: Tokens.tracking-tight;
         vertical-alignment: center;
     }
     if root.active: Rectangle {
         x: 8px;
-        y: parent.height;
+        y: parent.height - 1px;
         width: parent.width - 16px;
-        height: 1phx;
+        height: 2px;
+        background: Tokens.primary;
+    }
+    if root.attention: Rectangle {
+        x: parent.width - 11px;
+        y: 8px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
         background: Tokens.primary;
     }
 }
@@ -145,7 +160,7 @@ export component StatusDot inherits Rectangle {
     // 10 fps stepped triangle over a 2 s cycle: smooth slow breathe for a 6px
     // dot with 3x fewer full-frame repaints than 30 fps; hidden windows freeze.
     private property <float> phase: 0;
-    private property <bool> running: root.pulse && WindowActivity.live;
+    private property <bool> running: root.pulse && MainMotion.enabled && WindowActivity.live;
     width: 6px;
     height: 6px;
     border-radius: 3px;

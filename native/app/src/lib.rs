@@ -11,6 +11,7 @@ pub mod idle_self_check;
 pub mod lang;
 mod main_e2e;
 pub mod main_ops;
+pub mod motion;
 pub mod pickers;
 pub mod runtime;
 pub mod settings_e2e;
@@ -20,8 +21,11 @@ pub mod single_instance;
 pub mod skin;
 pub mod skin_upload;
 pub mod stats;
+mod units;
+mod unsaved;
 pub mod update;
 pub mod window_activity;
+pub mod window_fit;
 
 pub use blockfield_ui::*;
 pub use skin3d::slint::PreviewHost;
@@ -128,7 +132,7 @@ pub fn wire_app(
     let weak = app.as_weak();
     app.on_request_close(move || {
         if let Some(app) = weak.upgrade()
-            && hide_instead_of_quit(&app)
+            && (hide_instead_of_quit(&app) || unsaved::defer_close(&app))
         {
             return;
         }
@@ -142,6 +146,8 @@ pub fn wire_app(
     app.window().on_close_requested(move || {
         if weak.upgrade().is_some_and(|app| hide_instead_of_quit(&app)) {
             slint::CloseRequestResponse::HideWindow
+        } else if weak.upgrade().is_some_and(|app| unsaved::defer_close(&app)) {
+            slint::CloseRequestResponse::KeepWindowShown
         } else {
             let _ = slint::quit_event_loop();
             slint::CloseRequestResponse::HideWindow
@@ -150,7 +156,7 @@ pub fn wire_app(
     let weak = app.as_weak();
     let activity = Rc::new(window_activity::Activity::default());
     let focus_weak = app.as_weak();
-    activity.set_on_focus(move || {
+    activity.add_on_focus(move || {
         if let Some(app) = focus_weak.upgrade() {
             app.invoke_window_focused();
         }
@@ -265,6 +271,9 @@ pub fn wire_app(
     app.on_deploy(move || {
         if let Some(app) = weak.upgrade() {
             let mut data = app.get_main_data();
+            if !data.needs_setup && unsaved::defer_deploy(&app) {
+                return;
+            }
             if data.needs_setup {
                 app.set_room_message(
                     "POC: подготовка сборки (UpdateScreen вне области этого экрана)." // i18n-ignore: fixture-only POC stub message
@@ -323,6 +332,7 @@ pub fn wire_app(
             }
         }
     });
+    unsaved::wire(app);
     backend.start(app);
     Ok((skin_host, activity))
 }

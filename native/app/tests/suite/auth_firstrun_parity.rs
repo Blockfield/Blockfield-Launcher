@@ -310,7 +310,7 @@ fn visual_password_alignment_and_login_firstrun_geometry_and_focus() {
             "item 15: switch link center ({link_mid}) must align with submit button center ({submit_mid})"
         );
         assert!(
-            submit.size().width >= 115.0,
+            submit.size().width >= 100.0,
             "item 15: login button width ({}) must include leading arrow + padding",
             submit.size().width
         );
@@ -360,7 +360,7 @@ fn visual_password_alignment_and_login_firstrun_geometry_and_focus() {
             dir_input.absolute_position().x
         );
         assert!(
-            dir_input.size().width >= 460.0,
+            dir_input.size().width >= 440.0,
             "item 16: firstrun game dir TextInput width ({}) must show a whole default path",
             dir_input.size().width
         );

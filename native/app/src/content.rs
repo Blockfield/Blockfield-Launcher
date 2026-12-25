@@ -53,9 +53,9 @@ fn default_update_description() -> &'static str {
 }
 fn default_settings_preferences() -> &'static str {
     tr!(
-        "/ ПАРАМЕТРЫ ЛАУНЧЕРА",
-        "/ ПАРАМЕТРИ ЛАУНЧЕРА",
-        "/ LAUNCHER PREFERENCES"
+        "ПАРАМЕТРЫ ЛАУНЧЕРА",
+        "ПАРАМЕТРИ ЛАУНЧЕРА",
+        "LAUNCHER PREFERENCES"
     )
 }
 
@@ -407,7 +407,12 @@ pub fn apply_resolved(app: &AppWindow, resolved: &ResolvedContent) {
     app.set_brand(resolved.brand.as_str().into());
     app.set_subtitle(resolved.brand_subtitle.as_str().into());
     app.set_support_label(resolved.support_label.as_str().into());
-    app.set_settings_subtitle(resolved.settings_preferences.as_str().into());
+    app.set_settings_subtitle(
+        resolved
+            .settings_preferences
+            .trim_start_matches(['/', ' '])
+            .into(),
+    );
     let mut main = app.get_main_data();
     main.operation_name = resolved.operation_name.as_str().into();
     main.season = resolved.season.as_str().into();

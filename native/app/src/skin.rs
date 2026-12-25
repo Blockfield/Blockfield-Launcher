@@ -17,7 +17,7 @@ use slint::{
 };
 use tokio::runtime::Handle;
 
-use crate::{AppWindow, window_activity::Activity};
+use crate::{AppWindow, MainMotion, window_activity::Activity};
 use launcher_core::tr;
 
 const MAX_TEXTURE_BYTES: u64 = 1024 * 1024;
@@ -210,6 +210,7 @@ impl SkinController {
             }
             return;
         }
+        clear_texture_error(app);
         if !live.staged.get() {
             // Avoid initializing wgpu with the bundled fixture skin before real bytes arrive.
             // Tauri shows its "not found" fallback until then (SkinPreview.tsx).
@@ -291,6 +292,11 @@ impl SkinController {
                     }
                     Err(error) => {
                         eprintln!("preview_skin: {error}");
+                        if let Err(error) =
+                            texture_bytes(&skin_path).and_then(|_| texture_bytes(&cape_path))
+                        {
+                            show_texture_error(&app, error);
+                        }
                     }
                 }
             });
@@ -310,7 +316,52 @@ fn read_bounded(source: impl std::io::Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn texture_bytes(path: &str) -> Result<Option<Vec<u8>>, String> {
+struct TextureError {
+    message: &'static str,
+    raw: String,
+}
+
+fn unreadable(error: std::io::Error) -> TextureError {
+    TextureError {
+        message: if error.kind() == std::io::ErrorKind::NotFound {
+            tr!(
+                "Файл не найден. Выбери другой.",
+                "Файл не знайдено. Обери інший.",
+                "File not found. Pick another one."
+            )
+        } else {
+            tr!(
+                "Не удалось прочитать файл. Выбери другой.",
+                "Не вдалося прочитати файл. Обери інший.",
+                "Couldn't read the file. Pick another one."
+            )
+        },
+        raw: error.to_string(),
+    }
+}
+
+fn show_texture_error(app: &AppWindow, error: TextureError) {
+    app.set_skin_error(error.message.into());
+    app.set_skin_raw_error(error.raw.into());
+}
+
+fn clear_texture_error(app: &AppWindow) {
+    app.set_skin_error("".into());
+    app.set_skin_raw_error("".into());
+}
+
+fn wrong_format() -> TextureError {
+    TextureError {
+        message: tr!(
+            "Нужен файл PNG до 1 МБ.",
+            "Потрібен файл PNG до 1 МБ.",
+            "Use a PNG file up to 1 MB."
+        ),
+        raw: String::new(),
+    }
+}
+
+fn texture_bytes(path: &str) -> Result<Option<Vec<u8>>, TextureError> {
     if path.is_empty() {
         return Ok(None);
     }
@@ -326,44 +377,16 @@ fn texture_bytes(path: &str) -> Result<Option<Vec<u8>>, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(0o4000);
     }
-    let file = options.open(path).map_err(|error| {
-        tr!(
-            format!("Не удалось прочитать файл: {error}"),
-            format!("Не вдалося прочитати файл: {error}"),
-            format!("Could not read the file: {error}")
-        )
-    })?;
-    let meta = file.metadata().map_err(|error| {
-        tr!(
-            format!("Не удалось прочитать файл: {error}"),
-            format!("Не вдалося прочитати файл: {error}"),
-            format!("Could not read the file: {error}")
-        )
-    })?;
+    let file = options.open(path).map_err(unreadable)?;
+    let meta = file.metadata().map_err(unreadable)?;
     if !meta.is_file() || meta.len() > MAX_TEXTURE_BYTES {
-        return Err(tr!(
-            "Нужен файл PNG до 1 МБ.",
-            "Потрібен файл PNG до 1 МБ.",
-            "Use a PNG file up to 1 MB."
-        )
-        .into());
+        return Err(wrong_format());
     }
     // take() bounds the read itself, so a file that grows past the
     // metadata check still cannot exhaust memory on this thread.
-    let bytes = read_bounded(file).map_err(|error| {
-        tr!(
-            format!("Не удалось прочитать файл: {error}"),
-            format!("Не вдалося прочитати файл: {error}"),
-            format!("Could not read the file: {error}")
-        )
-    })?;
+    let bytes = read_bounded(file).map_err(unreadable)?;
     if bytes.len() as u64 > MAX_TEXTURE_BYTES || !bytes.starts_with(PNG_MAGIC) {
-        return Err(tr!(
-            "Нужен файл PNG до 1 МБ.",
-            "Потрібен файл PNG до 1 МБ.",
-            "Use a PNG file up to 1 MB."
-        )
-        .into());
+        return Err(wrong_format());
     }
     Ok(Some(bytes))
 }
@@ -381,7 +404,7 @@ pub fn sync_source(app: &AppWindow, host: &Rc<PreviewHost>) {
         // Validation failures never stage, so a stale error outlives the bad
         // path: clear it once the operator reverts to the staged source.
         if !app.get_skin_error().is_empty() {
-            app.set_skin_error("".into());
+            clear_texture_error(app);
             app.set_skin_caption(if key.0.is_empty() && key.1.is_empty() {
                 tr!("ТВОЙ СКИН", "ТВІЙ СКІН", "YOUR SKIN").into()
             } else {
@@ -402,12 +425,12 @@ pub fn sync_source(app: &AppWindow, host: &Rc<PreviewHost>) {
             source
         }
         (Err(error), _) | (_, Err(error)) => {
-            app.set_skin_error(error.into());
+            show_texture_error(app, error);
             return;
         }
     };
     host.set_source(key, staged);
-    app.set_skin_error("".into());
+    clear_texture_error(app);
     if !app.get_skin_path().is_empty() || !app.get_cape_path().is_empty() {
         app.set_skin_caption(local_caption().into());
     } else {
@@ -476,13 +499,24 @@ pub fn attach(app: &AppWindow, activity: &Rc<Activity>) -> std::io::Result<Rc<Pr
     });
     let this = host.clone();
     let activity = activity.clone();
+    let weak = app.as_weak();
+    let follower = crate::window_fit::Follower::default();
     app.window().on_winit_window_event(move |_, event| {
         activity.event(event);
+        let mut scale_handled = false;
+        if let Some(app) = weak.upgrade() {
+            this.set_animated(app.global::<MainMotion>().get_enabled());
+            scale_handled = follower.event(&app, event);
+        }
         if matches!(event, WinitEvent::Focused(false)) {
             this.on_drag_state(false);
         }
         this.refresh();
-        EventResult::Propagate
+        if scale_handled {
+            EventResult::PreventDefault
+        } else {
+            EventResult::Propagate
+        }
     });
     Ok(host)
 }
@@ -638,8 +672,19 @@ mod tests {
         big.resize(MAX_TEXTURE_BYTES as usize + 16, 0);
         let path = temp_file("oversize", &big);
         let error = texture_bytes(&path).expect_err("over-limit file is rejected");
-        assert!(error.contains("1 МБ"), "size message, got: {error}");
+        assert!(
+            error.message.contains("1 МБ"),
+            "size message, got: {}",
+            error.message
+        );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_file_keeps_the_system_text_in_details() {
+        let error = texture_bytes("/nonexistent/skin.png").expect_err("missing file is rejected");
+        assert_eq!(error.message, "Файл не найден. Выбери другой.");
+        assert!(!error.raw.is_empty());
     }
 
     #[test]
@@ -647,8 +692,8 @@ mod tests {
         let mut small = PNG_MAGIC.to_vec();
         small.extend_from_slice(&[0u8; 64]);
         let path = temp_file("small", &small);
-        assert!(texture_bytes(&path).expect("small PNG loads").is_some());
-        assert!(texture_bytes("").expect("empty path").is_none());
+        assert!(matches!(texture_bytes(&path), Ok(Some(_))));
+        assert!(matches!(texture_bytes(""), Ok(None)));
         let _ = std::fs::remove_file(&path);
     }
 

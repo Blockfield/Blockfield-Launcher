@@ -1,0 +1,86 @@
+import { Tokens } from "tokens.slint";
+import { FormButton } from "inputs.slint";
+
+export component UnsavedDialog inherits Rectangle {
+    in property <bool> saving;
+    callback chosen(string);
+    private property <int> focused: 0;
+    function move-focus(step: int) {
+        root.focused = Math.mod(root.focused + step + 3, 3);
+        if root.focused == 0 { save-button.show-focus(); }
+        else if root.focused == 1 { discard-button.show-focus(); }
+        else { cancel-button.show-focus(); }
+    }
+    background: Tokens.background.with-alpha(0.8);
+    init => { save-button.show-focus(); }
+    TouchArea { x: 0px; y: 0px; }
+    FocusScope {
+        x: 0px;
+        y: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.chosen("cancel"); return accept; }
+            if event.text == Key.Tab { root.move-focus(1); return accept; }
+            if event.text == Key.Backtab { root.move-focus(-1); return accept; }
+            return reject;
+        }
+        panel := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.max(480px, buttons.preferred-width + 48px);
+            height: 156px;
+            background: Tokens.card;
+            border-width: 1phx;
+            border-color: Tokens.control-border;
+            accessible-role: groupbox;
+            accessible-label: @tr("Сохранить изменения в настройках?");
+            Text {
+                x: 24px;
+                y: 24px;
+                width: parent.width - 48px;
+                height: 22px;
+                text: @tr("Сохранить изменения в настройках?");
+                font-size: Tokens.text-action;
+                font-weight: Tokens.weight-medium;
+                color: Tokens.title;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                x: 24px;
+                y: 54px;
+                width: parent.width - 48px;
+                height: 18px;
+                text: @tr("Без сохранения изменения пропадут.");
+                font-size: Tokens.text-body;
+                color: Tokens.secondary-foreground;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            buttons := HorizontalLayout {
+                x: parent.width - self.width - 24px;
+                y: parent.height - self.height - 24px;
+                width: self.preferred-width;
+                height: 40px;
+                spacing: 12px;
+                save-button := FormButton {
+                    text: root.saving ? @tr("СОХРАНЕНИЕ…") : @tr("СОХРАНИТЬ");
+                    primary: true;
+                    busy: root.saving;
+                    enabled: !root.saving;
+                    clicked => { root.chosen("save"); }
+                }
+                discard-button := FormButton {
+                    text: @tr("НЕ СОХРАНЯТЬ");
+                    enabled: !root.saving;
+                    clicked => { root.chosen("discard"); }
+                }
+                cancel-button := FormButton {
+                    text: @tr("ОТМЕНА");
+                    clicked => { root.chosen("cancel"); }
+                }
+            }
+        }
+    }
+}

@@ -19,6 +19,9 @@ component LangOption inherits ActionArea {
     width: 36px;
     height: 28px;
     label: root.caption;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.active;
     clicked => { LangSwitch.pick(root.code); }
     private property <bool> active: LangSwitch.current == root.code;
     Text {
@@ -28,8 +31,8 @@ component LangOption inherits ActionArea {
         height: parent.height - 2px;
         text: root.caption;
         font-family: Tokens.mono;
-        font-size: 11px;
-        letter-spacing: 1.6px;
+        font-size: Tokens.text-small;
+        letter-spacing: Tokens.tracking-label;
         horizontal-alignment: center;
         vertical-alignment: center;
         color: root.active ? Tokens.foreground : (root.hovered ? Tokens.primary : Tokens.muted-foreground);

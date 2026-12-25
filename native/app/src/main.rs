@@ -317,7 +317,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             slint::quit_event_loop().expect("finish idle run");
         });
     }
-    app.show()?;
+    if harness_run {
+        app.show()?;
+    } else {
+        if app.global::<blockfield_native::MainMotion>().get_enabled() {
+            blockfield_native::motion::follow_system(&app, &activity);
+        }
+        blockfield_native::window_fit::show(&app)?;
+    }
     skin::sync_visibility(&app, &skin_host);
     println!("READY pid={}", std::process::id());
     // Keep the event loop alive while `hide_while_playing` or in-game close

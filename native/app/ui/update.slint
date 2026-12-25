@@ -1,7 +1,9 @@
 import { Tokens } from "tokens.slint";
-import { ActionArea, StatusDot, WindowActivity } from "controls.slint";
+import { StatusDot, WindowActivity } from "controls.slint";
 import { GridBackdrop, TopoBackdrop, GlowPanel } from "backdrop.slint";
-import { MainMotion, Spinner } from "main-controls.slint";
+import { HeroButton, HeroTone, MainMotion, PageHeader, SectionHead, SmallLabel, Spinner } from "main-controls.slint";
+import { FormButton, FormError } from "inputs.slint";
+import { ScrollArea } from "scroll.slint";
 
 // Pack-sync screen (nav "ОБНОВЛЕНИЯ") + launcher self-update panel (settings
 // tab "ЛАУНЧЕР"). Mirrors the Tauri UpdateScreen/LauncherUpdatePanel look and
@@ -11,7 +13,7 @@ import { MainMotion, Spinner } from "main-controls.slint";
 export struct UpdateLogLine { ts: string, msg: string, tone: int }
 
 export struct UpdateData {
-    // checking|downloading|verifying|launching|complete|error|uptodate
+    // checking|downloading|verifying|launching|complete|cancelled|error|uptodate
     phase: string,
     status-message: string,
     can-cancel: bool,
@@ -40,6 +42,7 @@ export struct UpdateData {
     // to diagnose (user-facing notes like cancel/busy guards).
     error: string,
     error-raw: string,
+    launch-failed: bool,
     launching: bool,
     // idle = ready; anything else blocks actions like on the main screen.
     game-phase: string,
@@ -64,11 +67,6 @@ export struct LauncherUpdateData {
     installed: bool,
 }
 
-component SmallLabel inherits Text {
-    font-size: 10px; letter-spacing: 1.4px; color: Tokens.muted-foreground;
-    vertical-alignment: center;
-}
-
 component UpdateStat inherits Rectangle {
     in property <string> label;
     in property <string> value;
@@ -78,9 +76,9 @@ component UpdateStat inherits Rectangle {
     background: Tokens.chrome;
     HorizontalLayout { x: 12px; y: 8px; width: parent.width - 24px; height: 14px; spacing: 8px; alignment: start;
         if root.icon.width > 0: Image { width: 13px; height: 13px; source: root.icon; colorize: Tokens.muted-foreground; accessible-role: none; }
-        SmallLabel { text: root.label; font-size: 9px; letter-spacing: 1.26px; overflow: elide; }
+        SmallLabel { text: root.label; overflow: elide; }
     }
-    Text { x: 12px; y: 28px; width: parent.width - 24px; height: 18px; text: root.value; font-size: 12px; letter-spacing: 1.44px; color: root.accent ? Tokens.success : Tokens.neutral-100; font-family: root.mono ? Tokens.mono : Tokens.sans; vertical-alignment: center; overflow: elide; }
+    Text { x: 12px; y: 28px; width: parent.width - 24px; height: 18px; text: root.value; font-size: Tokens.text-body; color: root.accent ? Tokens.success : Tokens.neutral-100; font-family: root.mono ? Tokens.mono : Tokens.sans; vertical-alignment: center; overflow: elide; }
 }
 
 component UpdateStep inherits Rectangle {
@@ -88,84 +86,21 @@ component UpdateStep inherits Rectangle {
     // 0 pending, 1 active, 2 done
     in property <int> state;
     in property <bool> failed: false;
+    in property <bool> cancelled: false;
     in property <bool> last: false;
     height: 34px;
     Rectangle { x: 0px; y: 13px; width: 8px; height: 8px; border-radius: 4px;
-        background: root.state == 2 ? Tokens.success : root.state == 1 ? (root.failed ? #c98b8b : Tokens.primary) : Tokens.muted-border;
-        drop-shadow-blur: root.state == 1 ? 10px : root.state == 2 ? 6px : 0px;
-        drop-shadow-color: root.state == 1 ? (root.failed ? #c98b8b.with-alpha(0.6) : Tokens.primary.with-alpha(0.7)) : root.state == 2 ? Tokens.success.with-alpha(0.5) : transparent;
+        background: root.state == 2 ? Tokens.success : root.state == 1 ? (root.failed ? Tokens.error : root.cancelled ? Tokens.secondary-foreground : Tokens.primary) : Tokens.muted-border;
+        drop-shadow-blur: root.state == 1 ? (root.cancelled ? 0px : 10px) : root.state == 2 ? 6px : 0px;
+        drop-shadow-color: root.state == 1 ? (root.failed ? Tokens.error.with-alpha(0.6) : Tokens.primary.with-alpha(0.7)) : root.state == 2 ? Tokens.success.with-alpha(0.5) : transparent;
     }
-    Text { x: 20px; y: 0px; width: parent.width - 120px; height: parent.height; text: root.label; font-size: 11px; letter-spacing: 1.32px;
+    Text { x: 20px; y: 0px; width: parent.width - 120px; height: parent.height; text: root.label; font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight;
         color: root.state == 1 ? Tokens.foreground : root.state == 2 ? Tokens.secondary-foreground : Tokens.muted-foreground;
         vertical-alignment: center; overflow: elide; }
     Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height;
-        text: root.state == 2 ? @tr("ГОТОВО") : root.state == 1 ? (root.failed ? @tr("ОШИБКА") : @tr("В РАБОТЕ")) : @tr("В ОЧЕРЕДИ");
-        font-size: 9px; letter-spacing: 1.44px; color: root.state == 1 && root.failed ? #c98b8b : Tokens.muted-foreground; vertical-alignment: center; }
+        text: root.state == 2 ? @tr("ГОТОВО") : root.state == 1 ? (root.failed ? @tr("ОШИБКА") : root.cancelled ? @tr("ОТМЕНЕНО") : @tr("В РАБОТЕ")) : @tr("В ОЧЕРЕДИ");
+        font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: root.state == 1 && root.failed ? Tokens.error : Tokens.muted-foreground; vertical-alignment: center; }
     if !root.last: Rectangle { x: 0px; y: parent.height - 1phx; width: parent.width; height: 1phx; background: Tokens.secondary; }
-}
-
-component UpdateAction inherits Rectangle {
-    in property <string> label;
-    in property <string> sub;
-    in property <image> icon;
-    in property <bool> spinning: false;
-    in property <bool> danger: false;
-    in property <bool> retry-style: false;
-    in property <bool> show-corners: true;
-    in property <bool> enabled: true;
-    callback clicked();
-    width: 230px; height: 64px;
-    touch := ActionArea { x: 0px; y: 0px; label: root.label; enabled: root.enabled;
-        clicked => { if root.enabled { root.clicked(); } } }
-    opacity: root.enabled ? 1 : 0.6;
-    background: root.danger ? #1a0e0e : root.retry-style ? #1a1008 : !root.enabled ? Tokens.chrome : @linear-gradient(180deg, #2a2116, #11100d);
-    border-width: 1phx;
-    border-color: root.danger ? (touch.hovered ? #7a3838 : #3a2828)
-        : root.retry-style ? (touch.hovered ? Tokens.primary : #8a571c)
-        : !root.enabled ? Tokens.border
-        : touch.hovered ? Tokens.primary : Tokens.primary.with-alpha(0.5);
-    animate border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
-    if root.show-corners: Rectangle {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        for corner in 4: Rectangle {
-            x: Math.mod(corner, 2) == 0 ? 1phx : parent.width - 12px - 1phx; y: corner < 2 ? 1phx : parent.height - 12px - 1phx; width: 12px; height: 12px;
-            Rectangle { y: 0px; x: Math.mod(corner, 2) == 0 ? 0px : 12px - 1phx; width: 1phx; background: root.danger ? #7a3838 : !root.enabled ? Tokens.muted-border : Tokens.primary; }
-            Rectangle { x: 0px; y: corner < 2 ? 0px : 12px - 1phx; height: 1phx; background: root.danger ? #7a3838 : !root.enabled ? Tokens.muted-border : Tokens.primary; }
-        }
-    }
-    HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height; alignment: center; spacing: 16px; padding-left: 12px; padding-right: 12px;
-        Rectangle { width: 18px; height: 64px;
-            if root.spinning: Spinner { x: 0px; y: 23px; width: 18px; height: 18px; }
-            if !root.spinning && root.icon.width > 0: Image { x: 0px; y: 23px; width: 18px; height: 18px; source: root.icon;
-                colorize: root.danger ? #c98b8b : root.retry-style ? Tokens.primary : Tokens.foreground; accessible-role: none; }
-        }
-        VerticalLayout { alignment: center; spacing: 4px;
-            Text { text: root.label; color: root.danger ? #c98b8b : root.retry-style ? Tokens.primary : !root.enabled ? Tokens.muted-foreground : Tokens.foreground; font-size: 17px; font-weight: Tokens.weight-medium; letter-spacing: 3.4px; height: 17px; overflow: elide; }
-            Text { text: root.sub; color: root.danger ? Tokens.danger-muted : root.retry-style ? Tokens.muted-foreground : !root.enabled ? Tokens.muted-foreground : Tokens.secondary-foreground; font-size: 9px; font-weight: Tokens.weight-medium; letter-spacing: 1.44px; height: 9px; overflow: elide; }
-        }
-    }
-}
-
-component LauncherActionButton inherits ActionArea {
-    in property <string> text: root.label;
-    in property <image> icon;
-    in property <bool> spinning: false;
-    in property <bool> primary: false;
-    width: caption.preferred-width + (root.icon.width > 0 ? 22px : 0px) + 32px;
-    height: 40px;
-    opacity: root.enabled ? 1 : 0.5;
-    background: root.primary ? Tokens.border : transparent;
-    border-width: 1phx;
-    border-color: root.hovered ? Tokens.primary : #8a571c;
-    animate border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
-    HorizontalLayout { x: 0px; y: 0px; width: parent.width; height: parent.height;
-        padding-left: 16px; padding-right: 16px; spacing: 8px; alignment: center;
-        if root.icon.width > 0: Rectangle { width: 14px; height: parent.height;
-            if root.spinning: Spinner { x: 0px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; }
-            if !root.spinning: Image { x: 0px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; source: root.icon; colorize: Tokens.foreground; accessible-role: none; }
-        }
-        caption := Text { text: root.text; font-size: 12px; color: Tokens.foreground; vertical-alignment: center; }
-    }
 }
 
 export component UpdateScreen inherits Rectangle {
@@ -175,8 +110,10 @@ export component UpdateScreen inherits Rectangle {
     callback retry();
     callback cancel();
     callback launch();
-    in-out property <bool> error-details: false;
     private property <bool> game-busy: root.data.game-phase != "idle";
+    private property <bool> ready: root.data.phase == "complete" || root.data.phase == "uptodate";
+    private property <bool> failed: root.data.phase == "error";
+    private property <bool> cancelled: root.data.phase == "cancelled";
     private property <bool> transferring: root.data.phase == "downloading" || root.data.phase == "launching";
     private property <string> status-text: root.game-busy ? root.data.game-label :
         root.data.phase == "checking" ? @tr("ПРОВЕРКА ОБНОВЛЕНИЙ…") :
@@ -185,165 +122,146 @@ export component UpdateScreen inherits Rectangle {
         root.data.phase == "launching" ? (root.data.status-message != "" ? root.data.status-message : @tr("ЗАПУСК")) :
         root.data.phase == "complete" ? (root.data.status-message != "" ? root.data.status-message : @tr("АКТУАЛЬНО")) :
         root.data.phase == "uptodate" ? @tr("АКТУАЛЬНО") :
-        root.data.phase == "error" ? (root.data.error != "" ? root.data.error : @tr("ОБНОВЛЕНИЕ ПАКА")) : @tr("ОБНОВЛЕНИЕ ПАКА");
-    private property <color> op-status-color: root.data.phase == "error" ? #c98b8b :
-        root.data.phase == "complete" || root.data.phase == "uptodate" ? Tokens.success : Tokens.primary;
-    private property <color> status-color: root.op-status-color;
+        root.cancelled ? @tr("ЗАГРУЗКА ОТМЕНЕНА") :
+        root.failed ? @tr("ОШИБКА") : @tr("ОБНОВЛЕНИЕ ПАКА");
+    private property <color> status-color: root.failed ? Tokens.error : root.cancelled ? Tokens.secondary-foreground : root.ready ? Tokens.success : Tokens.primary;
+    private property <string> step-text: root.failed || root.cancelled ? "" :
+        root.data.phase == "complete" ? @tr("ФАЙЛЫ ПРОВЕРЕНЫ") :
+        root.data.phase == "uptodate" ? @tr("ВЕРСИЯ ПРОВЕРЕНА") :
+        root.data.step3 == 1 ? @tr("ЗАПУСК") :
+        root.data.step2 == 1 ? @tr("ПОДГОТОВКА MINECRAFT") :
+        root.data.step1 == 1 ? @tr("ЗАГРУЗКА ОБНОВЛЕНИЯ") : @tr("ПРОВЕРКА ФАЙЛОВ");
     private property <string> download-speed:
         (root.data.speed != "" && root.data.speed != "—") ? root.data.speed
         : (root.data.mirror-speed != "" ? root.data.mirror-speed : "—");
-    private property <bool> mirror-failed: root.data.mirror-bad || (root.data.phase == "error" && root.data.mirror-status == "");
+    private property <bool> mirror-failed: root.data.mirror-bad || (root.failed && !root.data.launch-failed && root.data.mirror-status == "");
+    private property <color> mirror-color: root.mirror-failed ? Tokens.error : root.transferring ? Tokens.primary : root.cancelled ? Tokens.secondary-foreground : Tokens.success;
     private property <string> mirror-status: root.transferring ? root.download-speed :
         root.data.mirror-status != "" ? root.data.mirror-status :
-        root.data.phase == "error" ? @tr("ОШИБКА") : @tr("ПРОВЕРКА…");
-    private property <bool> show-err: root.data.phase == "error" && root.data.error != "";
-    private property <bool> show-raw: root.error-details && root.data.error-raw != "";
+        root.mirror-failed ? @tr("ОШИБКА") : root.failed || root.cancelled ? "—" : @tr("ПРОВЕРКА…");
+    private property <bool> show-err: root.failed && root.data.error != "";
     private property <bool> show-file-hint: root.data.progress-unit == "files" && root.transferring;
     private property <int> progress-tenths: Math.round(Math.min(100, Math.max(0, root.data.progress)) * 10);
     private property <float> bar-progress: Math.min(100, Math.max(0, root.data.progress));
     animate bar-progress { duration: MainMotion.enabled && WindowActivity.live && root.data.progress > 0 ? 120ms : 0ms; easing: Tokens.transition-easing; }
     private property <bool> progress-spinning: root.data.phase == "checking" || (root.data.phase == "launching" && root.data.progress >= 100);
+    private property <bool> can-cancel: !root.game-busy && root.data.phase == "downloading" && root.data.can-cancel;
+    private property <bool> can-retry: !root.game-busy && (root.failed || root.cancelled);
+    private property <bool> can-launch: !root.game-busy && root.ready && !root.data.launching;
+    private property <bool> action-busy: !root.game-busy && !root.can-cancel && !root.can-retry && !root.can-launch;
     background: Tokens.background;
     TopoBackdrop { x: 0px; y: 0px; }
     GridBackdrop { x: 0px; y: 0px; intensity: 0.5; }
     content := Rectangle {
         x: (parent.width - self.width) / 2; y: 20px; width: Math.min(1600px, parent.width) - 40px; height: parent.height - 40px;
-        operation := SmallLabel { x: 0px; y: 0px; height: 15px; text: root.test-server ? @tr("ПОДГОТОВКА ТЕСТА") : root.workshop ? @tr("ПОДГОТОВКА МАСТЕРСКОЙ") : @tr("ПОДГОТОВКА ИГРЫ"); letter-spacing: 2.8px; }
-        status-box := HorizontalLayout { x: parent.width - self.preferred-width; y: 0px; width: self.preferred-width; height: 15px; spacing: 8px; alignment: end;
-            Rectangle { width: 6px; height: 15px;
-                StatusDot { x: 0px; y: 4.5px; tint: root.op-status-color; }
-            }
-            Text { text: root.status-text; font-size: 10px; letter-spacing: 1.6px; color: root.op-status-color; vertical-alignment: center; overflow: elide; }
-        }
-        Rectangle { x: operation.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, status-box.x - self.x - 12px); height: 1phx; background: Tokens.secondary; }
-        summary := Rectangle { x: 0px; y: 31px; width: parent.width;
+        summary := Rectangle { x: 0px; y: 0px; width: parent.width;
             height: Math.max(82px, root.show-err ? err-block.y + err-block.height : 82px);
-            HorizontalLayout { x: 0px; y: 0px; height: 30px; spacing: 12px; alignment: start;
-                Text { text: root.data.operation; color: #fafafa; font-size: 26px; font-weight: Tokens.weight-medium; letter-spacing: 1.56px; vertical-alignment: center; }
-                Text { text: root.data.patch; color: Tokens.muted-foreground; font-size: 10px; letter-spacing: 1.8px; vertical-alignment: bottom; height: 24px; }
-            }
-            // Mirrors Tauri theme.css `@media (height <= 800px) { .update-summary p { display: none; } }`:
-            // omit the redundant description on 720p windows so the progress card matches Tauri geometry.
-            if !root.show-err && root.height > 800px: Text { x: 0px; y: 36px; width: Math.min(520px, parent.width - 300px); height: 32px;
-                text: root.data.description; color: Tokens.secondary-foreground; font-size: 12px; wrap: word-wrap; }
-            err-block := VerticalLayout { x: 0px; y: 34px; width: parent.width - 300px; height: self.preferred-height;
-                visible: root.show-err; spacing: 4px; alignment: start;
-                Text { text: root.data.error; color: #c98b8b; font-size: 12px; wrap: word-wrap; width: parent.width; }
-                if root.data.error-raw != "": ActionArea { width: err-toggle.preferred-width + 11px; height: 16px; label: @tr("Подробности");
-                    clicked => { root.error-details = !root.error-details; }
-                    Path { x: 0px; y: 5px; width: 5px; height: 5px; viewbox-width: 7; viewbox-height: 7; fill: Tokens.muted-foreground; commands: root.error-details ? "M 0 0 L 7 0 L 3.5 7 Z" : "M 0 0 L 7 3.5 L 0 7 Z"; }
-                    err-toggle := SmallLabel { x: 11px; y: 0px; height: parent.height; text: @tr("Подробности"); letter-spacing: 1px; }
-                }
-                if root.show-raw: Text { text: root.data.error-raw; width: parent.width;
-                    font-family: Tokens.mono; font-size: 10px; color: Tokens.muted-foreground; wrap: word-wrap; }
-            }
-            mirror := Rectangle { x: parent.width - 280px; y: 0px; width: 280px; height: 82px; background: Tokens.chrome;
+            PageHeader { x: 0px; y: 0px; width: parent.width - 300px; title: @tr("ОБНОВЛЕНИЯ");
+                note: root.test-server ? @tr("ПОДГОТОВКА ТЕСТА") : root.workshop ? @tr("ПОДГОТОВКА МАСТЕРСКОЙ") : @tr("ПОДГОТОВКА ИГРЫ");
+                detail: root.data.patch; }
+            if !root.show-err: Text { x: 0px; y: 40px; width: Math.min(620px, parent.width - 300px); height: 36px;
+                text: root.cancelled && root.data.error != "" ? root.data.error : root.data.description; color: Tokens.secondary-foreground; font-size: Tokens.text-body; wrap: word-wrap; overflow: elide; }
+            err-block := FormError { x: 0px; y: 40px; width: parent.width - 300px; visible: root.show-err; raw-max-height: 64px;
+                message: root.show-err ? root.data.error : ""; raw: root.show-err ? root.data.error-raw : ""; }
+            Rectangle { x: parent.width - 280px; y: 0px; width: 280px; height: 82px; background: Tokens.chrome;
                 border-width: 1phx; border-color: Tokens.border;
-                SmallLabel { x: 16px; y: 10px; height: 14px; text: @tr("ИСТОЧНИК"); font-size: 10px; letter-spacing: 1.6px; }
+                SmallLabel { x: 16px; y: 10px; height: 16px; text: @tr("ИСТОЧНИК"); }
                 Text { x: 16px; y: 32px; width: parent.width - 32px; height: 18px; text: root.data.mirror-name;
-                    font-size: 13px; letter-spacing: 1px; color: Tokens.neutral-100; overflow: elide; }
+                    font-size: Tokens.text-brand; letter-spacing: Tokens.tracking-tight; color: Tokens.neutral-100; overflow: elide; }
                 Path { x: 16px; y: 60px; width: 6px; height: 6px; viewbox-width: 7; viewbox-height: 7;
-                    fill: root.mirror-failed ? #c98b8b : root.transferring ? Tokens.primary : Tokens.success;
-                    commands: "M 0 0 L 7 3.5 L 0 7 Z"; }
-                Text { x: 28px; y: 56px; width: parent.width - 44px; height: 16px; text: root.mirror-status;
-                    font-size: 11px; letter-spacing: 2.42px; color: root.mirror-failed ? #c98b8b : root.transferring ? Tokens.primary : Tokens.success; overflow: elide; }
+                    fill: root.mirror-color; commands: "M 0 0 L 7 3.5 L 0 7 Z"; }
+                Text { x: 28px; y: 55px; width: parent.width - 44px; height: 17px; text: root.mirror-status;
+                    font-size: Tokens.text-small; letter-spacing: Tokens.tracking-label; color: root.mirror-color; vertical-alignment: center; overflow: elide; }
             }
         }
         panel := GlowPanel { x: 0px; y: summary.y + summary.height + 16px; width: parent.width;
             height: status-row.y + status-row.height + 16px;
             actions := Rectangle { x: 16px; y: 16px; width: parent.width - 32px; height: 64px;
-                if root.game-busy: UpdateAction { x: 0px; y: 0px; label: root.data.game-label; sub: root.data.game-sub;
-                    icon: @image-url("../assets/icons/gamepad-2.svg"); enabled: false; }
-                if !root.game-busy && root.data.phase == "launching": UpdateAction { x: 0px; y: 0px; label: @tr("ЗАПУСК");
-                    sub: root.data.status-message != "" ? root.data.status-message : "...";
-                    icon: @image-url("../assets/icons/loader-circle.svg"); spinning: true; enabled: false; }
-                if !root.game-busy && root.data.phase == "downloading" && root.data.can-cancel: UpdateAction { x: 0px; y: 0px;
-                    label: @tr("ОТМЕНА"); sub: @tr("ИДЁТ ОБНОВЛЕНИЕ"); icon: @image-url("../assets/icons/pause.svg"); danger: true; show-corners: false;
-                    clicked => { root.cancel(); } }
-                if !root.game-busy && (root.data.phase == "downloading" || root.data.phase == "verifying") && !root.data.can-cancel:
-                    UpdateAction { x: 0px; y: 0px; label: "..."; sub: root.status-text;
-                        icon: @image-url("../assets/icons/loader-circle.svg"); spinning: true; enabled: false; }
-                if !root.game-busy && (root.data.phase == "complete" || root.data.phase == "uptodate"): UpdateAction { x: 0px; y: 0px;
-                    label: root.data.launching ? @tr("ЗАПУСК") : root.workshop ? @tr("СТРОИТЬ") : @tr("ИГРАТЬ");
-                    sub: root.data.launching ? (root.data.status-message != "" ? root.data.status-message : "...") : @tr("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ");
-                    icon: root.data.launching ? @image-url("../assets/icons/loader-circle.svg") : @image-url("../assets/icons/play.svg");
-                    spinning: root.data.launching; enabled: !root.data.launching;
-                    clicked => { root.launch(); } }
-                if !root.game-busy && root.data.phase == "error": UpdateAction { x: 0px; y: 0px; label: @tr("ПОВТОРИТЬ");
-                    sub: @tr("ПОВТОРИТЬ ОБНОВЛЕНИЕ"); icon: @image-url("../assets/icons/refresh-cw.svg"); retry-style: true; show-corners: false;
-                    clicked => { root.retry(); } }
-                if !root.game-busy && root.data.phase == "checking": UpdateAction { x: 0px; y: 0px; label: "...";
-                    sub: @tr("ПРОВЕРКА ОБНОВЛЕНИЙ…"); icon: @image-url("../assets/icons/loader-circle.svg"); spinning: true; enabled: false; }
+                HeroButton { x: 0px; y: 0px;
+                    label: root.game-busy ? root.data.game-label :
+                        root.can-cancel ? @tr("ОТМЕНА") :
+                        root.can-retry ? (root.cancelled ? @tr("СКАЧАТЬ") : @tr("ПОВТОРИТЬ")) :
+                        root.can-launch ? (root.workshop ? @tr("СТРОИТЬ") : @tr("ИГРАТЬ")) :
+                        root.data.launching || root.data.phase == "launching" ? @tr("ЗАПУСК") :
+                        root.data.phase == "checking" ? @tr("ПРОВЕРКА…") : @tr("ПОДГОТОВКА");
+                    sub: root.game-busy ? root.data.game-sub.to-uppercase() :
+                        root.can-cancel ? @tr("ИДЁТ ОБНОВЛЕНИЕ") :
+                        root.can-retry ? (root.cancelled ? @tr("ПРОДОЛЖИТЬ ОБНОВЛЕНИЕ") : root.data.launch-failed ? @tr("ПОВТОРИТЬ ЗАПУСК") : @tr("ПОВТОРИТЬ ОБНОВЛЕНИЕ")) :
+                        root.can-launch ? @tr("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ") :
+                        root.data.launching ? root.data.status-message : root.status-text;
+                    icon: root.game-busy ? @image-url("../assets/icons/gamepad-2.svg") :
+                        root.can-cancel ? @image-url("../assets/icons/x.svg") :
+                        root.cancelled ? @image-url("../assets/icons/download.svg") :
+                        root.can-retry ? @image-url("../assets/icons/refresh-cw.svg") : @image-url("../assets/icons/play.svg");
+                    tone: root.game-busy ? (root.data.game-phase == "running" ? HeroTone.running : HeroTone.normal) : root.can-cancel ? HeroTone.danger : root.can-retry && !root.cancelled ? HeroTone.retry : HeroTone.normal;
+                    spinning: root.action-busy;
+                    enabled: root.can-cancel || root.can-retry || root.can-launch;
+                    clicked => {
+                        if root.can-cancel { root.cancel(); }
+                        else if root.can-launch || (root.can-retry && root.data.launch-failed) { root.launch(); }
+                        else if root.can-retry { root.retry(); }
+                    }
+                }
                 Text { x: parent.width - self.preferred-width; y: 0px; height: 18px;
-                    text: root.data.phase == "checking" ? @tr("ПРОГРЕСС") : root.data.progress-unit == "files" ? @tr("ОБРАБОТАНО ФАЙЛОВ") : @tr("ПРОГРЕСС");
-                    font-size: 10px; letter-spacing: 1.8px; color: Tokens.muted-foreground; }
+                    text: root.data.phase != "checking" && root.data.progress-unit == "files" ? @tr("ОБРАБОТАНО ФАЙЛОВ") : @tr("ПРОГРЕСС");
+                    font-size: Tokens.text-small; letter-spacing: Tokens.tracking-tight; color: Tokens.muted-foreground; }
                 if root.progress-spinning: Spinner { x: parent.width - 32px; y: 24px; width: 32px; height: 32px; }
                 if !root.progress-spinning && root.data.progress-unit == "files": Text {
-                    x: parent.width - 220px; y: 22px; width: 220px; height: 28px;
+                    x: parent.width - 260px; y: 22px; width: 260px; height: 32px;
                     text: root.data.file-index + " / " + (root.data.file-count > 0 ? root.data.file-count : "…");
-                    font-size: 28px; color: Tokens.foreground; horizontal-alignment: right; }
+                    font-size: Tokens.text-title; color: Tokens.foreground; horizontal-alignment: right; vertical-alignment: center; }
                 if !root.progress-spinning && root.data.progress-unit != "files": HorizontalLayout {
-                    x: parent.width - 220px; y: 16px; width: 220px; height: 44px; spacing: 0px; alignment: end;
-                    Text { text: Math.floor(root.progress-tenths / 10) + "." + Math.mod(root.progress-tenths, 10); font-size: 44px; color: Tokens.foreground; vertical-alignment: bottom; }
-                    Text { text: "%"; font-size: 20px; color: Tokens.muted-foreground; vertical-alignment: bottom; }
+                    x: parent.width - 220px; y: 12px; width: 220px; height: 53px; spacing: 2px; alignment: end;
+                    Text { text: Math.floor(root.progress-tenths / 10) + "." + Math.mod(root.progress-tenths, 10); font-size: Tokens.text-display; color: Tokens.foreground; vertical-alignment: bottom; }
+                    VerticalLayout { padding-bottom: 6.5px; Text { text: "%"; font-size: Tokens.text-action; color: Tokens.muted-foreground; vertical-alignment: bottom; } }
                 }
             }
             bar := Rectangle { x: 16px; y: actions.y + actions.height + 12px; width: parent.width - 32px; height: 10px;
+                accessible-role: progress-indicator; accessible-label: root.status-text; accessible-value: root.bar-progress / 100; accessible-value-minimum: 0; accessible-value-maximum: 1;
                 background: Tokens.chrome; border-width: 1phx; border-color: Tokens.border; clip: true;
                 Rectangle { x: 0px; y: 0px; width: parent.width * root.bar-progress / 100; height: parent.height;
-                    background: @linear-gradient(90deg, #8a571c, #f5a524 60%, #ffc861);
+                    background: @linear-gradient(90deg, Tokens.ring, Tokens.primary 60%, Tokens.toggle-on-hover-thumb);
                 }
             }
             file-hint := Text { x: 16px; y: bar.y + bar.height + 8px; width: parent.width - 32px;
                 height: root.show-file-hint ? 18px : 0px; visible: root.show-file-hint;
                 text: @tr("Крупные файлы скачиваются дольше. Текущий файл, объём и источник — ниже.");
-                font-size: 12px; color: Tokens.secondary-foreground; vertical-alignment: center; overflow: elide; }
+                font-size: Tokens.text-body; color: Tokens.secondary-foreground; vertical-alignment: center; overflow: elide; }
             stats := Rectangle { x: 16px; y: root.show-file-hint ? file-hint.y + file-hint.height + 12px : bar.y + bar.height + 16px;
                 width: parent.width - 32px; height: 58px;
                 border-width: 1phx; border-color: Tokens.border; background: Tokens.secondary;
                 HorizontalLayout { x: 1phx; y: 1phx; width: parent.width - 2phx; height: parent.height - 2phx; spacing: 1phx;
                     UpdateStat { icon: @image-url("../assets/icons/file-box.svg"); label: @tr("ТЕКУЩИЙ ФАЙЛ"); value: root.data.current-file != "" ? root.data.current-file : "—"; mono: true; }
-                    UpdateStat { icon: @image-url("../assets/icons/hard-drive.svg"); label: @tr("ЗАГРУЖЕНО"); value: root.data.progress-unit == "files" || root.data.downloaded == "—" ? "—" : root.data.total != "" ? (root.data.downloaded != "" ? root.data.downloaded : "0 B") + " / " + root.data.total : (root.data.downloaded != "" ? root.data.downloaded : "0 B"); }
+                    UpdateStat { icon: @image-url("../assets/icons/hard-drive.svg"); label: @tr("ЗАГРУЖЕНО"); value: root.data.progress-unit == "files" || root.data.downloaded == "—" ? "—" : root.data.total != "" ? (root.data.downloaded != "" ? root.data.downloaded : "—") + " / " + root.data.total : (root.data.downloaded != "" ? root.data.downloaded : "—"); }
                     UpdateStat { icon: @image-url("../assets/icons/download.svg"); label: @tr("ОСТАЛОСЬ"); value: root.data.remaining != "" ? root.data.remaining : "—"; }
                     UpdateStat { icon: @image-url("../assets/icons/zap.svg"); label: @tr("СКОРОСТЬ"); value: root.transferring ? (root.data.speed != "" ? root.data.speed : "—") : "—"; accent: true; }
                 }
             }
             status-row := Rectangle { x: 16px; y: stats.y + stats.height + 12px; width: parent.width - 32px; height: 16px;
-                StatusDot { x: 0px; y: 5px; tint: root.status-color; pulse: (root.transferring || root.data.phase == "verifying") && MainMotion.enabled; }
-                Text { x: 14px; y: 0px; width: parent.width - 170px; height: parent.height; text: root.status-text; font-size: 10px;
-                    letter-spacing: 1.6px; color: root.status-color; vertical-alignment: center; overflow: elide; }
-                Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height;
-                    text: root.data.phase == "complete" ? @tr("ФАЙЛЫ ПРОВЕРЕНЫ") : root.data.phase == "uptodate" ? @tr("ВЕРСИЯ ПРОВЕРЕНА") : @tr("ПРОВЕРКА ФАЙЛОВ");
-                    font-size: 10px; letter-spacing: 1.6px; color: Tokens.muted-foreground; vertical-alignment: center; }
+                StatusDot { x: 0px; y: 5px; tint: root.status-color; pulse: root.transferring || root.data.phase == "verifying"; }
+                Text { x: 14px; y: 0px; width: Math.max(0px, step-label.x - 26px); height: parent.height; text: root.status-text; font-size: Tokens.text-small;
+                    letter-spacing: Tokens.tracking-tight; color: root.status-color; vertical-alignment: center; overflow: elide; accessible-live-region: polite; }
+                step-label := SmallLabel { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: root.step-text; }
             }
         }
         lists := Rectangle { x: 0px; y: panel.y + panel.height + 12px; width: parent.width; height: parent.height - self.y;
             border-width: 1phx; border-color: Tokens.border; background: Tokens.secondary;
             log-pane := Rectangle { x: 1phx; y: 1phx; width: Math.round(((parent.width - 3phx) * 1.35 / 2.35) / 1phx) * 1phx; height: parent.height - 2phx;
                 background: Tokens.chrome;
-                log-head := Rectangle { x: 16px; y: 16px; width: parent.width - 32px; height: 15px;
-                    Rectangle { x: 0px; y: 4.5px; width: 6px; height: 6px; background: Tokens.primary; }
-                    log-title := Text { x: 18px; y: 0px; height: parent.height; text: @tr("ЖУРНАЛ ОБНОВЛЕНИЯ"); font-size: 10px;
-                        letter-spacing: 1.8px; color: Tokens.foreground; vertical-alignment: center; }
-                    log-code := Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: "SYNC-PHASE-2";
-                        font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
-                    Rectangle { x: log-title.x + log-title.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, log-code.x - 12px - self.x); height: 1phx; background: Tokens.secondary; }
-                }
-                log-list := Flickable { x: 16px; y: 43px; width: parent.width - 32px; height: parent.height - 59px;
-                    interactive: false;
-                    content-width: self.width;
+                SectionHead { x: 16px; y: 16px; width: parent.width - 32px; title: @tr("ЖУРНАЛ ОБНОВЛЕНИЯ"); code: "SYNC-PHASE-2"; }
+                log-list := ScrollArea { x: 16px; y: 43px; width: parent.width - 32px; height: Math.max(0px, parent.height - 59px);
                     content-height: log-lines.preferred-height;
                     property <int> log-count: root.data.log.length;
-                    changed log-count => { self.content-y = Math.min(0px, self.height - log-lines.preferred-height); }
-                    log-lines := VerticalLayout { x: 0px; y: 0px; width: log-list.width; height: self.preferred-height; spacing: 4px; alignment: start;
+                    changed log-count => { self.scroll-to-end(); }
+                    log-lines := VerticalLayout { x: 0px; y: 0px; width: log-list.width - 14px; height: self.preferred-height; spacing: 4px; alignment: start;
                         if root.data.log.length == 0: HorizontalLayout { spacing: 16px; alignment: start;
-                            Text { text: "[--:--:--]"; font-family: Tokens.mono; font-size: 11px; color: Tokens.faint; }
-                            Text { text: root.data.phase == "complete" || root.data.phase == "uptodate" ? @tr("Обновление завершено.") : @tr("Ожидание подключения…"); font-family: Tokens.mono; font-size: 11px; color: Tokens.muted-foreground; wrap: word-wrap; horizontal-stretch: 1; }
+                            Text { text: "[--:--:--]"; font-family: Tokens.mono; font-size: Tokens.text-small; color: Tokens.faint; }
+                            Text { text: root.data.phase == "complete" || root.data.phase == "uptodate" ? @tr("Обновление завершено.") : @tr("Ожидание подключения…"); font-family: Tokens.mono; font-size: Tokens.text-small; color: Tokens.muted-foreground; wrap: word-wrap; horizontal-stretch: 1; }
                         }
                         for line in root.data.log: HorizontalLayout { spacing: 16px; alignment: start;
-                            Text { text: "[" + line.ts + "]"; font-family: Tokens.mono; font-size: 11px; color: Tokens.faint; }
-                            Text { text: line.msg; font-family: Tokens.mono; font-size: 11px;
-                                color: line.tone == 0 ? Tokens.success : line.tone == 1 ? Tokens.primary : line.tone == 3 ? #c98b8b : Tokens.secondary-foreground;
+                            Text { text: "[" + line.ts + "]"; font-family: Tokens.mono; font-size: Tokens.text-small; color: Tokens.faint; }
+                            Text { text: line.msg; font-family: Tokens.mono; font-size: Tokens.text-small;
+                                color: line.tone == 0 ? Tokens.success : line.tone == 1 ? Tokens.primary : line.tone == 3 ? Tokens.error : Tokens.secondary-foreground;
                                 wrap: word-wrap; horizontal-stretch: 1; }
                         }
                     }
@@ -351,19 +269,14 @@ export component UpdateScreen inherits Rectangle {
             }
             steps-pane := Rectangle { x: log-pane.x + log-pane.width + 1phx; y: 1phx; width: parent.width - self.x - 1phx;
                 height: parent.height - 2phx; background: Tokens.chrome;
-                steps-head := Rectangle { x: 16px; y: 16px; width: parent.width - 32px; height: 15px;
-                    Rectangle { x: 0px; y: 4.5px; width: 6px; height: 6px; background: Tokens.primary; }
-                    steps-title := Text { x: 18px; y: 0px; height: parent.height; text: @tr("ЭТАПЫ ЗАПУСКА"); font-size: 10px;
-                        letter-spacing: 1.8px; color: Tokens.foreground; vertical-alignment: center; }
-                    steps-code := Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: "SEQ";
-                        font-size: 9px; letter-spacing: 2.52px; color: Tokens.faint; vertical-alignment: center; }
-                    Rectangle { x: steps-title.x + steps-title.preferred-width + 12px; y: Math.floor(7.5px / 1phx) * 1phx; width: Math.max(0px, steps-code.x - 12px - self.x); height: 1phx; background: Tokens.secondary; }
-                }
-                VerticalLayout { x: 16px; y: 43px; width: parent.width - 32px; height: self.preferred-height; spacing: 0px; alignment: start;
-                    UpdateStep { label: @tr("ПРОВЕРКА ФАЙЛОВ"); state: root.data.step0; failed: root.data.phase == "error"; }
-                    UpdateStep { label: @tr("ЗАГРУЗКА ОБНОВЛЕНИЯ"); state: root.data.step1; failed: root.data.phase == "error"; }
-                    UpdateStep { label: @tr("ПОДГОТОВКА MINECRAFT"); state: root.data.step2; failed: root.data.phase == "error"; }
-                    UpdateStep { label: @tr("ЗАПУСК"); state: root.data.step3; failed: root.data.phase == "error"; last: true; }
+                SectionHead { x: 16px; y: 16px; width: parent.width - 32px; title: @tr("ЭТАПЫ ЗАПУСКА"); code: "SEQ"; }
+                ScrollArea { x: 16px; y: 43px; width: parent.width - 32px; height: Math.max(0px, parent.height - 51px); content-height: steps.preferred-height;
+                    steps := VerticalLayout { x: 0px; y: 0px; width: parent.width - (steps.preferred-height > parent.height ? 14px : 0px); height: self.preferred-height; spacing: 0px; alignment: start;
+                        UpdateStep { label: @tr("ПРОВЕРКА ФАЙЛОВ"); state: root.data.step0; failed: root.failed; cancelled: root.cancelled; }
+                        UpdateStep { label: @tr("ЗАГРУЗКА ОБНОВЛЕНИЯ"); state: root.data.step1; failed: root.failed; cancelled: root.cancelled; }
+                        UpdateStep { label: @tr("ПОДГОТОВКА MINECRAFT"); state: root.data.step2; failed: root.failed; cancelled: root.cancelled; }
+                        UpdateStep { label: @tr("ЗАПУСК"); state: root.data.step3; failed: root.failed; cancelled: root.cancelled; last: true; }
+                    }
                 }
             }
         }
@@ -375,7 +288,6 @@ export component LauncherUpdatePanel inherits Rectangle {
     callback check();
     callback install();
     callback restart();
-    in-out property <bool> error-details: false;
     private property <bool> busy: root.data.phase == "checking" || root.data.phase == "downloading" || root.data.phase == "verifying" || root.data.phase == "installing" || root.data.phase == "restarting";
     private property <bool> transferring: root.data.phase == "downloading" || root.data.phase == "verifying" || root.data.phase == "installing";
     private property <string> status-text: root.data.phase == "idle" ? @tr("Проверки ещё не было") :
@@ -387,57 +299,48 @@ export component LauncherUpdatePanel inherits Rectangle {
         root.data.phase == "installing" ? @tr("Установка обновления…") :
         root.data.phase == "installed" ? @tr("Версия {} установлена. Перезапусти лаунчер.", root.data.update-version) :
         root.data.phase == "restarting" ? @tr("Перезапуск лаунчера…") : @tr("Обновление не завершилось");
-    private property <color> status-color: root.data.phase == "error" ? #c98b8b :
+    private property <color> status-color: root.data.phase == "error" ? Tokens.error :
         root.data.phase == "current" || root.data.phase == "installed" ? Tokens.success : Tokens.foreground;
     background: transparent;
     header := Rectangle { x: 0px; y: 12px; width: parent.width; height: 24px;
-        Text { x: 0px; y: 0px; height: parent.height; text: @tr("Обновление лаунчера"); font-size: 18px; color: Tokens.foreground; vertical-alignment: center; }
-        Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: @tr("Текущая версия: {}", root.data.current-version); font-size: 12px; color: Tokens.secondary-foreground; vertical-alignment: center; }
+        Text { x: 0px; y: 0px; height: parent.height; text: @tr("Обновление лаунчера"); font-size: Tokens.text-action; color: Tokens.foreground; vertical-alignment: center; }
+        Text { x: parent.width - self.preferred-width; y: 0px; height: parent.height; text: @tr("Текущая версия: {}", root.data.current-version); font-size: Tokens.text-body; color: Tokens.secondary-foreground; vertical-alignment: center; }
     }
-    body := Flickable { x: 0px; y: 52px; width: parent.width; height: Math.max(0px, actions.y - self.y - 16px);
-        interactive: false;
-        content-width: self.width;
+    body := ScrollArea { x: 0px; y: 52px; width: parent.width; height: Math.max(0px, actions.y - self.y - 16px);
         content-height: panel-body.preferred-height;
-        panel-body := VerticalLayout { x: 0px; y: 0px; width: body.width; height: self.preferred-height; spacing: 12px; alignment: start;
-            Text { text: root.status-text; font-size: 13px; color: root.status-color; wrap: word-wrap; width: parent.width; }
+        panel-body := VerticalLayout { x: 0px; y: 0px; width: body.width - 14px; height: self.preferred-height; spacing: 12px; alignment: start;
+            if root.data.error == "": Text { text: root.status-text; font-size: Tokens.text-brand; color: root.status-color; wrap: word-wrap; width: parent.width; accessible-live-region: polite; }
+            if root.data.error != "": FormError { message: root.data.error; raw: root.data.error-raw; width: parent.width; }
             if root.transferring: Rectangle { height: 40px;
                 Rectangle { x: 0px; y: 0px; width: parent.width; height: 8px; background: Tokens.chrome;
+                    accessible-role: progress-indicator; accessible-label: root.status-text; accessible-value: root.data.percent / 100; accessible-value-minimum: 0; accessible-value-maximum: 1;
                     border-width: 1phx; border-color: Tokens.border; clip: true;
                     Rectangle { x: 0px; y: 0px; width: parent.width * (root.data.phase == "downloading" ? root.data.percent : 100) / 100;
                         height: parent.height; background: Tokens.primary; }
                 }
                 Text { x: 0px; y: 12px; height: 16px; text: root.data.downloaded + (root.data.has-total ? " / " + root.data.total : @tr(" · размер неизвестен"));
-                    font-size: 12px; color: Tokens.secondary-foreground; }
+                    font-size: Tokens.text-body; color: Tokens.secondary-foreground; }
                 if root.data.has-total: Text { x: parent.width - self.preferred-width; y: 12px; height: 16px;
-                    text: root.data.percent + "%"; font-size: 12px; color: Tokens.secondary-foreground; }
+                    text: root.data.percent + "%"; font-size: Tokens.text-body; color: Tokens.secondary-foreground; }
             }
-            if root.data.checked-at != "": Text { text: @tr("Последняя проверка: {}", root.data.checked-at); font-size: 11px;
-                color: Tokens.secondary-foreground; }
-            if root.data.error != "": Text { text: root.data.error; font-size: 12px; color: #c98b8b; wrap: word-wrap; width: parent.width; }
-            if root.data.error-raw != "": ActionArea { height: 16px; width: panel-toggle.preferred-width + 11px; label: @tr("Подробности");
-                clicked => { root.error-details = !root.error-details; }
-                Path { x: 0px; y: 5px; width: 5px; height: 5px; viewbox-width: 7; viewbox-height: 7; fill: Tokens.muted-foreground; commands: root.error-details ? "M 0 0 L 7 0 L 3.5 7 Z" : "M 0 0 L 7 3.5 L 0 7 Z"; }
-                panel-toggle := SmallLabel { x: 11px; y: 0px; height: parent.height; text: @tr("Подробности"); font-size: 10px; letter-spacing: 1px; }
-            }
-            if root.error-details && root.data.error-raw != "": Text { text: root.data.error-raw; font-size: 10px;
-                font-family: Tokens.mono; color: Tokens.muted-foreground; wrap: word-wrap; width: parent.width; }
-            if root.data.error == "" && root.data.update-body != "": Text { text: root.data.update-body; font-size: 12px;
+            if root.data.error == "" && root.data.update-body != "": Text { text: root.data.update-body; font-size: Tokens.text-body;
                 color: Tokens.secondary-foreground; wrap: word-wrap; width: parent.width; }
             if root.data.error == "" && root.data.update-body == "": Text {
                 text: @tr("Новые версии проверяются при запуске лаунчера. Установка — только по твоей команде.");
-                font-size: 12px; color: Tokens.secondary-foreground; wrap: word-wrap; width: parent.width; }
+                font-size: Tokens.text-body; color: Tokens.secondary-foreground; wrap: word-wrap; width: parent.width; }
+            if root.data.checked-at != "": Text { text: @tr("Последняя проверка: {}", root.data.checked-at); font-size: Tokens.text-small;
+                color: Tokens.secondary-foreground; }
         }
     }
     actions := HorizontalLayout { x: 0px; y: parent.height - 52px; width: parent.width; height: 40px; spacing: 12px; alignment: start;
-        if !root.data.installed: LauncherActionButton { label: @tr("Проверить обновления"); text: @tr("Проверить обновления");
-            icon: @image-url("../assets/icons/refresh-cw.svg"); spinning: root.data.phase == "checking";
-            enabled: !root.busy; clicked => { if self.enabled { root.check(); } } }
-        if root.data.update-version != "" && !root.data.installed: LauncherActionButton { label: @tr("Установить обновление");
-            text: root.busy && root.data.phase != "checking" ? @tr("Обновление выполняется") : @tr("Установить {}", root.data.update-version);
+        FormButton {
+            text: root.data.installed ? @tr("ПЕРЕЗАПУСТИТЬ ЛАУНЧЕР") : @tr("ПРОВЕРИТЬ ОБНОВЛЕНИЯ");
+            icon: @image-url("../assets/icons/refresh-cw.svg"); primary: root.data.installed;
+            busy: root.data.phase == "checking" || root.data.phase == "restarting"; enabled: !root.busy;
+            clicked => { if root.data.installed { root.restart(); } else { root.check(); } } }
+        if root.data.update-version != "" && !root.data.installed: FormButton {
+            text: root.busy && root.data.phase != "checking" ? @tr("ОБНОВЛЕНИЕ ВЫПОЛНЯЕТСЯ") : @tr("УСТАНОВИТЬ {}", root.data.update-version);
             icon: @image-url("../assets/icons/download.svg"); primary: true; enabled: !root.busy;
-            clicked => { if self.enabled { root.install(); } } }
-        if root.data.installed: LauncherActionButton { label: @tr("Перезапустить лаунчер"); text: @tr("Перезапустить лаунчер");
-            icon: @image-url("../assets/icons/refresh-cw.svg"); primary: true; enabled: !root.busy;
-            clicked => { if self.enabled { root.restart(); } } }
+            clicked => { root.install(); } }
     }
 }

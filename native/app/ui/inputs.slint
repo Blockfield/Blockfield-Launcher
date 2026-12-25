@@ -1,0 +1,513 @@
+import { Tokens } from "tokens.slint";
+import { ActionArea, FocusControl } from "controls.slint";
+import { MainMotion } from "select.slint";
+import { Spinner } from "main-controls.slint";
+import { ScrollArea } from "scroll.slint";
+
+export component TextField inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> password;
+    in property <bool> multiline;
+    in property <bool> numeric;
+    in property <bool> invalid;
+    in property <bool> auto-focus;
+    in property <int> focus-trigger;
+    in-out property <string> value;
+    out property <bool> has-focus: input.has-focus;
+    private property <bool> revealed;
+    private property <length> edge: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
+    private property <length> side-padding: root.numeric ? 8px : 12px;
+    private property <length> top-padding: root.multiline ? 12px : 0px;
+    private property <length> trailing-space: root.password ? 28px : root.invalid ? 24px : 0px;
+    private property <int> blur-seq: FocusControl.blur-seq;
+    changed blur-seq => { if input.has-focus { input.clear-focus(); } }
+    callback edited(string);
+    callback accepted();
+    callback blurred();
+    forward-focus: input;
+    init => { if root.auto-focus { input.focus(); } }
+    changed focus-trigger => { if root.auto-focus { input.focus(); } }
+    height: root.multiline ? 80px : 40px;
+    background: Tokens.chrome;
+    border-width: root.edge;
+    border-color: root.invalid ? Tokens.error : input.has-focus ? Tokens.primary : Tokens.control-border;
+    animate border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: text;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { input.focus(); }
+        }
+    }
+    if root.value == "" && root.placeholder != "": Text {
+        x: root.side-padding;
+        y: root.top-padding;
+        width: parent.width - 2 * root.side-padding;
+        height: root.multiline ? 18px : parent.height;
+        text: root.placeholder;
+        font-family: Tokens.mono;
+        font-size: Tokens.text-body;
+        color: Tokens.placeholder;
+        vertical-alignment: root.multiline ? top : center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    viewport := Flickable {
+        x: root.side-padding;
+        y: root.top-padding;
+        width: parent.width - 2 * root.side-padding - root.trailing-space;
+        height: parent.height - 2 * root.top-padding;
+        interactive: false;
+        content-width: root.multiline ? self.width : Math.max(self.width, input.preferred-width + 2px);
+        content-height: root.multiline ? Math.max(self.height, input.preferred-height) : self.height;
+        input := TextInput {
+            x: 0px;
+            y: 0px;
+            width: viewport.content-width;
+            height: viewport.content-height;
+            text <=> root.value;
+            single-line: !root.multiline;
+            wrap: root.multiline ? word-wrap : no-wrap;
+            input-type: root.password && !root.revealed ? InputType.password : InputType.text;
+            font-family: Tokens.mono;
+            font-size: Tokens.text-body;
+            color: Tokens.neutral-200;
+            horizontal-alignment: root.numeric ? right : left;
+            vertical-alignment: root.multiline ? top : center;
+            selection-background-color: Tokens.ring;
+            selection-foreground-color: Tokens.foreground;
+            accessible-label: root.label;
+            accessible-placeholder-text: root.placeholder;
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(); }
+            changed has-focus => { if !self.has-focus { root.blurred(); } }
+            cursor-position-changed(position) => {
+                if root.multiline {
+                    if position.y + viewport.content-y < 0px {
+                        viewport.content-y = -position.y;
+                    } else if position.y + 18px + viewport.content-y > viewport.height {
+                        viewport.content-y = viewport.height - position.y - 18px;
+                    }
+                } else if position.x + viewport.content-x < 0px {
+                    viewport.content-x = -position.x;
+                } else if position.x + 2px + viewport.content-x > viewport.width {
+                    viewport.content-x = viewport.width - position.x - 2px;
+                } else if viewport.content-x + viewport.content-width < viewport.width {
+                    viewport.content-x = Math.min(0px, viewport.width - viewport.content-width);
+                }
+            }
+        }
+    }
+    if root.password: ActionArea {
+        x: parent.width - 34px;
+        y: (parent.height - 28px) / 2;
+        width: 28px;
+        height: 28px;
+        focus-offset: -2px;
+        label: root.revealed ? @tr("Скрыть пароль") : @tr("Показать пароль");
+        clicked => { root.revealed = !root.revealed; }
+        Image {
+            x: 7px;
+            y: 7px;
+            width: 14px;
+            height: 14px;
+            source: root.revealed ? @image-url("../assets/icons/eye-off.svg") : @image-url("../assets/icons/eye.svg");
+            colorize: parent.hovered ? Tokens.foreground : Tokens.muted-foreground;
+            accessible-role: none;
+        }
+    }
+    if root.invalid && !root.password: Image {
+        x: parent.width - 28px;
+        y: (parent.height - 14px) / 2;
+        width: 14px;
+        height: 14px;
+        source: @image-url("../assets/icons/circle-alert.svg");
+        colorize: Tokens.error;
+        accessible-role: none;
+    }
+}
+
+export component FormButton inherits ActionArea {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> primary;
+    in property <bool> busy;
+    in property <bool> selected;
+    in property <bool> compact;
+    private property <bool> has-text: root.text != "";
+    private property <bool> has-lead: root.busy || root.icon.width > 0;
+    private property <length> icon-size: root.compact ? 12px : 13px;
+    private property <length> lead-width: root.has-lead ? root.icon-size + (root.has-text ? 10px : 0px) : 0px;
+    label: root.text;
+    height: root.compact ? 32px : 40px;
+    width: Math.max(root.height, caption.preferred-width + root.lead-width + (root.compact ? 24px : 40px));
+    opacity: root.enabled ? 1 : 0.5;
+    background: root.selected ? Tokens.border : root.primary ? @linear-gradient(180deg, Tokens.action-top, Tokens.card) : Tokens.chrome;
+    border-width: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
+    border-color: root.selected || root.hovered ? Tokens.primary : root.primary ? Tokens.primary.with-alpha(0.4) : Tokens.border;
+    animate border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
+    private property <length> content-x: (root.width - root.lead-width - caption.width) / 2;
+    if root.busy: Spinner {
+        x: root.content-x;
+        y: (parent.height - self.height) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+    }
+    if !root.busy && root.icon.width > 0: Image {
+        x: root.content-x;
+        y: (parent.height - self.height) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        source: root.icon;
+        colorize: caption.color;
+        accessible-role: none;
+    }
+    caption := Text {
+        x: root.content-x + root.lead-width;
+        y: 0px;
+        width: root.has-text ? Math.min(self.preferred-width, root.width - root.lead-width - 8px) : 0px;
+        height: parent.height;
+        text: root.text;
+        font-size: Tokens.text-small;
+        font-weight: Tokens.weight-medium;
+        letter-spacing: root.compact ? Tokens.tracking-tight : Tokens.tracking-label;
+        color: root.selected ? Tokens.primary : root.primary || root.hovered ? Tokens.foreground : Tokens.secondary-foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+export component PathField inherits Rectangle {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> value;
+    private property <length> edge: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
+    callback browse();
+    callback edited();
+    callback accepted();
+    height: 40px;
+    field := TextField {
+        x: 0px;
+        y: 0px;
+        width: parent.width - browse-button.width + root.edge;
+        value <=> root.value;
+        label: root.label;
+        placeholder: root.placeholder;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+    }
+    browse-button := FormButton {
+        x: parent.width - self.width;
+        y: 0px;
+        z: field.has-focus ? -1 : 0;
+        text: @tr("ОБЗОР");
+        clicked => { root.browse(); }
+    }
+}
+
+export component FormToggle inherits ActionArea {
+    in property <bool> on;
+    callback toggled(bool);
+    width: 68px + state-text.preferred-width;
+    height: 28px;
+    focus-offset: 2px;
+    accessible-role: switch;
+    accessible-checked: root.on;
+    clicked => { root.toggled(!root.on); }
+    track := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 56px;
+        height: 28px;
+        background: root.on ? (root.hovered ? Tokens.toggle-hover-bg : Tokens.border) : (root.hovered ? Tokens.card : Tokens.chrome);
+        border-width: Math.max(1, Math.floor(1px / 1phx)) * 1phx;
+        border-color: root.on || root.hovered ? Tokens.primary : Tokens.control-border;
+        animate background, border-color { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
+        Rectangle {
+            x: root.on ? 32px : 4px;
+            y: 4px;
+            width: 20px;
+            height: 20px;
+            background: root.on ? (root.hovered ? Tokens.toggle-on-hover-thumb : Tokens.primary) : Tokens.control-border;
+            animate x, background { duration: MainMotion.enabled ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
+        }
+    }
+    state-text := Text {
+        x: 68px;
+        y: 0px;
+        height: parent.height;
+        text: root.on ? @tr("ВКЛ") : @tr("ВЫКЛ");
+        font-size: Tokens.text-small;
+        letter-spacing: Tokens.tracking-tight;
+        color: root.on ? Tokens.primary : Tokens.secondary-foreground;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component Disclosure inherits ActionArea {
+    in property <string> text: @tr("Подробности");
+    in-out property <bool> expanded;
+    label: root.text;
+    width: 16px + caption.preferred-width;
+    height: 24px;
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    accessible-action-expand => { root.expanded = !root.expanded; }
+    clicked => { root.expanded = !root.expanded; }
+    Image {
+        x: 0px;
+        y: 6px;
+        width: 12px;
+        height: 12px;
+        source: @image-url("../assets/icons/chevron-right.svg");
+        colorize: caption.color;
+        transform-rotation: root.expanded ? 90deg : 0deg;
+        accessible-role: none;
+    }
+    caption := Text {
+        x: 16px;
+        y: 0px;
+        height: parent.height;
+        text: root.text;
+        font-size: Tokens.text-small;
+        color: root.hovered ? Tokens.foreground : Tokens.secondary-foreground;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component FormError inherits Rectangle {
+    in property <string> message;
+    in property <string> raw;
+    in property <length> raw-max-height: 96px;
+    in-out property <bool> expanded;
+    private property <bool> show-raw: root.expanded && root.raw != "";
+    private property <length> raw-height: Math.min(root.raw-max-height, raw-text.preferred-height);
+    height: root.message == "" ? 0px : message-text.preferred-height + (root.raw != "" ? 28px : 0px) + (root.show-raw ? root.raw-height + 4px : 0px);
+    preferred-height: self.height;
+    message-text := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        text: root.message;
+        font-size: Tokens.text-body;
+        color: Tokens.error;
+        wrap: word-wrap;
+        accessible-live-region: assertive;
+    }
+    if root.raw != "": Disclosure {
+        x: 0px;
+        y: message-text.preferred-height + 4px;
+        expanded <=> root.expanded;
+    }
+    ScrollArea {
+        x: 0px;
+        y: message-text.preferred-height + 32px;
+        width: parent.width;
+        height: Math.max(0px, root.raw-height);
+        visible: root.show-raw;
+        content-height: raw-text.preferred-height;
+        raw-text := Text {
+            x: 0px;
+            y: 0px;
+            width: parent.width - 14px;
+            text: root.raw;
+            font-size: Tokens.text-small;
+            font-family: Tokens.mono;
+            color: Tokens.secondary-foreground;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component RamSlider inherits Rectangle {
+    in property <int> value;
+    in property <int> maximum;
+    callback picked(int);
+    private property <bool> keyboard-focus;
+    private property <float> fraction: (root.value - 2) / Math.max(1, root.maximum - 2);
+    function pick(value: int) { root.picked(Math.max(2, Math.min(root.maximum, value))); }
+    function pick-at(position: length) { root.pick(Math.round(2 + position / Math.max(1px, bar.width) * (root.maximum - 2))); }
+    height: 36px;
+    forward-focus: keys;
+    accessible-role: slider;
+    accessible-label: @tr("Выделенная память, ГБ");
+    accessible-value: root.value;
+    accessible-value-minimum: 2;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 1;
+    accessible-action-increment => { root.pick(root.value + 1); }
+    accessible-action-decrement => { root.pick(root.value - 1); }
+    accessible-action-set-value(value) => { root.pick(value.to-float()); }
+    bar := Rectangle {
+        x: 0px;
+        y: 15px;
+        width: parent.width;
+        height: 6px;
+        background: Tokens.chrome;
+        border-width: 1phx;
+        border-color: Tokens.control-border;
+        Rectangle {
+            x: 1phx;
+            y: 1phx;
+            width: (parent.width - 2phx) * root.fraction;
+            height: parent.height - 2phx;
+            background: @linear-gradient(90deg, Tokens.ring, Tokens.primary);
+        }
+        Rectangle {
+            x: 1phx + (parent.width - 2phx) * root.fraction - 6px;
+            y: -3px;
+            width: 12px;
+            height: 12px;
+            background: Tokens.primary;
+            border-width: 1phx;
+            border-color: Tokens.background;
+        }
+    }
+    keys := FocusScope {
+        x: 0px;
+        y: 0px;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == Key.UpArrow { root.pick(root.value + 1); }
+            else if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.pick(root.value - 1); }
+            else if event.text == Key.Home { root.pick(2); }
+            else if event.text == Key.End { root.pick(root.maximum); }
+            else { return reject; }
+            root.keyboard-focus = true;
+            return accept;
+        }
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    keys.focus();
+                    root.keyboard-focus = false;
+                    root.pick-at(self.mouse-x);
+                }
+            }
+            moved => { if self.pressed { root.pick-at(self.mouse-x); } }
+        }
+    }
+    if keys.has-focus && root.keyboard-focus: Rectangle {
+        x: -10px;
+        y: 3px;
+        width: parent.width + 20px;
+        height: 30px;
+        border-width: 2px;
+        border-color: Tokens.primary;
+    }
+}
+
+export component RamControl inherits Rectangle {
+    in property <int> value;
+    in property <int> maximum;
+    in property <[int]> presets;
+    callback picked(int);
+    callback edited(string);
+    callback committed(string);
+    callback accepted();
+    height: root.maximum < 2 ? 40px : 107px;
+    if root.maximum < 2: Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: @tr("Недостаточно памяти: игре нужно минимум 2 ГБ.");
+        font-size: Tokens.text-small;
+        color: Tokens.error;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    if root.maximum >= 2: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        FormButton {
+            x: 0px;
+            y: 0px;
+            width: 36px;
+            height: 36px;
+            icon: @image-url("../assets/icons/minus.svg");
+            label: @tr("Уменьшить память");
+            enabled: root.value > 2;
+            clicked => { root.picked(root.value - 1); }
+        }
+        RamSlider {
+            x: 52px;
+            y: 0px;
+            width: parent.width - 212px;
+            value: root.value;
+            maximum: root.maximum;
+            picked(value) => { root.picked(value); }
+        }
+        FormButton {
+            x: parent.width - 144px;
+            y: 0px;
+            width: 36px;
+            height: 36px;
+            icon: @image-url("../assets/icons/plus.svg");
+            label: @tr("Увеличить память");
+            enabled: root.value < root.maximum;
+            clicked => { root.picked(root.value + 1); }
+        }
+        ram-box := TextField {
+            x: parent.width - 92px;
+            y: 0px;
+            width: 60px;
+            height: 36px;
+            label: @tr("Память, ГБ");
+            numeric: true;
+            property <int> current: root.value;
+            value: self.current;
+            changed current => { self.value = self.current; }
+            edited(text) => { root.edited(text); }
+            blurred => { root.committed(self.value); self.value = root.value; }
+            accepted => { root.committed(self.value); self.value = root.value; root.accepted(); }
+        }
+        Text {
+            x: parent.width - 24px;
+            y: 0px;
+            width: 24px;
+            height: 36px;
+            text: @tr("ГБ");
+            font-size: Tokens.text-small;
+            color: Tokens.secondary-foreground;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+        for preset[index] in root.presets: FormButton {
+            private property <length> gap: 8px;
+            width: (parent.width - self.gap * (root.presets.length - 1)) / root.presets.length;
+            x: index * (self.width + self.gap);
+            y: 48px;
+            compact: true;
+            focus-offset: 2px;
+            text: @tr("{} ГБ", preset);
+            selected: preset == root.value;
+            clicked => { root.picked(preset); }
+        }
+        Text {
+            x: 0px;
+            y: 90px;
+            width: parent.width;
+            height: 16px;
+            text: @tr("Доступно для игры: 2–{} ГБ", root.maximum);
+            font-size: Tokens.text-small;
+            color: Tokens.muted-foreground;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}

@@ -1,0 +1,85 @@
+import { Tokens } from "tokens.slint";
+import { FocusControl } from "controls.slint";
+
+export component ScrollArea inherits Rectangle {
+    in property <length> content-height;
+    private property <length> max-scroll: Math.max(0px, root.content-height - root.height);
+    out property <bool> scrollable: root.max-scroll > 0px;
+    private property <length> track-margin: 4px;
+    private property <length> track-height: Math.max(1px, root.height - 2 * root.track-margin);
+    private property <length> thumb-height: root.scrollable
+        ? Math.max(24px, root.track-height * (root.height / Math.max(1px, root.content-height)))
+        : 0px;
+    private property <length> thumb-travel: Math.max(1px, root.track-height - root.thumb-height);
+    private property <float> scroll-ratio: root.scrollable
+        ? Math.max(0, Math.min(1, -flick.content-y / root.max-scroll))
+        : 0;
+    public function scroll-to-end() { flick.content-y = -root.max-scroll; }
+    clip: true;
+    flick := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: root.content-height;
+        interactive: false;
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.content-width;
+            height: Math.max(parent.height, parent.content-height);
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    FocusControl.clear();
+                }
+            }
+        }
+        @children
+    }
+    if root.scrollable: Rectangle {
+        x: parent.width - 10px;
+        y: 0px;
+        width: 10px;
+        height: parent.height;
+        private property <length> drag-start-y;
+        private property <length> drag-start-viewport;
+        thumb := Rectangle {
+            x: 3px;
+            y: root.track-margin + root.thumb-travel * root.scroll-ratio;
+            width: 5px;
+            height: root.thumb-height;
+            border-radius: 2px;
+            background: sb-touch.pressed ? Tokens.ring : (sb-touch.has-hover ? Tokens.scroll-hover : Tokens.border);
+            border-width: 1phx;
+            border-color: sb-touch.pressed ? Tokens.primary : (sb-touch.has-hover ? Tokens.secondary-foreground : Tokens.scroll-border);
+        }
+        sb-touch := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    if self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height {
+                        parent.drag-start-y = self.mouse-y;
+                        parent.drag-start-viewport = flick.content-y;
+                    } else {
+                        let frac = Math.max(0, Math.min(1, (self.mouse-y - root.track-margin - root.thumb-height / 2) / root.thumb-travel));
+                        flick.content-y = -root.max-scroll * frac;
+                        parent.drag-start-y = self.mouse-y;
+                        parent.drag-start-viewport = flick.content-y;
+                    }
+                }
+            }
+            moved => {
+                if self.pressed {
+                    let dy = self.mouse-y - parent.drag-start-y;
+                    let next = parent.drag-start-viewport - root.max-scroll * (dy / root.thumb-travel);
+                    flick.content-y = Math.max(-root.max-scroll, Math.min(0px, next));
+                }
+            }
+        }
+    }
+}

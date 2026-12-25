@@ -2,15 +2,21 @@ import { Tokens } from "tokens.slint";
 import { ActionArea, ChromeButton, FocusControl, NavItem, StatusDot, WindowActivity } from "controls.slint";
 import { MainMotion } from "main-controls.slint";
 import { PlayerHead } from "avatars.slint";
+import { SupportLink } from "forms.slint";
+import { FormButton, FormError } from "inputs.slint";
+import { SettingsForm } from "settings-model.slint";
 
 component ProfileSegment inherits ActionArea {
     in property <string> text;
     in property <bool> selected;
     in property <bool> show-dot: false;
     label: root.text;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
     width: seg-row.preferred-width + 20px;
     height: 30px;
-    background: root.selected ? #261e14 : (root.hovered ? Tokens.secondary : transparent);
+    background: root.selected ? Tokens.selected-bg : (root.hovered ? Tokens.secondary : transparent);
     border-width: 1phx;
     border-color: root.selected ? Tokens.primary.with-alpha(0.65) : (root.hovered ? Tokens.muted-border : transparent);
     animate background { duration: MainMotion.enabled && WindowActivity.live ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
@@ -39,9 +45,9 @@ component ProfileSegment inherits ActionArea {
         Text {
             height: parent.height;
             text: root.text;
-            font-size: Tokens.text-label;
+            font-size: Tokens.text-small;
             font-weight: Tokens.weight-medium;
-            letter-spacing: 1.5px;
+            letter-spacing: Tokens.tracking-tight;
             color: root.selected ? Tokens.foreground : (root.hovered ? Tokens.neutral-200 : Tokens.muted-foreground);
             vertical-alignment: center;
             animate color { duration: MainMotion.enabled && WindowActivity.live ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
@@ -112,7 +118,7 @@ component TestSwitch inherits ActionArea {
     accessible-checked: root.on;
     width: Math.ceil((caption.preferred-width + 60px) / 1phx) * 1phx;
     height: Math.round(36px / 1phx) * 1phx;
-    background: root.on ? #261e14 : (root.hovered ? Tokens.secondary : Tokens.card);
+    background: root.on ? Tokens.selected-bg : (root.hovered ? Tokens.secondary : Tokens.card);
     border-width: 1phx;
     border-color: root.on ? Tokens.primary.with-alpha(0.65) : Tokens.border;
     opacity: root.enabled ? 1 : 0.45;
@@ -125,9 +131,9 @@ component TestSwitch inherits ActionArea {
         y: 0px;
         height: parent.height;
         text: @tr("ТЕСТ");
-        font-size: Tokens.text-label;
+        font-size: Tokens.text-small;
         font-weight: Tokens.weight-medium;
-        letter-spacing: 1.5px;
+        letter-spacing: Tokens.tracking-tight;
         color: root.on ? Tokens.foreground : (root.hovered ? Tokens.neutral-200 : Tokens.muted-foreground);
         vertical-alignment: center;
         accessible-role: none;
@@ -139,22 +145,15 @@ component TestSwitch inherits ActionArea {
         height: 14px;
         background: Tokens.chrome;
         border-width: 1phx;
-        border-color: root.on ? Tokens.primary.with-alpha(0.65) : Tokens.muted-border;
+        border-color: root.on ? Tokens.primary : Tokens.control-border;
         Rectangle {
             x: root.on ? parent.width - self.width - 3px : 3px;
             y: 3px;
             width: 8px;
             height: 8px;
-            background: root.on ? Tokens.primary : Tokens.muted-border;
+            background: root.on ? Tokens.primary : Tokens.control-border;
             animate x { duration: MainMotion.enabled && WindowActivity.live ? Tokens.transition : 0ms; easing: Tokens.transition-easing; }
         }
-    }
-    if !root.enabled: TouchArea {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        mouse-cursor: not-allowed;
     }
 }
 
@@ -190,8 +189,8 @@ export component WindowChrome inherits Rectangle {
             height: Tokens.chrome-height - 1phx;
             text: root.title;
             color: Tokens.muted-foreground;
-            font-size: Tokens.text-label;
-            letter-spacing: Tokens.tracking-chrome;
+            font-size: Tokens.text-small;
+            letter-spacing: Tokens.tracking-wide;
             vertical-alignment: center;
         }
         if root.dev-build: Rectangle {
@@ -292,32 +291,31 @@ export component Shell inherits Rectangle {
             x: 20px;
             y: (parent.height - 1phx - self.height) / 2;
             width: 36px + Math.max(brand-text.preferred-width, subtitle-text.preferred-width);
-            height: 26px;
+            height: 30px;
             label: root.brand + " — " + root.nav-labels[0];
             focus-offset: 4px;
             clicked => { root.navigate(0); }
-            Image { x: 0px; y: 0px; width: 26px; height: 26px; source: @image-url("../assets/logo.svg"); accessible-role: none; }
+            Image { x: 0px; y: 2px; width: 26px; height: 26px; source: @image-url("../assets/logo.svg"); accessible-role: none; }
             brand-text := Text {
                 x: 36px;
                 y: 0px;
-                height: 13px;
+                height: 16px;
                 vertical-alignment: center;
                 text: root.brand;
                 font-size: Tokens.text-brand;
                 font-weight: Tokens.weight-medium;
                 color: Tokens.neutral-100;
-                letter-spacing: Tokens.tracking-brand;
+                letter-spacing: Tokens.tracking-wide;
             }
             subtitle-text := Text {
                 x: 36px;
-                y: 17px;
-                height: 9px;
+                y: 16px;
+                height: 14px;
                 vertical-alignment: center;
                 text: root.subtitle;
-                font-size: Tokens.text-xs;
-                font-weight: Tokens.weight-medium;
+                font-size: Tokens.text-small;
                 color: Tokens.secondary-foreground;
-                letter-spacing: Tokens.tracking-subtitle;
+                letter-spacing: Tokens.tracking-tight;
             }
         }
         HorizontalLayout {
@@ -330,6 +328,8 @@ export component Shell inherits Rectangle {
                 label: root.nav-labels[index];
                 icon: item;
                 active: root.active == index;
+                attention: index == 3 && SettingsForm.dirty;
+                accessible-description: self.attention ? @tr("Есть несохранённые изменения") : "";
                 clicked => { root.navigate(index); }
             }
         }
@@ -367,74 +367,71 @@ export component Shell inherits Rectangle {
             }
             user-text := Text {
                 x: 48px + 1phx;
-                y: 7px;
-                height: 11px;
+                y: 3px;
+                height: 15px;
                 vertical-alignment: center;
                 text: root.username;
                 color: Tokens.neutral-100;
                 font-size: Tokens.text-small;
-                letter-spacing: Tokens.tracking-user;
+                letter-spacing: Tokens.tracking-tight;
             }
             role-text := Text {
                 x: 48px + 1phx;
-                y: 20px;
-                height: 9px;
+                y: 18px;
+                height: 15px;
                 vertical-alignment: center;
                 text: root.role;
                 color: Tokens.muted-foreground;
-                font-size: Tokens.text-xs;
-                letter-spacing: Tokens.tracking-role;
+                font-size: Tokens.text-small;
             }
         }
     }
-    Rectangle {
+    content-area := Rectangle {
         y: Tokens.header-height;
         width: parent.width;
-        height: parent.height - Tokens.header-height - Tokens.footer-height;
+        height: parent.height - Tokens.header-height - Tokens.footer-height - notice.height;
         clip: true;
         @children
-        if root.command-error != "": Rectangle {
-            x: 16px;
-            y: parent.height - self.height - 16px;
-            width: parent.width - 32px;
-            height: Math.max(48px, cmd-err-text.preferred-height + 32px);
-            background: Tokens.card;
-            border-width: 1phx;
-            border-color: #c98b8b;
-            cmd-err-text := Text {
-                x: 16px;
-                y: 16px;
-                width: parent.width - 32px - cmd-err-close.width - 16px;
-                text: root.command-error;
-                font-size: 12px;
-                color: Tokens.foreground;
-                wrap: word-wrap;
+    }
+    notice := Rectangle {
+        x: 0px;
+        y: content-area.y + content-area.height;
+        width: parent.width;
+        height: root.command-error == "" ? 0px : Math.max(56px, notice-text.preferred-height + 24px);
+        clip: true;
+        background: Tokens.card;
+        notice-text := Text {
+            x: 20px;
+            y: 0px;
+            width: Math.max(0px, notice-actions.x - self.x - 16px);
+            height: parent.height;
+            text: root.command-error;
+            font-size: Tokens.text-body;
+            color: Tokens.foreground;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-live-region: assertive;
+        }
+        notice-actions := HorizontalLayout {
+            x: parent.width - self.preferred-width - 20px;
+            y: (parent.height - self.height) / 2;
+            width: self.preferred-width;
+            height: 32px;
+            spacing: 8px;
+            if root.command-error != "" && SettingsForm.dirty && root.active != 3: FormButton {
+                text: @tr("ОТКРЫТЬ НАСТРОЙКИ");
+                compact: true;
+                primary: true;
+                clicked => { root.navigate(3); }
             }
-            cmd-err-close := ActionArea {
-                x: parent.width - self.width - 16px;
-                y: 16px;
-                width: cmd-err-close-text.preferred-width;
-                height: 18px;
+            if root.command-error != "": FormButton {
+                text: @tr("ЗАКРЫТЬ");
                 label: @tr("Закрыть");
+                compact: true;
                 clicked => { root.command-error = ""; }
-                cmd-err-close-text := Text {
-                    x: 0px;
-                    y: 0px;
-                    height: parent.height;
-                    text: @tr("Закрыть");
-                    font-size: 12px;
-                    color: parent.hovered ? Tokens.primary : Tokens.foreground;
-                    vertical-alignment: center;
-                }
-                Rectangle {
-                    x: 0px;
-                    y: parent.height - 1phx;
-                    width: parent.width;
-                    height: 1phx;
-                    background: parent.hovered ? Tokens.primary : Tokens.foreground;
-                }
             }
         }
+        Rectangle { x: 0px; y: 0px; width: parent.width; height: 2px; background: Tokens.error; }
     }
     footer := Rectangle {
         y: parent.height - Tokens.footer-height;
@@ -460,23 +457,23 @@ export component Shell inherits Rectangle {
                         text: "DEV";
                         color: Tokens.primary;
                         font-weight: Tokens.weight-medium;
-                        font-size: Tokens.text-label;
-                        letter-spacing: Tokens.tracking-footer;
+                        font-size: Tokens.text-small;
+                        letter-spacing: Tokens.tracking-tight;
                         vertical-alignment: center;
                     }
                     Text {
                         text: root.launcher-label;
                         color: version-button.hovered ? Tokens.foreground : Tokens.faint;
-                        font-size: Tokens.text-label;
+                        font-size: Tokens.text-small;
                         vertical-alignment: center;
                         font-weight: Tokens.weight-medium;
-                        letter-spacing: Tokens.tracking-footer;
+                        letter-spacing: Tokens.tracking-tight;
                     }
                     if root.update-label != "": Text {
                         text: "· " + root.update-label;
                         color: Tokens.primary;
-                        font-size: Tokens.text-label;
-                        letter-spacing: Tokens.tracking-footer;
+                        font-size: Tokens.text-small;
+                        letter-spacing: Tokens.tracking-tight;
                         vertical-alignment: center;
                         font-weight: Tokens.weight-medium;
                     }
@@ -488,53 +485,28 @@ export component Shell inherits Rectangle {
                 height: 24px;
                 vertical-alignment: center;
                 color: Tokens.faint;
-                font-size: Tokens.text-label;
-                letter-spacing: Tokens.tracking-footer;
+                font-size: Tokens.text-small;
+                letter-spacing: Tokens.tracking-tight;
             }
         }
         HorizontalLayout {
             x: parent.width - self.preferred-width - 20px;
             y: (parent.height + 1phx - self.height) / 2;
-            height: 15px;
+            height: 24px;
             spacing: 12px;
             alignment: start;
-            support-button := ActionArea {
-                label: @tr("Поддержка Blockfield в Discord");
-                width: support-text.preferred-width + 17px;
-                height: 15px;
-                clicked => { root.support(); }
-                Image {
-                    y: 2px;
-                    x: 0px;
-                    width: 11px;
-                    height: 11px;
-                    source: @image-url("../assets/icons/life-buoy.svg");
-                    colorize: support-button.hovered ? Tokens.primary : Tokens.muted-foreground;
-                    animate colorize { duration: Tokens.transition; easing: Tokens.transition-easing; }
-                    accessible-role: none;
-                }
-                support-text := Text {
-                    x: 17px;
-                    height: parent.height;
-                    text: "Discord · " + root.support-label;
-                    color: support-button.hovered ? Tokens.primary : Tokens.muted-foreground;
-                    animate color { duration: Tokens.transition; easing: Tokens.transition-easing; }
-                    font-size: Tokens.text-label;
-                    letter-spacing: Tokens.tracking-footer;
-                    vertical-alignment: center;
-                }
-            }
-            Rectangle { width: 1phx; height: 15px; Rectangle { x: 0px; y: 1.5px; height: 12px; background: Tokens.secondary; } }
+            SupportLink { text: root.support-label; clicked => { root.support(); } }
+            Rectangle { width: 1phx; height: 24px; Rectangle { x: 0px; y: 6px; height: 12px; background: Tokens.secondary; } }
             HorizontalLayout {
                 spacing: 6px;
-                Rectangle { width: 6px; height: 15px; StatusDot { x: 0px; y: 4.5px; } }
+                Rectangle { width: 6px; height: 24px; StatusDot { x: 0px; y: 9px; } }
                 Text {
                     text: root.network-label;
-                    height: 15px;
+                    height: 24px;
                     vertical-alignment: center;
                     color: Tokens.faint;
-                    font-size: Tokens.text-label;
-                    letter-spacing: Tokens.tracking-footer;
+                    font-size: Tokens.text-small;
+                    letter-spacing: Tokens.tracking-tight;
                 }
             }
         }

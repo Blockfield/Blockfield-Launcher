@@ -29,6 +29,8 @@ use tokio::runtime::Handle;
 
 use crate::{AppWindow, BattlePoint, MainData, Room, SettingsForm, bridge, runtime};
 
+const UPDATES_SCREEN: i32 = 1;
+const STATS_SCREEN: i32 = 2;
 const BACKGROUND_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 const FOCUS_PROBE_COOLDOWN: Duration = Duration::from_secs(15);
 const PING_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -203,6 +205,7 @@ pub fn fixtures_requested(args: &[String]) -> bool {
 fn initial_main_data() -> MainData {
     MainData {
         checking: true,
+        server_pending: true,
         progress: -1,
         phase: "idle".into(),
         players: "—".into(),
@@ -319,7 +322,7 @@ pub fn apply_role_outcome(app: &AppWindow, outcome: &crate::stats::StatsOutcome)
     data.can_workshop = can_workshop;
     data.can_test = can_test;
     let refused = !may_use(&data, shown_profile(app));
-    data.profile_blocked = data.profile_changing || refused || !data.profile_error.is_empty();
+    data.profile_blocked = data.profile_changing || refused;
     let should_downgrade = refused && !data.profile_changing && data.profile_error.is_empty();
     app.set_main_data(data);
     sync_footer_server_label(app);
@@ -362,7 +365,6 @@ fn run_startup(app: &AppWindow, handle: Handle) {
     app.set_show_init_error(false);
     app.set_init_error("".into());
     app.set_init_error_raw("".into());
-    app.set_init_error_details(false);
     app.set_dev_build(launcher_core::dev::is_dev_build());
     apply_dev_status(app);
     app.set_update_label("".into());
@@ -422,7 +424,6 @@ pub fn apply_init_error(app: &AppWindow, message: String) {
     app.set_show_firstrun(false);
     app.set_init_error(friendly.message.into());
     app.set_init_error_raw(friendly.raw.into());
-    app.set_init_error_details(false);
     app.set_show_init_error(true);
     // TOP has no live data without init: keep the error state populated.
     app.set_stats_board_state(1);
@@ -529,22 +530,15 @@ pub fn trigger_pack_check(
             if !silent {
                 data.checking = false;
             }
+            let recovered_from_test_off = data.test_off;
             data.test_off = test_off;
             match result {
                 Ok(version) => {
                     crate::update::apply_version_patch(&app, &version);
-                    data.checked = true;
-                    data.needs_update = version.needs_update;
-                    data.needs_setup =
-                        version.needs_update || !version.java_ok || !version.loader_ok;
-                    data.installed = version.installed_version.into();
-                    data.latest = version.remote_version.into();
-                    data.size = if version.total_size == 0 {
-                        "—".into()
-                    } else {
-                        format!("{:.1} GB", version.total_size as f64 / 1e9).into()
-                    };
-                    data.check_error = "".into();
+                    crate::main_ops::apply_version(&mut data, version);
+                    if !silent || recovered_from_test_off {
+                        data.check_error = "".into();
+                    }
                 }
                 Err(error) => {
                     data.checked = data.checked && !test_off;
@@ -552,6 +546,9 @@ pub fn trigger_pack_check(
                 }
             }
             app.set_main_data(data);
+            if !silent {
+                crate::unsaved::check_finished(&app);
+            }
             // Pack check done: a waiting invite retries now (Tauri
             // MainScreen.tsx pending-room effect).
             crate::bridge::retry_pending_join(&app);
@@ -634,10 +631,11 @@ pub fn select_profile(
         return;
     }
     form.set_blocked(true);
+    crate::unsaved::forget_waiting_launch();
     app.set_command_error("".into());
     app.set_details_view(0);
     app.set_room_index(0);
-    app.set_room_message("".into());
+    bridge::clear_room_message(app);
     // Discard any in-flight poll from the previous profile before awaiting
     // the switch.
     server_refresh_gen().fetch_add(1, Ordering::AcqRel);
@@ -679,6 +677,8 @@ pub fn select_profile(
                 data.size = "—".into();
                 data.check_error = "".into();
                 data.test_off = false;
+                data.verify_note = "".into();
+                data.server_pending = true;
                 data.launch_error = "".into();
                 data.launch_stale = false;
                 data.online = false;
@@ -715,13 +715,16 @@ pub fn select_profile(
                 form.set_error(friendly.message.clone().into());
                 form.set_raw_error(friendly.raw.into());
                 form.set_blocked(false);
-                show_profile(&app, form_profile(&app));
-                app.set_command_error(friendly.message.clone().into());
+                let kept = form_profile(&app);
+                show_profile(&app, kept);
+                if matches!(app.get_active(), UPDATES_SCREEN | STATS_SCREEN) {
+                    app.set_command_error(friendly.message.into());
+                }
 
                 let mut data = app.get_main_data();
                 data.profile_changing = false;
-                data.profile_error = friendly.message.into();
-                data.profile_blocked = true;
+                data.profile_error = error.into();
+                data.profile_blocked = !may_use(&data, kept);
                 app.set_main_data(data);
                 *pending_profile_retry()
                     .lock()
@@ -790,6 +793,7 @@ pub fn on_settings_saved(app: &AppWindow, state: Arc<LauncherAppState>, handle: 
     data.checking = true;
     data.checked = false;
     data.check_error = "".into();
+    data.verify_note = "".into();
     app.set_main_data(data);
     crate::update::invalidate_sync(app);
     trigger_pack_check(app, state.clone(), handle.clone(), false);
@@ -819,6 +823,12 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
     crate::main_ops::attach(app, state.clone(), handle.clone());
     crate::update::attach_core(app, state.clone(), handle.clone());
     crate::stats::wire_live(app, handle.clone(), state.clone());
+    let weak = app.as_weak();
+    app.on_retry_profile(move || {
+        if let Some(app) = weak.upgrade() {
+            retry_pending_profile_if_idle(&app);
+        }
+    });
     // Window-focus refresh for role + modpack version (F18), throttled so rapid
     // Alt+Tab switching does not burst repeated HTTP + disk checks.
     {
@@ -907,8 +917,7 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
             set_committed_workshop_server(settings["workshopServer"].as_str().unwrap_or_default());
             show_profile(&app, active);
             let mut data = app.get_main_data();
-            data.profile_blocked =
-                data.profile_changing || !may_use(&data, active) || !data.profile_error.is_empty();
+            data.profile_blocked = data.profile_changing || !may_use(&data, active);
             app.set_main_data(data);
             sync_footer_server_label(&app);
             // Shell avatar follows the signed-in user like Tauri's Shell block.
@@ -1097,6 +1106,7 @@ fn room_description(room: &GameRoom) -> String {
 /// Apply a lightweight TCP ping probe without clobbering rooms, region, or maintenance.
 pub fn apply_ping(app: &AppWindow, status: Result<ServerStatus, String>) {
     let mut data = app.get_main_data();
+    data.server_pending = false;
     let Ok(status) = status else {
         ping_smoother()
             .lock()
@@ -1154,6 +1164,7 @@ pub fn apply_server(app: &AppWindow, status: Result<ServerStatus, String>) {
         .row_data(app.get_room_index() as usize)
         .map(|room| room.id);
     let mut data = app.get_main_data();
+    data.server_pending = false;
     let Ok(status) = status else {
         ping_smoother()
             .lock()

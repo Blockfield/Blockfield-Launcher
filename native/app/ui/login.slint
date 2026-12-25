@@ -1,7 +1,7 @@
 import { Tokens } from "tokens.slint";
 import { GridBackdrop, TopoBackdrop } from "backdrop.slint";
-import { AuthHeader, FieldRow, FormButton, LinkButton, TextField } from "forms.slint";
-import { FormError } from "settings-inputs.slint";
+import { AuthHeader, FieldRow, LinkButton, SupportLink } from "forms.slint";
+import { FormButton, FormError, TextField } from "inputs.slint";
 import { LangPicker } from "lang.slint";
 
 // Native port of src/app/components/LoginScreen.tsx: same titles, hints,
@@ -17,6 +17,8 @@ export component LoginScreen inherits Rectangle {
     in property <string> raw-error;
     in property <bool> can-submit;
     in property <int> focus-trigger: 0;
+    in property <string> support-label;
+    callback support();
     callback submit();
     callback toggle-mode();
     callback logout();
@@ -26,7 +28,6 @@ export component LoginScreen inherits Rectangle {
     background: Tokens.background;
     TopoBackdrop { x: 0px; y: 0px; }
     GridBackdrop { x: 0px; y: 0px; intensity: 0.4; }
-    LangPicker { x: parent.width - self.width - 24px; y: 24px; }
     VerticalLayout {
         x: (parent.width - self.width) / 2;
         y: Math.max(24px, (parent.height - self.preferred-height) / 2);
@@ -36,7 +37,7 @@ export component LoginScreen inherits Rectangle {
         spacing: 16px;
         AuthHeader {
             title: root.set-password ? @tr("НОВЫЙ ПАРОЛЬ") : (root.mode == "register" ? @tr("РЕГИСТРАЦИЯ") : @tr("ВХОД"));
-            hint: root.set-password ? @tr("Аккаунт перенесён в новый лаунчер. Задай пароль, чтобы входить с других устройств.") : @tr("Войди в аккаунт Blockfield или создай новый. Никнейм станет твоим именем в игре.");
+            hint: root.set-password ? @tr("Аккаунт перенесён в новый лаунчер. Задай пароль, чтобы входить с других устройств.") : root.mode == "register" ? @tr("Никнейм станет твоим именем в игре.") : @tr("Войди в аккаунт Blockfield.");
         }
         Rectangle {
             background: Tokens.card;
@@ -51,9 +52,10 @@ export component LoginScreen inherits Rectangle {
                     icon: @image-url("../assets/icons/user-round.svg");
                     label: @tr("НИКНЕЙМ");
                     hint: @tr("3–16 латинских букв, цифр или _.");
+                    hint-error: name-field.invalid;
                     name-field := TextField {
                         width: 100%;
-                        field-label: @tr("НИКНЕЙМ");
+                        label: @tr("НИКНЕЙМ");
                         value <=> root.username;
                         invalid: root.username != "" && !root.name-valid;
                         auto-focus: !root.set-password && root.username == "";
@@ -69,7 +71,7 @@ export component LoginScreen inherits Rectangle {
                     last: true;
                     pass-field := TextField {
                         width: 100%;
-                        field-label: @tr("ПАРОЛЬ");
+                        label: @tr("ПАРОЛЬ");
                         value <=> root.password;
                         password: true;
                         auto-focus: root.set-password || root.username != "";
@@ -109,8 +111,11 @@ export component LoginScreen inherits Rectangle {
                 icon: @image-url("../assets/icons/arrow-right.svg");
                 busy: root.busy;
                 enabled: root.can-submit && !root.busy;
+                primary: true;
                 clicked => { root.submit(); }
             }
         }
     }
+    SupportLink { x: 24px; y: parent.height - self.height - 24px; text: root.support-label; clicked => { root.support(); } }
+    LangPicker { x: parent.width - self.width - 24px; y: 24px; }
 }

@@ -102,7 +102,7 @@ pub fn apply_main(app: &AppWindow, state: &str, scenario: &str) -> Result<(), St
         .into(),
         installed: if state == "error" { "..." } else { "2.75" }.into(),
         latest: if state == "error" { "..." } else { "2.75" }.into(),
-        size: if state == "error" { "—" } else { "1.0 GB" }.into(),
+        size: if state == "error" { "—" } else { "1.21 ГБ" }.into(),
         checked: state != "error",
         check_error: if state == "error" {
             "Capture fixture: manifest unavailable"
@@ -155,7 +155,6 @@ pub fn apply_main(app: &AppWindow, state: &str, scenario: &str) -> Result<(), St
         }
         "profile-error" => {
             data.can_workshop = true;
-            data.profile_blocked = true;
             data.profile_error = "Не удалось переключить профиль.".into();
         }
         "maintenance" => data.maintenance = "Плановое обслуживание".into(),
@@ -323,7 +322,7 @@ pub fn apply_settings(app: &AppWindow) -> Result<(), String> {
             .to_vec(),
     )));
     app.set_settings_title("НАСТРОЙКИ".into());
-    app.set_settings_subtitle("/ ПАРАМЕТРЫ ЛАУНЧЕРА".into());
+    app.set_settings_subtitle("ПАРАМЕТРЫ ЛАУНЧЕРА".into());
     // Fixture preview_skin is custom with empty file rows, classic model.
     app.set_skin_path("".into());
     app.set_cape_path("".into());
@@ -571,6 +570,8 @@ pub const UPDATE_SCENARIOS: &[&str] = &[
     "complete",
     "uptodate",
     "error",
+    "launch-error",
+    "cancelled",
     "running",
 ];
 
@@ -592,32 +593,20 @@ fn fixture_log(lines: &[(&str, &str, i32)]) -> ModelRc<crate::UpdateLogLine> {
 }
 
 pub fn checking_log() -> ModelRc<crate::UpdateLogLine> {
-    fixture_log(&[(
-        "12:00:01",
-        "Establishing connection to deployment server...",
-        1,
-    )])
+    fixture_log(&[("12:00:01", "Подключение к серверу обновлений…", 1)])
 }
 
 pub fn downloading_log() -> ModelRc<crate::UpdateLogLine> {
     fixture_log(&[
-        (
-            "12:00:01",
-            "Establishing connection to deployment server...",
-            1,
-        ),
-        (
-            "12:00:02",
-            "Manifest fetched: remote=2.75, installed=2.74",
-            0,
-        ),
-        ("12:00:03", "Update needed: 2.74 → 2.75", 1),
-        ("12:00:04", "Waiting for backend install tasks...", 1),
+        ("12:00:01", "Подключение к серверу обновлений…", 1),
+        ("12:00:02", "Последняя версия 2.75, установлена 2.74.", 0),
+        ("12:00:03", "Обновление: 2.74 → 2.75", 1),
+        ("12:00:04", "Подготовка к установке…", 1),
     ])
 }
 
 pub fn cancelled_log() -> ModelRc<crate::UpdateLogLine> {
-    fixture_log(&[("12:00:02", "Download cancelled by operator.", 2)])
+    fixture_log(&[("12:00:02", "Загрузка отменена.", 2)])
 }
 
 /// Pack-sync screen on nav index 1; main fixtures stay loaded so the e2e
@@ -629,9 +618,9 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
     apply_main(app, "main", "default")?;
     let mut data = crate::UpdateData {
         operation: "BLOCKFIELD".into(),
-        patch: "/ ПАТЧ 2.75".into(),
+        patch: "ПАТЧ 2.75".into(),
         description:
-            "Лаунчер скачает обновления и проверит файлы игры. Дождитесь завершения перед запуском."
+            "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском."
                 .into(),
         mirror_name: "mirror.blockfield.pro".into(),
         game_phase: "idle".into(),
@@ -646,8 +635,8 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
         "verifying" => {
             data.phase = "verifying".into();
             data.progress = 100.0;
-            data.downloaded = "1.2 ГБ".into();
-            data.total = "1.2 ГБ".into();
+            data.downloaded = "1.21 ГБ".into();
+            data.total = "1.21 ГБ".into();
             data.step0 = 2;
             data.step1 = 2;
             data.step2 = 1;
@@ -655,9 +644,9 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
         "complete" => {
             data.phase = "complete".into();
             data.progress = 100.0;
-            data.downloaded = "1.2 ГБ".into();
-            data.total = "1.2 ГБ".into();
-            data.mirror_status = "mirror.blockfield.pro".into();
+            data.downloaded = "1.21 ГБ".into();
+            data.total = "1.21 ГБ".into();
+            data.mirror_status = "ОНЛАЙН".into();
             data.step0 = 2;
             data.step1 = 2;
             data.step2 = 2;
@@ -665,8 +654,8 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
         "uptodate" => {
             data.phase = "uptodate".into();
             data.progress = 100.0;
-            data.downloaded = "1.2 ГБ".into();
-            data.total = "1.2 ГБ".into();
+            data.downloaded = "1.21 ГБ".into();
+            data.total = "1.21 ГБ".into();
             data.step0 = 2;
             data.step1 = 2;
             data.step2 = 2;
@@ -678,6 +667,27 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
             data.step0 = 2;
             data.step1 = 1;
             data.log = downloading_log();
+        }
+        "launch-error" => {
+            data.phase = "error".into();
+            data.launch_failed = true;
+            data.progress = 100.0;
+            data.error = "Не удалось запустить игру.".into();
+            data.error_raw = "Java exited with status 1".into();
+            data.mirror_status = "ОНЛАЙН".into();
+            data.step0 = 2;
+            data.step1 = 2;
+            data.step2 = 2;
+            data.step3 = 1;
+        }
+        "cancelled" => {
+            data.phase = "cancelled".into();
+            data.progress = 37.0;
+            data.mirror_status = "ОНЛАЙН".into();
+            data.error = crate::update::cancelled_message().into();
+            data.step0 = 2;
+            data.step1 = 1;
+            data.log = cancelled_log();
         }
         "running" => {
             data.phase = "downloading".into();
@@ -694,7 +704,7 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
             data.file_count = 42;
             data.current_file = "mods/blockfield-content.jar".into();
             data.downloaded = "512 МБ".into();
-            data.total = "1.2 ГБ".into();
+            data.total = "1.21 ГБ".into();
             data.remaining = "24".into();
             data.speed = "8.4 МБ/с".into();
             data.step0 = 2;

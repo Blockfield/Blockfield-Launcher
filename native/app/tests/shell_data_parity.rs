@@ -185,7 +185,7 @@ fn core_boot_has_real_version_cms_no_fixture_leaks_and_resyncs_profile() {
                     assert_eq!(app.get_chrome_title(), "CMS CHROME");
                     assert_eq!(app.get_subtitle(), "CMS SUBTITLE");
                     assert_eq!(app.get_support_label(), "CMS SUPPORT");
-                    assert_eq!(app.get_settings_subtitle(), "/ CMS PREFS");
+                    assert_eq!(app.get_settings_subtitle(), "CMS PREFS");
                     assert_eq!(
                         app.get_update_data().description,
                         "Лаунчер проверяет файлы сборки и скачивает необходимые обновления."
@@ -239,8 +239,8 @@ fn core_boot_has_real_version_cms_no_fixture_leaks_and_resyncs_profile() {
                         "failed profile switch must surface main_data.profile_error"
                     );
                     assert!(
-                        app.get_main_data().profile_blocked,
-                        "failed profile switch keeps profile_blocked until resolved"
+                        !app.get_main_data().profile_blocked,
+                        "failed profile switch must keep the previous profile playable"
                     );
                     slint::quit_event_loop().unwrap();
                 }

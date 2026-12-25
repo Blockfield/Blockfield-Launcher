@@ -45,6 +45,10 @@ fn worker_events_reach_only_the_ui_thread() {
             bytes.total_bytes_all = 100;
             bridge::apply(&app, LauncherEvent::DownloadProgress(bytes));
             assert_eq!(app.get_main_data().progress, 50);
+            *blockfield_native::main_ops::shared_pending()
+                .0
+                .lock()
+                .unwrap() = Some("room-1".to_owned());
             bridge::apply(&app, LauncherEvent::RoomPending);
             assert!(app.get_main_data().pending_room);
             bridge::apply(&app, LauncherEvent::AccountExpired);
