@@ -9,6 +9,7 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 PASS=0
+RUST_FILES='\.rs$|\.slint$|Cargo\.(toml|lock)$'
 
 # ── Staged files ────────────────────────────────────────────────────────────
 STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
@@ -37,6 +38,10 @@ has_files() {
     echo "$STAGED" | grep -qE "$1"
 }
 
+has_rust_outside_native() {
+    [ -n "$(grep -E "$RUST_FILES" <<<"$STAGED" | grep -v '^native/')" ]
+}
+
 # ── Auto-format ─────────────────────────────────────────────────────────────
 # Format the staged files with the repo's own pinned formatters and re-stage
 # them, so the checks below see the formatted tree. Unstaged work is untouched.
@@ -50,16 +55,17 @@ if [ -n "$STAGED" ]; then
 fi
 
 # ── Rust (core workspace + native launcher) ─────────────────────────────────
-if has_files '\.rs$|\.slint$|Cargo\.(toml|lock)$'; then
+if has_files "$RUST_FILES"; then
     section "Rust — core workspace & native launcher"
 
-    RUST_ENV="$(git rev-parse --show-toplevel)/scripts/rust-env.sh"
-    check_step "cargo fmt --check" "$RUST_ENV" cargo fmt --all -- --check
-    check_step "cargo clippy -- -D warnings" "$RUST_ENV" cargo clippy --workspace --all-targets -- -D warnings
-    check_step "cargo test" "$RUST_ENV" cargo test --workspace
+    if has_rust_outside_native; then
+        check_step "cargo fmt --check" just cargo fmt --all -- --check
+        check_step "cargo clippy -- -D warnings" just cargo clippy --workspace --all-targets -- -D warnings
+        check_step "cargo test" just cargo test --workspace
+    fi
     if has_files '^native/'; then
-        check_step "native cargo fmt --check" "$RUST_ENV" cargo fmt --manifest-path native/app/Cargo.toml --all -- --check
-        check_step "native cargo clippy -- -D warnings" "$RUST_ENV" cargo clippy --manifest-path native/app/Cargo.toml --all-targets -- -D warnings
+        check_step "native cargo fmt --check" just cargo fmt --manifest-path native/app/Cargo.toml --all -- --check
+        check_step "native cargo clippy -- -D warnings" just cargo clippy --manifest-path native/app/Cargo.toml --all-targets -- -D warnings
     fi
 else
     echo -e "${CYAN}⏭  Rust — no changes, skipped${NC}"
