@@ -18,6 +18,8 @@ RELEASE_ASSETS = {
     "windows-x86_64-nsis": ("blockfield-launcher_{version}_x64-setup.exe", None),
 }
 
+PLAYER_SECTION = "## Для игроков"
+
 
 def _collect_platforms(directory, version):
     base = f"https://github.com/Blockfield/Blockfield-Launcher/releases/download/launcher-v{version}/"
@@ -43,6 +45,15 @@ def _collect_platforms(directory, version):
         if bundle:
             platforms[f"{platform}-{bundle}"] = entry
     return platforms
+
+
+def player_notes(release_notes):
+    """Return the text of the player section, the only part the launcher shows."""
+    _, heading, rest = f"\n{release_notes}".partition(f"\n{PLAYER_SECTION}\n")
+    notes = rest.partition("\n## ")[0].strip()
+    if not heading or not notes:
+        raise ValueError(f"Release notes have no text under {PLAYER_SECTION!r}")
+    return notes
 
 
 def prepare(directory, version, *, notes=None, pub_date=None):
@@ -157,7 +168,7 @@ def main(argv=None):
     parser.add_argument("--notes-file", type=Path, default=None)
     parsed = parser.parse_args(args)
     notes = (
-        parsed.notes_file.read_text(encoding="utf-8").strip()
+        player_notes(parsed.notes_file.read_text(encoding="utf-8"))
         if parsed.notes_file is not None
         else None
     )
