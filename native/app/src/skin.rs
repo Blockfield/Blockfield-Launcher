@@ -481,7 +481,8 @@ pub fn attach(app: &AppWindow, activity: &Rc<Activity>) -> std::io::Result<Rc<Pr
                 let Some(app) = weak.upgrade() else {
                     return (false, 1.0);
                 };
-                let live = poll_activity.live(&app) && skin_visible(&app);
+                let on_screen = app.window().has_winit_window();
+                let live = poll_activity.live(&app) && on_screen && skin_visible(&app);
                 (live, app.window().scale_factor())
             }),
         },
