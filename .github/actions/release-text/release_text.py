@@ -56,6 +56,8 @@ ANNOUNCEMENT_LIMITS = {
     "creators": 1024,
     "compatibility": 400,
 }
+LAUNCHER_PLAYER_ITEMS = 6
+LAUNCHER_ITEM_CHARS = 120
 ANNOUNCEMENT_LISTS = ("player_changes", "bug_fixes", "creators")
 ANNOUNCEMENT_ATTEMPTS = 3
 # Проверка стиля тратит попытку; после неё нужна ещё одна, иначе выпуск уходит в текст из фактов.
@@ -1169,6 +1171,23 @@ def player_style_errors(fields):
     return errors
 
 
+def launcher_player_errors(players):
+    """Список, который помещается в окне обновления лаунчера."""
+    items = re.findall(r"(?m)^\s*[-*]\s+(.+)$", players)
+    errors = []
+    if len(items) > LAUNCHER_PLAYER_ITEMS:
+        errors.append(
+            f"«Для игроков»: пунктов {len(items)}, допустимо не больше "
+            f"{LAUNCHER_PLAYER_ITEMS}: объедини близкие, мелкие убери"
+        )
+    errors += [
+        f"«Для игроков»: пункт «{item[:60]}…» длиннее {LAUNCHER_ITEM_CHARS} знаков, сократи"
+        for item in items
+        if len(item) > LAUNCHER_ITEM_CHARS
+    ]
+    return errors
+
+
 def validate_release(obj, facts, final=False):
     """(release-notes.md, ошибки) по ответу модели. Стиль на последней попытке
     только предупреждает, как в анонсе: текст модели лучше текста из одних фактов."""
@@ -1196,6 +1215,8 @@ def validate_release(obj, facts, final=False):
     style = player_style_errors(
         {"«Кратко»": sections["brief"], "«Для игроков»": sections["players"]}
     )
+    if facts["kind"] == "launcher":
+        style += launcher_player_errors(sections["players"])
     coverage = coverage_errors(sections["players"], facts)
     if final and not errors:
         for error in style + coverage:
@@ -1599,11 +1620,12 @@ def report(gaps, outcome, version):
 STYLE = {"release": ("style.md",), "announcement": ("style.md",)}
 
 
-def system_prompt(name):
+def system_prompt(name, kind=None):
     """Промпт с общим словарём проекта: идентификаторы из кода → слова игрока."""
+    extra = ("launcher.md",) if name == "release" and kind == "launcher" else ()
     return "\n\n".join(
         (HERE / "prompts" / f).read_text(encoding="utf-8")
-        for f in (f"{name}.md", *STYLE.get(name, ()), "glossary.md")
+        for f in (f"{name}.md", *STYLE.get(name, ()), "glossary.md", *extra)
     )
 
 
@@ -1655,7 +1677,7 @@ def run_release(a):
     notes = None
     if key and a.model:
         notes = ask(
-            system_prompt("release"),
+            system_prompt("release", a.kind),
             "Факты выпуска (JSON):\n" + fit_facts(facts),
             lambda raw, final: validate_release(parse_json_object(raw), facts, final),
             a.model,
