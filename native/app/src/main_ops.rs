@@ -436,10 +436,14 @@ fn display_repaired_path(game_dir: &Path, path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+pub(crate) fn needs_setup(version: &VersionCheckResult) -> bool {
+    version.needs_update || !version.java_ok || !version.loader_ok
+}
+
 pub(crate) fn apply_version(data: &mut MainData, version: VersionCheckResult) {
     data.checked = true;
     data.needs_update = version.needs_update;
-    data.needs_setup = version.needs_update || !version.java_ok || !version.loader_ok;
+    data.needs_setup = needs_setup(&version);
     data.installed = version.installed_version.into();
     data.latest = version.remote_version.into();
     data.size = crate::units::pack_size(version.total_size).into();
@@ -448,7 +452,7 @@ pub(crate) fn apply_version(data: &mut MainData, version: VersionCheckResult) {
     }
 }
 
-fn launcher_version() -> &'static str {
+pub(crate) fn launcher_version() -> &'static str {
     // Own crate version on the native release line; keep in sync with
     // `update::launcher_version` (same value, same source).
     env!("CARGO_PKG_VERSION")

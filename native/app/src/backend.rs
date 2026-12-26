@@ -515,6 +515,7 @@ pub fn trigger_pack_check(
         if pack_check_gen().load(Ordering::Acquire) != generation {
             return;
         }
+        let ready = matches!(&result, Ok(version) if !crate::main_ops::needs_setup(version));
         let test_off = matches!(&result, Err(error) if error.contains(TEST_SERVER_OFF));
         if let Err(error) = &result {
             if silent && !test_off {
@@ -553,6 +554,12 @@ pub fn trigger_pack_check(
             // MainScreen.tsx pending-room effect).
             crate::bridge::retry_pending_join(&app);
         });
+        if ready {
+            let version = crate::main_ops::launcher_version();
+            if let Err(error) = launcher_app::ops::launch::start_ahead(&state, version).await {
+                eprintln!("start_ahead: {error}");
+            }
+        }
     });
 }
 

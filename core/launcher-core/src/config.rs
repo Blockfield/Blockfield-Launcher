@@ -81,6 +81,9 @@ pub struct LauncherConfig {
     pub post_exit_command: String,
     #[serde(default)]
     pub hide_while_playing: bool,
+    /// Load the game hidden while the launcher is open, so Play only shows it.
+    #[serde(default)]
+    pub start_ahead: bool,
     #[serde(default = "presence_enabled")]
     pub discord_presence: bool,
     /// Skip RakNet (UDP 25566) and connect to the Game proxy over TCP 25565.
@@ -139,6 +142,7 @@ impl Default for LauncherConfig {
             pre_launch_command: String::new(),
             post_exit_command: String::new(),
             hide_while_playing: false,
+            start_ahead: false,
             discord_presence: true,
             force_tcp: false,
             skin_password: String::new(),

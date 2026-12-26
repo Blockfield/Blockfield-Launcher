@@ -250,6 +250,7 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
         let spawn = handle.clone();
         spawn.spawn(async move {
             let skins = skins_base(&state).await;
+            state.game.stop_standby();
             let result = account::logout(&state.config, &state.app_data_dir, skins).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_login_busy(false);

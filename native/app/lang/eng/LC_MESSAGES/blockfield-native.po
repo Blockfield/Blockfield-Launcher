@@ -33,6 +33,9 @@ msgstr "PNG 64×64. Until you upload one, the"
 msgid "{} ГБ"
 msgstr "{} GB"
 
+msgid "«Играть» откроет игру за секунды. Пока"
+msgstr "Play opens the game in seconds. While"
+
 msgid "АДРЕС МАСТЕРСКОЙ"
 msgstr "WORKSHOP ADDRESS"
 
@@ -174,6 +177,9 @@ msgstr "UPDATE LOG"
 msgid "ЗАВЕРШЕНИЕ"
 msgstr "FINISHING"
 
+msgid "ЗАГРУЖАТЬ ИГРУ ЗАРАНЕЕ"
+msgstr "LOAD THE GAME AHEAD"
+
 msgid "ЗАГРУЖЕНО"
 msgstr "DOWNLOADED"
 
@@ -206,6 +212,9 @@ msgstr "CAPTURE POINTS"
 
 msgid "За этот период результатов ещё нет"
 msgstr "No results for this period yet"
+
+msgid "Загружать игру вместе с лаунчером"
+msgstr "Load the game along with the launcher"
 
 msgid "Загрузка обновления…"
 msgstr "Downloading the update…"
@@ -813,6 +822,9 @@ msgstr "account's skin for this nickname."
 msgid "входа в лаунчер."
 msgstr "you in to the launcher."
 
+msgid "до 4 ГБ памяти."
+msgstr "up to 4 GB of memory."
+
 msgid "доступ к строительству."
 msgstr "building access."
 
@@ -845,6 +857,9 @@ msgstr "server keeps the licensed"
 
 msgid "отдельно от основной игры."
 msgstr "apart from the main game."
+
+msgid "открыт лаунчер, она занимает"
+msgstr "the launcher is open, it uses"
 
 msgid "открытым."
 msgstr "open."

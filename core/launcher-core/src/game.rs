@@ -1,5 +1,7 @@
+use crate::standby::{GameSpec, StandbyGame};
 use crate::tr;
 use serde::Serialize;
+use std::process::Child;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -21,6 +23,7 @@ pub struct GameStatus {
 pub struct GameState {
     status: Mutex<GameStatus>,
     changed: Box<dyn Fn(GameStatus) + Send + Sync>,
+    standby: Mutex<Option<StandbyGame>>,
 }
 
 impl GameState {
@@ -31,6 +34,7 @@ impl GameState {
                 revision: 0,
             }),
             changed: Box::new(changed),
+            standby: Mutex::new(None),
         }
     }
 
@@ -62,6 +66,43 @@ impl GameState {
         status.revision += 1;
         (self.changed)(*status);
         Ok(GameSession(self.clone()))
+    }
+
+    fn swap_standby(&self, game: Option<StandbyGame>) -> Option<StandbyGame> {
+        std::mem::replace(
+            &mut *self
+                .standby
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+            game,
+        )
+    }
+
+    /// Keeps a hidden game for the next Play in place of the previous one.
+    pub fn keep_standby(&self, game: StandbyGame) {
+        if let Some(previous) = self.swap_standby(Some(game)) {
+            previous.stop();
+        }
+    }
+
+    /// Also true for a hidden game that died: it must not be started again and again.
+    pub fn has_standby(&self) -> bool {
+        self.standby
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
+
+    /// Turns the hidden game into the running one if it was started exactly as `spec` asks.
+    pub fn play_standby(&self, spec: &GameSpec) -> Option<Child> {
+        self.swap_standby(None)?.play(spec)
+    }
+
+    /// Stops the hidden game before its files or settings change.
+    pub fn stop_standby(&self) {
+        if let Some(game) = self.swap_standby(None) {
+            game.stop();
+        }
     }
 
     fn set(&self, phase: GamePhase) {

@@ -10,7 +10,7 @@ export component SettingsGeneral inherits Rectangle {
     private property <length> directory-height: 75px;
     private property <length> workshop-height: SettingsForm.data.workshop && !SettingsForm.data.test ? 90px : 0px;
     private property <length> tcp-height: SettingsForm.data.workshop || SettingsForm.data.test ? 0px : 75px;
-    height: root.account-height + root.directory-height + root.workshop-height + root.tcp-height + 90px + 75px + 90px + 75px;
+    height: root.account-height + root.directory-height + root.workshop-height + root.tcp-height + 90px + 75px + 90px + 90px + 75px;
     private property <length> account-top-y: (SettingsForm.password-open || SettingsForm.account-error != "" || SettingsForm.password-changed) ? 0px : 5px;
     SettingRow {
         x: 0px; y: 0px; width: parent.width; row-height: root.account-height;
@@ -65,7 +65,13 @@ export component SettingsGeneral inherits Rectangle {
         FormToggle { x: 0px; y: (parent.height - 25px - self.height) / 2; label: @tr("Скрывать лаунчер во время игры"); on: SettingsForm.data.hide-while-playing; toggled(value) => { SettingsForm.data.hide-while-playing = value; SettingsForm.edited(); } }
     }
     SettingRow {
-        y: root.account-height + root.directory-height + root.workshop-height + root.tcp-height + 255px; width: parent.width; row-height: 75px; last: true;
+        y: root.account-height + root.directory-height + root.workshop-height + root.tcp-height + 255px; width: parent.width; row-height: 90px;
+        icon: @image-url("../assets/icons/gamepad-2.svg"); label: @tr("ЗАГРУЖАТЬ ИГРУ ЗАРАНЕЕ");
+        hint: [@tr("«Играть» откроет игру за секунды. Пока"), @tr("открыт лаунчер, она занимает"), @tr("до 4 ГБ памяти.")];
+        FormToggle { x: 0px; y: (parent.height - 25px - self.height) / 2; label: @tr("Загружать игру вместе с лаунчером"); on: SettingsForm.data.start-ahead; toggled(value) => { SettingsForm.data.start-ahead = value; SettingsForm.edited(); } }
+    }
+    SettingRow {
+        y: root.account-height + root.directory-height + root.workshop-height + root.tcp-height + 345px; width: parent.width; row-height: 75px; last: true;
         icon: @image-url("../assets/icons/languages.svg"); label: @tr("ЯЗЫК");
         hint: [@tr("Лаунчер и игра. Игра переключится"), @tr("при следующем запуске.")];
         LangPicker { x: 0px; y: (parent.height - 25px - self.height) / 2; }

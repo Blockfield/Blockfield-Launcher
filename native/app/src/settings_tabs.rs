@@ -48,6 +48,7 @@ pub fn apply_response(app: &AppWindow, value: &serde_json::Value) {
         auto_update: value["autoUpdate"].as_bool().unwrap_or(true),
         discord_presence: value["discordPresence"].as_bool().unwrap_or(true),
         hide_while_playing: value["hideWhilePlaying"].as_bool().unwrap_or(false),
+        start_ahead: value["startAhead"].as_bool().unwrap_or(false),
         force_tcp: value["forceTcp"].as_bool().unwrap_or(false),
         pre_launch: value["preLaunchCommand"]
             .as_str()
@@ -87,6 +88,7 @@ pub fn config_from_form(data: &SettingsData) -> Result<LauncherConfig, String> {
         auto_update: data.auto_update,
         discord_presence: data.discord_presence,
         hide_while_playing: data.hide_while_playing,
+        start_ahead: data.start_ahead,
         force_tcp: data.force_tcp,
         pre_launch_command: data.pre_launch.to_string(),
         post_exit_command: data.post_exit.to_string(),
@@ -373,6 +375,7 @@ pub fn wire(app: &AppWindow, core: Core) {
                         )
                         .await
                     } else {
+                        state.game.stop_standby();
                         launcher_net::account::logout(&state.config, &state.app_data_dir, base)
                             .await
                     };

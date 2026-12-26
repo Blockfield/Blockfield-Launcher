@@ -7,4 +7,5 @@ pub mod host_env;
 pub mod i18n;
 pub mod roles;
 pub mod rooms;
+pub mod standby;
 pub mod validate;

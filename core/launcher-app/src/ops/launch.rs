@@ -24,6 +24,7 @@ use crate::rooms::PendingRoom;
 use crate::{EventSink, GameIdentity, LauncherAppState, LauncherEvent, PackState};
 use launcher_core::config::{ClientProfile, LauncherConfig};
 use launcher_core::game::GameSession;
+use launcher_core::standby::{available_memory_mb, GameSpec, StandbyGame};
 use launcher_core::tr;
 use launcher_net::pack::PackMeta;
 use std::path::{Path, PathBuf};
@@ -305,6 +306,148 @@ fn speculative_raknet_endpoint(
         return None;
     }
     Some((host, port))
+}
+
+/// Where the player is routed without asking the network: the forced or remembered TCP route,
+/// otherwise the target itself.
+fn known_route(config: &LauncherConfig, target: &str, app_data_dir: &Path) -> String {
+    if config.force_tcp {
+        return launcher_net::tcp_fallback::tcp_target_for(target)
+            .unwrap_or_else(|| target.to_owned());
+    }
+    launcher_net::tcp_fallback::resolve_target(
+        target,
+        &launcher_net::tcp_fallback::FallbackState::load(app_data_dir),
+        launcher_net::tcp_fallback::now_secs(),
+    )
+}
+
+/// The process both a normal and a hidden start run; the server goes in through the environment,
+/// so the hidden one can wait at the menu.
+fn game_spec(
+    java: &str,
+    args: Vec<String>,
+    pack: Option<&PackState>,
+    bridge_dir: &Path,
+    server: Option<&str>,
+    game_dir: &Path,
+) -> GameSpec {
+    let mut env = vec![
+        ("BLOCKFIELD_BRIDGE_DIR", bridge_dir.into()),
+        ("BLOCKFIELD_SERVER", server.unwrap_or_default().into()),
+    ];
+    if let Some(base) = pack
+        .filter(|pack| pack.profile.is_test())
+        .and_then(|pack| pack.info.pack.strip_suffix("/pack.toml"))
+    {
+        env.push(("BLOCKFIELD_PACK_URL", base.into()));
+    }
+    GameSpec {
+        java: java.to_owned(),
+        args,
+        env,
+        game_dir: game_dir.to_path_buf(),
+        pack_hash: installed_pack(game_dir).0,
+    }
+}
+
+fn game_log(game_dir: &Path) -> Result<std::fs::File, String> {
+    let log_dir = game_dir.join("logs");
+    std::fs::create_dir_all(&log_dir).map_err(|e| format!("Cannot create log directory: {e}"))?;
+    std::fs::File::create(log_dir.join("launcher-game.log"))
+        .map_err(|e| format!("Cannot create game log: {e}"))
+}
+
+/// Memory left to the system on top of the game's own limit when it is loaded ahead of time.
+const STANDBY_SPARE_MB: u64 = 2_048;
+
+fn standby_fits(ram_mb: u32, available_mb: Option<u64>) -> bool {
+    available_mb.is_some_and(|available| available >= u64::from(ram_mb) + STANDBY_SPARE_MB)
+}
+
+/// Loads the game hidden so the next Play only has to show it. Does nothing unless the player
+/// turned it on and an ordinary start would need no downloads, repairs or commands first.
+pub async fn start_ahead(state: &LauncherAppState, launcher_version: &str) -> Result<(), String> {
+    let config = state.config.read().await.clone();
+    if !config.start_ahead
+        || config.active_profile != ClientProfile::Game
+        || config.access_token.is_empty()
+        || !config.pre_launch_command.trim().is_empty()
+        || launcher_core::dev::freeze_pack()
+        || launcher_core::dev::server_override().is_some()
+        || state.game.is_busy()
+        || state.game.has_standby()
+        || !standby_fits(config.ram_mb, available_memory_mb())
+    {
+        return Ok(());
+    }
+    let config = config.validated_active()?;
+    let Some(pack) = offline_pack_for_launch(state.pack.read().await.clone(), ClientProfile::Game)
+    else {
+        return Ok(());
+    };
+    let game_dir = PathBuf::from(&config.game_dir);
+    if !pack_phase_done(
+        state.app_data_dir.clone(),
+        game_dir.clone(),
+        pack.meta.index_hash.clone(),
+    )
+    .await
+    {
+        return Ok(());
+    }
+    let (minecraft, loader) = resolve_minecraft_and_loader(Some(&pack), &game_dir);
+    if !launcher_net::minecraft::local_manifests_ready(&game_dir, &minecraft, loader.as_deref()) {
+        return Ok(());
+    }
+    let plan =
+        launcher_net::minecraft::plan_launch_dependencies(&game_dir, &minecraft, loader.as_deref())
+            .await?;
+    if plan.needs_downloads() {
+        return Ok(());
+    }
+    let events = state.events.clone();
+    let on_expired: launcher_net::account::SessionExpiredSink =
+        Arc::new(move || events(LauncherEvent::AccountExpired));
+    let identity = launcher_net::account::game_identity(
+        &state.config,
+        &state.app_data_dir,
+        pack.info.skins.clone(),
+        &on_expired,
+    )
+    .await?;
+    let server = config
+        .target(&pack.info.server)?
+        .map(|target| known_route(&config, &target, &state.app_data_dir));
+    let args = launcher_net::minecraft::build_launch_args_from_plan(
+        &plan,
+        config.ram_mb,
+        &identity,
+        None,
+        launcher_version,
+    )?;
+    let bridge_dir = config.bridge_dir(&state.app_data_dir);
+    std::fs::create_dir_all(&bridge_dir).map_err(|e| e.to_string())?;
+    let spec = game_spec(
+        &resolved_java_path(&config),
+        args,
+        Some(&pack),
+        &bridge_dir,
+        server.as_deref(),
+        &game_dir,
+    );
+    let Ok(_operation) = state.begin_operation() else {
+        return Ok(());
+    };
+    if state.game.is_busy() || state.game.has_standby() {
+        return Ok(());
+    }
+    seed_game_options(&game_dir).map_err(|e| format!("Cannot write game options: {e}"))?;
+    let game = StandbyGame::spawn(spec, game_log(&game_dir)?)
+        .map_err(|e| format!("Cannot start the game ahead of time: {e}"))?;
+    log::info!("Game started ahead of time");
+    state.game.keep_standby(game);
+    Ok(())
 }
 
 pub async fn launch_game(
@@ -618,23 +761,15 @@ async fn launch_with_identity_prefetched(
             &game_server,
             from_dev_override,
         ) {
-            if config.force_tcp {
-                if let Some(tcp) = launcher_net::tcp_fallback::tcp_target_for(&target) {
-                    quick_play = Some(tcp);
-                    via_tcp_fallback = true;
-                }
-            } else {
-                let fallback_state =
-                    launcher_net::tcp_fallback::FallbackState::load(&state.app_data_dir);
-                let now = launcher_net::tcp_fallback::now_secs();
-                let resolved =
-                    launcher_net::tcp_fallback::resolve_target(&target, &fallback_state, now);
-                if resolved != target {
-                    quick_play = Some(resolved);
-                    via_tcp_fallback = true;
-                } else if let Some((host, port)) =
-                    launcher_net::tcp_fallback::raknet_endpoint(&target)
-                {
+            let known = known_route(&config, &target, &state.app_data_dir);
+            if known != target {
+                quick_play = Some(known);
+                via_tcp_fallback = true;
+            } else if !config.force_tcp {
+                if let Some((host, port)) = launcher_net::tcp_fallback::raknet_endpoint(&target) {
+                    let fallback_state =
+                        launcher_net::tcp_fallback::FallbackState::load(&state.app_data_dir);
+                    let now = launcher_net::tcp_fallback::now_secs();
                     pending_raknet_probe = Some((target, host, port, fallback_state, now));
                 }
             }
@@ -762,7 +897,7 @@ async fn launch_with_identity_prefetched(
         &runtime_plan,
         ram_mb,
         &identity,
-        quick_play.as_deref(),
+        None,
         // Launcher crate version, passed in from the shell (core crates are 0.0.0).
         launcher_version,
     )?;
@@ -820,10 +955,6 @@ async fn launch_with_identity_prefetched(
         },
         false,
     );
-    let log_dir = game_dir_path.join("logs");
-    std::fs::create_dir_all(&log_dir).map_err(|e| format!("Cannot create log directory: {e}"))?;
-    let output = std::fs::File::create(log_dir.join("launcher-game.log"))
-        .map_err(|e| format!("Cannot create game log: {e}"))?;
     let pending_room = crate::rooms::pending_room(pending)
         .filter(|_| config.active_profile == ClientProfile::Game);
     let bridge_dir = config.bridge_dir(&state.app_data_dir);
@@ -834,24 +965,30 @@ async fn launch_with_identity_prefetched(
         let _ = std::fs::remove_file(bridge_dir.join("room-request.json"));
     }
     let _ = std::fs::remove_file(bridge_dir.join("game-presence.json"));
-    let mut command = launcher_core::host_env::command(&java);
-    if let Some(base) = pack
-        .as_ref()
-        .filter(|pack| pack.profile.is_test())
-        .and_then(|pack| pack.info.pack.strip_suffix("/pack.toml"))
-    {
-        command.env("BLOCKFIELD_PACK_URL", base);
-    }
-    let mut child = command
-        .env("BLOCKFIELD_BRIDGE_DIR", &bridge_dir)
-        .env("BLOCKFIELD_SERVER", quick_play.as_deref().unwrap_or(""))
-        .args(&args)
-        .current_dir(&game_dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(output.try_clone().map_err(|e| e.to_string())?)
-        .stderr(output)
-        .spawn()
-        .map_err(|e| format!("Failed to spawn game process: {e}"))?;
+    let spec = game_spec(
+        &java,
+        args,
+        pack.as_ref(),
+        &bridge_dir,
+        quick_play.as_deref(),
+        &game_dir_path,
+    );
+    let mut child = match state.game.play_standby(&spec) {
+        Some(child) => child,
+        None => {
+            let output = game_log(&game_dir_path)?;
+            let mut command = spec.command();
+            if let Some(server) = quick_play.as_deref() {
+                command.args(["--quickPlayMultiplayer", server]);
+            }
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(output.try_clone().map_err(|e| e.to_string())?)
+                .stderr(output)
+                .spawn()
+                .map_err(|e| format!("Failed to spawn game process: {e}"))?
+        }
+    };
     running.started();
     {
         let mut value = pending.0.lock().unwrap();
@@ -976,6 +1113,149 @@ mod tests {
                 loader: None,
             },
         }
+    }
+
+    /// A game folder with nothing to download: a version without libraries or assets and one
+    /// tracked mod with a correct hash.
+    fn write_offline_game(game_dir: &Path) {
+        let version_json = serde_json::json!({
+            "mainClass": "net.minecraft.client.main.Main",
+            "assetIndex": {"id": "test-index", "url": "https://example.com/index.json"},
+            "assets": "test-index",
+            "downloads": {"client": {"url": "https://example.com/client.jar", "size": 3}},
+            "libraries": [],
+            "arguments": {"game": ["--username", "${auth_player_name}"]},
+        });
+        let version_dir = game_dir.join("versions").join("9.9.9-test");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("9.9.9-test.json"),
+            serde_json::to_string(&version_json).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(version_dir.join("9.9.9-test.jar"), b"mc!").unwrap();
+        let index_dir = game_dir.join("assets").join("indexes");
+        std::fs::create_dir_all(&index_dir).unwrap();
+        std::fs::write(index_dir.join("test-index.json"), r#"{"objects": {}}"#).unwrap();
+
+        // The launch-time repair gate needs a verifiable pack: one tracked
+        // mod with a correct hash (same shape as install.rs's pack_phase test).
+        let mod_jar = game_dir.join("mods").join("order-mod.jar");
+        std::fs::create_dir_all(mod_jar.parent().unwrap()).unwrap();
+        std::fs::write(&mod_jar, b"order-bytes").unwrap();
+        std::fs::write(
+            game_dir.join("packwiz.json"),
+            serde_json::to_string(&serde_json::json!({ "cachedFiles": {
+                "order-mod": {
+                    "cachedLocation": "mods/order-mod.jar",
+                    "hash": {
+                        "type": "sha256",
+                        "value": launcher_net::download::Downloader::sha256_file(&mod_jar)
+                            .unwrap()
+                    }
+                }
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn play_uses_the_game_loaded_ahead_instead_of_starting_another() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = serial();
+        let _minecraft_version = EnvVar::set("BLOCKFIELD_MINECRAFT_VERSION", "9.9.9-test");
+        let root = std::env::temp_dir().join(format!("bf-start-ahead-{}", std::process::id()));
+        let game_dir = root.join("game");
+        write_offline_game(&game_dir);
+        let starts = root.join("starts.log");
+        let java = root.join("fake-java.sh");
+        std::fs::write(
+            &java,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"-version\" ]; then echo 'openjdk version \"21.0.5\"' >&2; exit 0; fi\n\
+                 echo \"start $BLOCKFIELD_STANDBY\" >> '{0}'\n\
+                 read order && echo \"order $order\" >> '{0}'\n",
+                starts.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = LauncherConfig {
+            game_dir: game_dir.to_string_lossy().to_string(),
+            java_path: java.to_string_lossy().to_string(),
+            ..LauncherConfig::default()
+        }
+        .validated_active()
+        .unwrap();
+        let state = test_state(root.join("app-data"), config.clone());
+        let identity = GameIdentity {
+            username: "AheadTest".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            access_token: "test-token".to_string(),
+        };
+        let args = launcher_net::minecraft::build_launch_args(
+            &game_dir,
+            config.ram_mb,
+            "9.9.9-test",
+            None,
+            &identity,
+            None,
+            "9.9.9-test-launcher",
+        )
+        .unwrap();
+        let spec = game_spec(
+            &resolved_java_path(&config),
+            args,
+            None,
+            &config.bridge_dir(&state.app_data_dir),
+            config.target("").unwrap().as_deref(),
+            &game_dir,
+        );
+        let game = StandbyGame::spawn(spec, game_log(&game_dir).unwrap()).unwrap();
+        state.game.keep_standby(game);
+
+        let exited = Arc::new(StdMutex::new(false));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(launch_with_identity(
+                &state,
+                &PendingRoom::default(),
+                config,
+                identity,
+                None,
+                "9.9.9-test-launcher",
+                LaunchWindow {
+                    hide: Box::new(|| {}),
+                    restore: Box::new({
+                        let exited = exited.clone();
+                        move || *exited.lock().unwrap() = true
+                    }),
+                },
+                state.game.begin().unwrap(),
+            ))
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !*exited.lock().unwrap() {
+            assert!(std::time::Instant::now() < deadline, "the game never ended");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&starts).unwrap(),
+            "start 1\norder play\n"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_game_loads_ahead_only_with_memory_to_spare() {
+        assert!(standby_fits(4_096, Some(6_144)));
+        assert!(!standby_fits(4_096, Some(6_143)));
+        assert!(!standby_fits(4_096, None));
     }
 
     #[test]
@@ -1591,46 +1871,7 @@ mod tests {
         // file resolve hits local disk, so ensure_launch_dependencies and
         // build_launch_args run with no network.
         let _minecraft_version = EnvVar::set("BLOCKFIELD_MINECRAFT_VERSION", "9.9.9-test");
-        let version_json = serde_json::json!({
-            "mainClass": "net.minecraft.client.main.Main",
-            "assetIndex": {"id": "test-index", "url": "https://example.com/index.json"},
-            "assets": "test-index",
-            "downloads": {"client": {"url": "https://example.com/client.jar", "size": 3}},
-            "libraries": [],
-            "arguments": {"game": ["--username", "${auth_player_name}"]},
-        });
-        let version_dir = game_dir.join("versions").join("9.9.9-test");
-        std::fs::create_dir_all(&version_dir).unwrap();
-        std::fs::write(
-            version_dir.join("9.9.9-test.json"),
-            serde_json::to_string(&version_json).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(version_dir.join("9.9.9-test.jar"), b"mc!").unwrap();
-        let index_dir = game_dir.join("assets").join("indexes");
-        std::fs::create_dir_all(&index_dir).unwrap();
-        std::fs::write(index_dir.join("test-index.json"), r#"{"objects": {}}"#).unwrap();
-
-        // The launch-time repair gate needs a verifiable pack: one tracked
-        // mod with a correct hash (same shape as install.rs's pack_phase test).
-        let mod_jar = game_dir.join("mods").join("order-mod.jar");
-        std::fs::create_dir_all(mod_jar.parent().unwrap()).unwrap();
-        std::fs::write(&mod_jar, b"order-bytes").unwrap();
-        std::fs::write(
-            game_dir.join("packwiz.json"),
-            serde_json::to_string(&serde_json::json!({ "cachedFiles": {
-                "order-mod": {
-                    "cachedLocation": "mods/order-mod.jar",
-                    "hash": {
-                        "type": "sha256",
-                        "value": launcher_net::download::Downloader::sha256_file(&mod_jar)
-                            .unwrap()
-                    }
-                }
-            }}))
-            .unwrap(),
-        )
-        .unwrap();
+        write_offline_game(&game_dir);
 
         // Fake java: answers -version like a real runtime (validated_active
         // runs it), otherwise records the spawn and what it could see, then

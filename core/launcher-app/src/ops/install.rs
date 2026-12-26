@@ -300,6 +300,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
     if state.game.is_busy() {
         return Err("Close the game before updating files".to_string());
     }
+    state.game.stop_standby();
     let pack = state
         .pack
         .read()
@@ -760,6 +761,7 @@ pub async fn verify_files(
     if state.game.is_busy() {
         return Err("Close the game before verifying files".to_string());
     }
+    state.game.stop_standby();
     let pack = state
         .pack
         .read()

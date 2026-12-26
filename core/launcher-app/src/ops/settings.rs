@@ -33,6 +33,7 @@ pub async fn select_profile(
                 .into(),
         );
     }
+    state.game.stop_standby();
     let mut current = state.config.write().await;
     let mut updated = current.clone();
     updated.active_profile = profile;
@@ -47,6 +48,7 @@ pub async fn select_profile(
 /// Saves the launcher language and points `options.txt` in every game folder at it.
 /// Errors are reported per step; a missing options file is seeded on first launch instead.
 pub fn save_language(state: &LauncherAppState, lang: launcher_core::i18n::Lang) -> Vec<String> {
+    state.game.stop_standby();
     let mut errors = Vec::new();
     let mut config = state.config.blocking_write();
     config.ui_lang = lang.code().into();
@@ -103,11 +105,13 @@ pub fn save_settings(
         pre_launch_command: config.pre_launch_command,
         post_exit_command: config.post_exit_command,
         hide_while_playing: config.hide_while_playing,
+        start_ahead: config.start_ahead,
         discord_presence: config.discord_presence,
         force_tcp: config.force_tcp,
         ..current.clone()
     };
     config.set_active_paths(directory, java);
+    state.game.stop_standby();
     launcher_core::config::save_config(app_data_dir, &config)?;
     *current = config;
     Ok(())
