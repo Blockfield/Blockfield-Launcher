@@ -122,6 +122,27 @@ pub fn gl_software_rasterizer() -> bool {
     is_software_gl_renderer(&format!("{} {}", info.name, info.driver_info))
 }
 
+/// Low-power adapter for offscreen rendering, or an error when the machine has none.
+pub async fn request_adapter(software: bool) -> Result<wgpu::Adapter> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12,
+        ..Default::default()
+    });
+    Ok(instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: software,
+        })
+        .await?)
+}
+
+/// True for WARP, the software rasterizer Windows offers when it has no video
+/// card. WARP can crash the whole process while compiling the skin shaders.
+pub fn is_warp(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Dx12 && info.device_type == wgpu::DeviceType::Cpu
+}
+
 /// No window, surface, timer, worker or redraw loop. Each call submits one frame
 /// and waits (at most 10 seconds) for GPU readback. Drop releases its GPU objects.
 pub struct Renderer {
@@ -155,18 +176,17 @@ impl Renderer {
         cape: Option<&Cape>,
         software: bool,
     ) -> Result<Self> {
+        Self::with_adapter(&request_adapter(software).await?, size, skin, cape).await
+    }
+
+    /// Like [`Renderer::new`], on an adapter the caller already chose.
+    pub async fn with_adapter(
+        adapter: &wgpu::Adapter,
+        size: RenderSize,
+        skin: &Skin,
+        cape: Option<&Cape>,
+    ) -> Result<Self> {
         let (width, height) = size.physical_size()?;
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12,
-            ..Default::default()
-        });
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: None,
-                force_fallback_adapter: software,
-            })
-            .await?;
         let adapter_info = adapter.get_info();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {

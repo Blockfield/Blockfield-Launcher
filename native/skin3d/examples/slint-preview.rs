@@ -88,6 +88,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }),
+            set_flat: Box::new({
+                let weak = window.as_weak();
+                move |flat| {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_flat(flat);
+                    }
+                }
+            }),
             set_error: Box::new({
                 let weak = window.as_weak();
                 move |error: SharedString| {

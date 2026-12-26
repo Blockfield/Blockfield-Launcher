@@ -2,6 +2,7 @@
 //! and README.md for the visibility, time, drag and straight-alpha RGBA contract.
 
 mod animation;
+mod flat;
 mod model;
 mod renderer;
 #[cfg(feature = "slint")]
@@ -11,6 +12,7 @@ mod slint_pacing;
 mod texture;
 
 pub use animation::{OrbitControls, WalkingPose, auto_rotate_yaw, walking_pose};
+pub use flat::flat_frame;
 pub use renderer::{Frame, RenderSize, Renderer, gl_software_rasterizer, software_adapter_only};
 pub use texture::{Cape, Model, Skin};
 

@@ -119,6 +119,7 @@ export component AppWindow inherits Window {
     in-out property <string> cape-path;
     in-out property <bool> slim: false;
     in property <image> skin-frame;
+    in property <bool> skin-flat;
     in property <string> skin-error;
     in property <string> skin-caption;
     in-out property <string> skin-message;
@@ -321,6 +322,7 @@ export component AppWindow inherits Window {
                 cape-path <=> root.cape-path;
                 slim <=> root.slim;
                 skin-frame: root.skin-frame;
+                skin-flat: root.skin-flat;
                 skin-error: root.skin-error;
                 caption: root.skin-caption;
                 skin-message <=> root.skin-message;

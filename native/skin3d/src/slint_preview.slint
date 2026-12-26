@@ -2,12 +2,13 @@ export component SkinPreview inherits Rectangle {
     width: 220px;
     height: 300px;
     in property <image> frame;
+    in property <bool> flat;
     callback drag-state(bool);
     callback drag-by(float, float);
     private property <length> last-x;
     private property <length> last-y;
     Image { source: root.frame; width: 100%; height: 100%; }
-    touch := TouchArea {
+    if !root.flat: TouchArea {
         mouse-cursor: self.pressed ? grabbing : grab;
         changed pressed => {
             root.last-x = self.mouse-x;

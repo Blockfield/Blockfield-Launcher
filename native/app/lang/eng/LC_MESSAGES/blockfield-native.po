@@ -696,6 +696,9 @@ msgstr "No matches right now. Press Play and pick a mode in the lobby: Casual or
 msgid "Синие: {}"
 msgstr "Blue: {}"
 
+msgid "Скин Minecraft, вид спереди и сзади"
+msgstr "Minecraft skin, front and back view"
+
 msgid "Скрывать лаунчер во время игры"
 msgstr "Hide the launcher while playing"
 
