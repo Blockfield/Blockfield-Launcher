@@ -55,6 +55,10 @@ builds do not enable Slint. The exact Tauri capture fixture PNGs are embedded fr
   use logical deltas and the fixed 300px height, retaining the existing OrbitControls
   behavior and pausing only auto-rotation during dragging. DPI changes recreate
   the renderer with retained controls and the new physical pixel size.
+- Without an adapter, or when the only one is WARP (the Windows software rasterizer,
+  which can crash the process while compiling the shaders), the worker composes a
+  flat front and back view on the CPU. It has no animation or drag and reaches the
+  UI only when the textures or the scale factor change.
 - Render failures retain the last frame, show an error, stop the timer and return
   a nonzero process status at exit. There is no retry loop. Close stops the timer,
   sends a worker shutdown message, and joins the worker before returning.

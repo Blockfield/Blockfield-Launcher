@@ -66,6 +66,7 @@ export component SettingsScreen inherits Rectangle {
     in-out property <string> cape-path;
     in-out property <bool> slim: false;
     in property <image> skin-frame;
+    in property <bool> skin-flat;
     in property <string> skin-error;
     in property <string> caption;
     in-out property <string> skin-message;
@@ -279,10 +280,11 @@ export component SettingsScreen inherits Rectangle {
                             x: 8px + root.edge;
                             y: 8px + root.edge;
                             frame: root.skin-frame;
+                            flat: root.skin-flat;
                             drag-state(active) => { root.drag-state(active); }
                             drag-by(dx, dy) => { root.drag-by(dx, dy); }
                             accessible-role: image;
-                            accessible-label: @tr("Анимированный скин Minecraft, вращается перетаскиванием");
+                            accessible-label: root.skin-flat ? @tr("Скин Minecraft, вид спереди и сзади") : @tr("Анимированный скин Minecraft, вращается перетаскиванием");
                         }
                         Text {
                             x: 8px + root.edge;

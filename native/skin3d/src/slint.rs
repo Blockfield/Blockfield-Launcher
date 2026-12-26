@@ -15,8 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::renderer::{is_warp, request_adapter};
 use super::slint_pacing::{ActiveClock, next_deadline, timer_delay};
-use super::{Cape, Model, RenderSize, Renderer, Skin};
+use super::{Cape, Frame, Model, RenderSize, Renderer, Skin, flat_frame};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode};
 
 pub const PREVIEW_WIDTH: u32 = 220;
@@ -36,6 +37,8 @@ pub enum ClockMode {
 /// worker only invokes `notify_frame` through `invoke_from_event_loop`.
 pub struct FrameSink {
     pub set_frame: Box<dyn Fn(Image)>,
+    /// True when the machine gets the flat picture, which cannot be rotated.
+    pub set_flat: Box<dyn Fn(bool)>,
     pub set_error: Box<dyn Fn(SharedString)>,
     pub notify_frame: Arc<dyn Fn() + Send + Sync>,
     pub poll_window: Box<dyn Fn() -> (bool, f32)>,
@@ -130,9 +133,18 @@ pub struct PreviewHost {
     failed: Cell<bool>,
     delivered: Cell<u64>,
     drag_moves: Cell<u32>,
+    shown_flat: Cell<Option<u64>>,
 }
 
-type Delivery = (u64, f64, Result<SharedPixelBuffer<Rgba8Pixel>, String>);
+enum Picture {
+    Animated(SharedPixelBuffer<Rgba8Pixel>),
+    Flat {
+        revision: u64,
+        pixels: SharedPixelBuffer<Rgba8Pixel>,
+    },
+}
+
+type Delivery = (u64, f64, Result<Picture, String>);
 
 impl PreviewHost {
     pub fn spawn(options: HostOptions) -> std::io::Result<Rc<Self>> {
@@ -161,6 +173,7 @@ impl PreviewHost {
             failed: Cell::new(false),
             delivered: Cell::new(0),
             drag_moves: Cell::new(0),
+            shown_flat: Cell::new(None),
         });
         let enabled = host.enabled.clone();
         let busy = host.busy.clone();
@@ -306,8 +319,8 @@ impl PreviewHost {
             return;
         }
         match result {
-            Ok(pixels) => {
-                (self.sink.set_frame)(Image::from_rgba8(pixels));
+            Ok(picture) => {
+                self.show(picture);
                 let index = self.delivered.get();
                 self.delivered.set(index + 1);
                 if index == 0 {
@@ -327,6 +340,17 @@ impl PreviewHost {
                 self.refresh();
             }
         }
+    }
+
+    fn show(&self, picture: Picture) {
+        let (flat, pixels) = match picture {
+            Picture::Animated(pixels) => (None, pixels),
+            Picture::Flat { revision, .. } if self.shown_flat.get() == Some(revision) => return,
+            Picture::Flat { revision, pixels } => (Some(revision), pixels),
+        };
+        self.shown_flat.set(flat);
+        (self.sink.set_flat)(flat.is_some());
+        (self.sink.set_frame)(Image::from_rgba8(pixels));
     }
 
     pub fn on_drag_state(&self, active: bool) {
@@ -363,6 +387,38 @@ impl PreviewHost {
     }
 }
 
+fn pixel_buffer(frame: &Frame) -> SharedPixelBuffer<Rgba8Pixel> {
+    SharedPixelBuffer::clone_from_slice(&frame.rgba, frame.width, frame.height)
+}
+
+enum View {
+    Spatial(Box<Renderer>),
+    Flat(SharedPixelBuffer<Rgba8Pixel>),
+}
+
+impl View {
+    fn build(size: RenderSize, skin: &Skin, cape: Option<&Cape>) -> super::Result<Self> {
+        let adapter = pollster::block_on(request_adapter(false))
+            .inspect_err(|error| eprintln!("Skin renderer: {error}; showing the flat view"))
+            .ok()
+            .filter(|adapter| !is_warp(&adapter.get_info()));
+        let Some(adapter) = adapter else {
+            println!("ADAPTER none, flat view");
+            return Ok(Self::Flat(pixel_buffer(&flat_frame(size, skin, cape)?)));
+        };
+        let renderer = pollster::block_on(Renderer::with_adapter(&adapter, size, skin, cape))?;
+        println!("ADAPTER {:?}", renderer.adapter_info());
+        Ok(Self::Spatial(Box::new(renderer)))
+    }
+
+    fn renderer(&mut self) -> Option<&mut Renderer> {
+        match self {
+            Self::Spatial(renderer) => Some(renderer),
+            Self::Flat(_) => None,
+        }
+    }
+}
+
 fn render_worker(
     receiver: mpsc::Receiver<Request>,
     output: Sender<Delivery>,
@@ -370,8 +426,9 @@ fn render_worker(
     busy: Arc<AtomicBool>,
     notify: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let mut renderer: Option<Renderer> = None;
-    let mut renderer_scale = 0.0;
+    let mut view: Option<View> = None;
+    let mut view_scale = 0.0;
+    let mut revision = 0;
     let mut current: Option<SkinSource> = None;
     let mut applied_tex = 0;
     let mut previous_time = None;
@@ -382,14 +439,14 @@ fn render_worker(
                 current = Some(source);
             }
             Request::DragState(time, active) => {
-                if let Some(renderer) = &mut renderer
+                if let Some(renderer) = view.as_mut().and_then(View::renderer)
                     && let Err(error) = renderer.controls.set_dragging(time, active)
                 {
                     eprintln!("Drag: {error}");
                 }
             }
             Request::DragBy(dx, dy) => {
-                if let Some(renderer) = &mut renderer
+                if let Some(renderer) = view.as_mut().and_then(View::renderer)
                     && let Err(error) = renderer.controls.drag_by(dx, dy, 300.0)
                 {
                     eprintln!("Drag: {error}");
@@ -406,38 +463,40 @@ fn render_worker(
                     continue;
                 }
                 let result = (|| -> super::Result<_> {
-                    if renderer.is_none() || renderer_scale != scale || tex_gen != applied_tex {
+                    if view.is_none() || view_scale != scale || tex_gen != applied_tex {
                         let (skin, cape) = decode_source(current.as_ref())?;
-                        let mut replacement = pollster::block_on(Renderer::new(
-                            RenderSize {
-                                width: PREVIEW_WIDTH,
-                                height: PREVIEW_HEIGHT,
-                                scale_factor: scale,
-                            },
-                            &skin,
-                            cape.as_ref(),
-                            false,
-                        ))?;
-                        if let Some(old) = &renderer {
-                            replacement.controls = old.controls.clone();
+                        let size = RenderSize {
+                            width: PREVIEW_WIDTH,
+                            height: PREVIEW_HEIGHT,
+                            scale_factor: scale,
+                        };
+                        let mut replacement = View::build(size, &skin, cape.as_ref())?;
+                        if let Some(old) = view.as_mut().and_then(View::renderer)
+                            && let Some(new) = replacement.renderer()
+                        {
+                            new.controls = old.controls.clone();
                         }
-                        println!("ADAPTER {:?}", replacement.adapter_info());
-                        renderer = Some(replacement);
-                        renderer_scale = scale;
+                        view = Some(replacement);
+                        view_scale = scale;
                         applied_tex = tex_gen;
+                        revision += 1;
                     }
-                    // skinview3d animates before incrementing progress; rotation uses this frame's dt.
-                    let frame = renderer.as_mut().unwrap().render_frame_with_pose_time(
-                        time,
-                        previous_time.unwrap_or(time),
-                        0.0,
-                    )?;
-                    previous_time = Some(time);
-                    Ok(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                        &frame.rgba,
-                        frame.width,
-                        frame.height,
-                    ))
+                    match view.as_mut().unwrap() {
+                        View::Flat(pixels) => Ok(Picture::Flat {
+                            revision,
+                            pixels: pixels.clone(),
+                        }),
+                        View::Spatial(renderer) => {
+                            // skinview3d animates before incrementing progress; rotation uses this frame's dt.
+                            let frame = renderer.render_frame_with_pose_time(
+                                time,
+                                previous_time.unwrap_or(time),
+                                0.0,
+                            )?;
+                            previous_time = Some(time);
+                            Ok(Picture::Animated(pixel_buffer(&frame)))
+                        }
+                    }
                 })()
                 .map_err(|error| error.to_string());
                 if !enabled.load(Ordering::SeqCst) {

@@ -468,6 +468,14 @@ pub fn attach(app: &AppWindow, activity: &Rc<Activity>) -> std::io::Result<Rc<Pr
                     }
                 }
             }),
+            set_flat: Box::new({
+                let weak = app.as_weak();
+                move |flat| {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_skin_flat(flat);
+                    }
+                }
+            }),
             set_error: Box::new({
                 let weak = app.as_weak();
                 move |error: slint::SharedString| {
