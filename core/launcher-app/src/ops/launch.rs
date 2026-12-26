@@ -27,7 +27,9 @@ use launcher_core::game::GameSession;
 use launcher_core::tr;
 use launcher_net::pack::PackMeta;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn emit_status(
     events: &EventSink,
@@ -49,9 +51,9 @@ fn minecraft_status_sink(events: &EventSink) -> launcher_net::minecraft::StatusS
     )
 }
 
-/// The smallest window seam: `hide` runs exactly where `window.hide()` runs
-/// today (only when `hide_while_playing`), `restore` runs in the exit thread
-/// exactly where `restore_hidden_launcher` runs today. The shell passes a
+/// The smallest window seam: `hide` runs once the game window appears (only
+/// when `hide_while_playing`), `restore` runs in the exit thread exactly where
+/// `restore_hidden_launcher` runs today. The shell passes a
 /// no-op `hide` when there is no main window.
 pub struct LaunchWindow {
     pub hide: Box<dyn FnOnce() + Send>,
@@ -463,6 +465,28 @@ pub async fn launch_game(
     .await
 }
 
+/// Minecraft logs this line right before it creates its window.
+const WINDOW_LOG_LINE: &str = "Backend library: LWJGL";
+const WINDOW_POLL: Duration = Duration::from_millis(200);
+/// A game that stays silent this long counts as running.
+const WINDOW_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Waits while the game loads without a window; false when it exits before showing one.
+async fn game_window_appeared(child: &mut Child, game_log: &Path) -> bool {
+    let deadline = Instant::now() + WINDOW_TIMEOUT;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return false;
+        }
+        let log = std::fs::read(game_log).unwrap_or_default();
+        if String::from_utf8_lossy(&log).contains(WINDOW_LOG_LINE) {
+            return true;
+        }
+        tokio::time::sleep(WINDOW_POLL).await;
+    }
+    true
+}
+
 /// Everything after the session check, in the exact `commands.rs` order. A
 /// separate fn (no behaviour change) so tests can drive the launch with a
 /// fabricated identity and fixtures instead of the account network.
@@ -822,8 +846,9 @@ async fn launch_with_identity_prefetched(
     );
     let log_dir = game_dir_path.join("logs");
     std::fs::create_dir_all(&log_dir).map_err(|e| format!("Cannot create log directory: {e}"))?;
-    let output = std::fs::File::create(log_dir.join("launcher-game.log"))
-        .map_err(|e| format!("Cannot create game log: {e}"))?;
+    let game_log = log_dir.join("launcher-game.log");
+    let output =
+        std::fs::File::create(&game_log).map_err(|e| format!("Cannot create game log: {e}"))?;
     let pending_room = crate::rooms::pending_room(pending)
         .filter(|_| config.active_profile == ClientProfile::Game);
     let bridge_dir = config.bridge_dir(&state.app_data_dir);
@@ -852,23 +877,25 @@ async fn launch_with_identity_prefetched(
         .stderr(output)
         .spawn()
         .map_err(|e| format!("Failed to spawn game process: {e}"))?;
-    running.started();
+    log::info!("Game process spawned (pid {})", child.id());
     {
         let mut value = pending.0.lock().unwrap();
         if *value == pending_room {
             *value = None;
         }
     }
-    if config.hide_while_playing {
-        hide();
+    if game_window_appeared(&mut child, &game_log).await {
+        running.started();
+        if config.hide_while_playing {
+            hide();
+        }
+        emit_status(
+            &state.events,
+            "launch",
+            tr!("Игра запущена", "Гру запущено", "Game is running"),
+            false,
+        );
     }
-    log::info!("Game process spawned (pid {})", child.id());
-    emit_status(
-        &state.events,
-        "launch",
-        tr!("Игра запущена", "Гру запущено", "Game is running"),
-        false,
-    );
     let events = state.events.clone();
     std::thread::spawn(move || {
         let _running = running;
@@ -1204,6 +1231,7 @@ mod tests {
                  fi\n\
                  echo \"$BLOCKFIELD_SERVER\" > '{}'\n\
                  echo spawn >> '{}'\n\
+                 echo 'Backend library: LWJGL version 3.3.3'\n\
                  i=0\n\
                  while [ ! -f '{}' ] && [ $i -lt 600 ]; do\n\
                    sleep 0.05\n\
@@ -1652,12 +1680,16 @@ mod tests {
                  else\n\
                    echo spawn-room-request-missing >> '{}'\n\
                  fi\n\
+                 sleep 0.5\n\
+                 echo window >> '{}'\n\
+                 echo '[Render thread/INFO]: Backend library: LWJGL version 3.3.3'\n\
                  i=0\n\
                  while [ ! -f '{}' ] && [ $i -lt 600 ]; do\n\
                    sleep 0.05\n\
                    i=$((i+1))\n\
                  done\n\
                  exit 0\n",
+                order_log.display(),
                 order_log.display(),
                 order_log.display(),
                 order_log.display(),
@@ -1749,7 +1781,7 @@ mod tests {
                 .filter(|line| *line == "hide")
                 .count(),
             1,
-            "hide runs exactly once, synchronously after spawn"
+            "hide runs exactly once, before launch returns"
         );
 
         // The child has started: spawn fully happened. Wait for the child's
@@ -1810,6 +1842,7 @@ mod tests {
             .collect();
         let position = |line: &str| lines.iter().position(|l| l == line).unwrap();
         assert!(position("spawn") < position("restore"), "{lines:?}");
+        assert!(position("window") < position("hide"), "{lines:?}");
         assert!(position("hide") < position("restore"), "{lines:?}");
         assert_eq!(lines.last().map(String::as_str), Some("restore"));
 
@@ -1850,6 +1883,13 @@ mod tests {
         assert!(game_dir.join("logs").join("launcher-game.log").exists());
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_game_that_dies_while_loading_never_counts_as_running() {
+        let mut child = std::process::Command::new("false").spawn().unwrap();
+        assert!(!game_window_appeared(&mut child, Path::new("/nonexistent")).await);
     }
 
     #[test]
