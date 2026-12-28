@@ -341,68 +341,76 @@ pub struct FriendlyError {
 
 /// `friendlyError(raw, context)`; `raw` is the already-stringified error.
 pub fn friendly_error(raw: &str, context: ErrorContext) -> FriendlyError {
-    let message =
-        if let Some((_, variants)) = PROFILE_ERRORS.iter().find(|(key, _)| raw.contains(*key)) {
-            pick(variants).to_owned()
-        } else if raw.contains(SESSION_EXPIRED) {
-            tr!(
-                "Сессия истекла. Войди снова.",
-                "Сесія завершилася. Увійди знову.",
-                "Session expired. Sign in again."
+    let message = if let Some((_, variants)) =
+        PROFILE_ERRORS.iter().find(|(key, _)| raw.contains(*key))
+    {
+        pick(variants).to_owned()
+    } else if raw.contains(SESSION_EXPIRED) {
+        tr!(
+            "Сессия истекла. Войди снова.",
+            "Сесія завершилася. Увійди знову.",
+            "Session expired. Sign in again."
+        )
+        .to_owned()
+    } else if raw.contains("PACK_STALE") {
+        tr!(
+            "Пак устарел. Открой «Обновления», чтобы скачать свежую сборку.",
+            "Пак застарів. Відкрий «Оновлення», щоб завантажити свіжу збірку.",
+            "The pack is out of date. Open Updates to download the new build."
+        )
+        .to_owned()
+    } else if raw.contains("PACK_REPAIR") {
+        tr!(
+            "Файлы игры повреждены. Открой «Обновления», чтобы восстановить их.",
+            "Файли гри пошкоджено. Відкрий «Оновлення», щоб відновити їх.",
+            "Game files are damaged. Open Updates to repair them."
+        )
+        .to_owned()
+    } else if raw.contains("Java runtime is not installed") {
+        tr!(
+                "Java не найдена. Открой «Обновления», чтобы установить её, или укажи свою в настройках.",
+                "Java не знайдено. Відкрий «Оновлення», щоб установити її, або вкажи свою в налаштуваннях.",
+                "Java wasn't found. Open Updates to install it, or pick your own in Settings."
             )
             .to_owned()
-        } else if raw.contains("PACK_STALE") {
-            tr!(
-                "Пак устарел. Открой «Обновления», чтобы скачать свежую сборку.",
-                "Пак застарів. Відкрий «Оновлення», щоб завантажити свіжу збірку.",
-                "The pack is out of date. Open Updates to download the new build."
+    } else if raw.contains("Drasl account server unavailable") {
+        tr!(
+            "Сервер аккаунтов недоступен. Повтори через минуту.",
+            "Сервер акаунтів недоступний. Повтори за хвилину.",
+            "The account server is unavailable. Try again in a minute."
+        )
+        .to_owned()
+    } else if context == ErrorContext::Account && raw.contains("Drasl: ") {
+        // `String.match(/Drasl: (.*)/)`: first hit, up to end of line.
+        let rest = &raw[raw.find("Drasl: ").unwrap() + "Drasl: ".len()..];
+        let drasl = rest.split(['\n', '\r']).next().unwrap_or(rest);
+        match DRASL_ERRORS
+            .iter()
+            .find(|(prefix, _)| drasl.starts_with(prefix))
+        {
+            Some((_, variants)) => pick(variants).to_owned(),
+            // Unknown server wording stays in the details, never as the message.
+            None => tr!(
+                "Сервер аккаунтов отклонил запрос. Подробности — ниже.",
+                "Сервер акаунтів відхилив запит. Деталі — нижче.",
+                "The account server rejected the request. Details below."
             )
-            .to_owned()
-        } else if raw.contains("PACK_REPAIR") {
-            tr!(
-                "Файлы игры повреждены. Открой «Обновления», чтобы восстановить их.",
-                "Файли гри пошкоджено. Відкрий «Оновлення», щоб відновити їх.",
-                "Game files are damaged. Open Updates to repair them."
-            )
-            .to_owned()
-        } else if raw.contains("Drasl account server unavailable") {
-            tr!(
-                "Сервер аккаунтов недоступен. Повтори через минуту.",
-                "Сервер акаунтів недоступний. Повтори за хвилину.",
-                "The account server is unavailable. Try again in a minute."
-            )
-            .to_owned()
-        } else if context == ErrorContext::Account && raw.contains("Drasl: ") {
-            // `String.match(/Drasl: (.*)/)`: first hit, up to end of line.
-            let rest = &raw[raw.find("Drasl: ").unwrap() + "Drasl: ".len()..];
-            let drasl = rest.split(['\n', '\r']).next().unwrap_or(rest);
-            match DRASL_ERRORS
-                .iter()
-                .find(|(prefix, _)| drasl.starts_with(prefix))
-            {
-                Some((_, variants)) => pick(variants).to_owned(),
-                // Unknown server wording stays in the details, never as the message.
-                None => tr!(
-                    "Сервер аккаунтов отклонил запрос. Подробности — ниже.",
-                    "Сервер акаунтів відхилив запит. Деталі — нижче.",
-                    "The account server rejected the request. Details below."
-                )
-                .to_owned(),
-            }
-        } else if context == ErrorContext::SettingsSave {
-            match SETTINGS_ERRORS
-                .iter()
-                .find(|(prefix, _)| raw.starts_with(prefix))
-            {
-                Some((_, variants)) => pick(variants).to_owned(),
-                None if looks_like_network_error(raw) => context.network().to_owned(),
-                None => context.fallback().to_owned(),
-            }
-        } else if looks_like_network_error(raw) {
-            context.network().to_owned()
-        } else {
-            context.fallback().to_owned()
-        };
+            .to_owned(),
+        }
+    } else if context == ErrorContext::SettingsSave {
+        match SETTINGS_ERRORS
+            .iter()
+            .find(|(prefix, _)| raw.starts_with(prefix))
+        {
+            Some((_, variants)) => pick(variants).to_owned(),
+            None if looks_like_network_error(raw) => context.network().to_owned(),
+            None => context.fallback().to_owned(),
+        }
+    } else if looks_like_network_error(raw) {
+        context.network().to_owned()
+    } else {
+        context.fallback().to_owned()
+    };
     FriendlyError {
         message,
         raw: raw.to_owned(),
@@ -424,6 +432,20 @@ mod tests {
         assert_eq!(
             repaired.message,
             "Файлы игры повреждены. Открой «Обновления», чтобы восстановить их."
+        );
+    }
+
+    #[test]
+    fn missing_java_tells_the_player_what_to_do() {
+        let _guard = crate::i18n::test_serial();
+        crate::i18n::set_current(crate::i18n::Lang::Ru);
+        let missing = friendly_error(
+            "Java runtime is not installed. Open Updates to install it or select a Java executable in Settings.",
+            ErrorContext::Launch,
+        );
+        assert_eq!(
+            missing.message,
+            "Java не найдена. Открой «Обновления», чтобы установить её, или укажи свою в настройках."
         );
     }
 
