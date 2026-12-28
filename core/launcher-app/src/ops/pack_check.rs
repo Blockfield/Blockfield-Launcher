@@ -237,6 +237,11 @@ async fn resolve_check(
         meta.index_hash.clone(),
     ));
 
+    let size_dir = game_dir.clone();
+    let size_task = tokio::task::spawn_blocking(move || {
+        launcher_net::pack_sync::installed_pack_size(&size_dir)
+    });
+
     let java = info.java_for_this_platform();
     let java_ok = java
         .as_ref()
@@ -244,6 +249,7 @@ async fn resolve_check(
 
     let loader_ok = loader_ok(&game_dir, &meta);
     let pack_done = pack_done_task.await.unwrap_or(false);
+    let (file_count, total_size) = size_task.await.unwrap_or_default();
     // A frozen dev pack must not turn "Играть" into "Обновить": the developer manages these files.
     // A same-size-corrupted pack must not look current either: the hash check
     // (cached, stats only for unchanged files) forces the update screen.
@@ -282,8 +288,8 @@ async fn resolve_check(
             installed
         },
         mirror: base,
-        file_count: 0,
-        total_size: 0,
+        file_count,
+        total_size,
         java,
         java_ok,
         loader_ok,
@@ -630,6 +636,16 @@ mod tests {
         // Valid pack: matching marker + intact files => no update.
         let ok = run(&state, info.clone(), meta.clone()).unwrap();
         assert!(!ok.needs_update);
+        assert_eq!((ok.file_count, ok.total_size), (0, 0));
+        std::fs::write(
+            game.join(launcher_net::pack_sync::PACK_STATE_FILE),
+            r#"{"schema":1,"version":"2.0.0","indexHash":"abc123","files":{
+                "mods/a.jar":{"size":14,"mtimeNs":1,"sha256":"aa","preserve":false},
+                "mods/b.jar":{"size":28,"mtimeNs":1,"sha256":"bb","preserve":false}}}"#,
+        )
+        .unwrap();
+        let sized = run(&state, info.clone(), meta.clone()).unwrap();
+        assert_eq!((sized.file_count, sized.total_size), (2, 42));
         // Missing indexed mod forces the update screen so it heals.
         std::fs::remove_file(game.join("mods/a.jar")).unwrap();
         let missing = run(&state, info.clone(), meta.clone()).unwrap();
