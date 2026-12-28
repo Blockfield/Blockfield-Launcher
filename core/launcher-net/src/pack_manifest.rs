@@ -2,7 +2,6 @@
 //! `index.toml` + `mods/*.pw.toml`, plus `mirrors.json` parsing and multi-mirror probing.
 
 use crate::chunk_delta::{parse_chunk_index, FileChunkSpec};
-use crate::download::Downloader;
 use crate::installed_files::valid_relative;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -786,9 +785,6 @@ pub fn candidate_urls_for_small_bundle(
     }
     out
 }
-
-#[allow(dead_code)]
-fn _keep_downloader_import(_: &Downloader) {}
 
 #[cfg(test)]
 mod tests {

@@ -112,12 +112,6 @@ pub fn verify_or_evict_sha1(cas_root: &Path, sha1: &str) -> bool {
     }
 }
 
-pub fn put_sha1_from_partial(cas_root: &Path, partial: &Path, sha1: &str) -> io::Result<PathBuf> {
-    let dest = sha1_object_path(cas_root, sha1)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid sha1"))?;
-    store_partial_at(partial, &dest, sha1, true)
-}
-
 /// Best-effort ingest of an already-activated verified SHA-1 runtime artifact into CAS,
 /// leaving `source` untouched.
 pub fn ingest_sha1_existing(cas_root: &Path, source: &Path, sha1: &str) -> io::Result<PathBuf> {
@@ -157,12 +151,6 @@ pub fn materialize_sha1_immutable(
     }
     crate::download::activate_partial_with_sha256(&stage, dest, sha256_for_tracking)?;
     Ok(true)
-}
-
-pub fn evict_sha1(cas_root: &Path, sha1: &str) {
-    if let Some(path) = sha1_object_path(cas_root, sha1) {
-        let _ = fs::remove_file(path);
-    }
 }
 
 fn store_partial_at(
@@ -236,13 +224,6 @@ pub fn verify_or_evict(cas_root: &Path, sha256: &str) -> bool {
     } else {
         let _ = fs::remove_file(&path);
         false
-    }
-}
-
-/// Remove a corrupt object from CAS so a subsequent sync re-downloads it cleanly.
-pub fn evict(cas_root: &Path, sha256: &str) {
-    if let Some(path) = object_path(cas_root, sha256) {
-        let _ = fs::remove_file(path);
     }
 }
 

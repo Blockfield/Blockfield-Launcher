@@ -1,5 +1,4 @@
-//! Small validators, ported from `src/lib/ram.ts`, `src/lib/username.ts` and
-//! `src/lib/game-directory.ts`. Proven equal by `tests/parity.rs`.
+//! Small validators, ported from `src/lib/ram.ts` and `src/lib/game-directory.ts`.
 
 /// `ram.ts:1` — whole GiB steps the UI may offer, capped at 32.
 pub fn ram_limit_gb(max_ram_mb: f64) -> f64 {
@@ -20,21 +19,6 @@ pub fn clamp_ram_gb(value: f64, max: f64) -> f64 {
         2.0
     };
     rounded.max(2.0).min(max)
-}
-
-/// `username.ts:5` — same rule as the backend; reuses `config::valid_username`
-/// instead of duplicating the regex (brief: do not duplicate).
-pub fn is_valid_username(name: &str) -> bool {
-    crate::config::valid_username(name.trim())
-}
-
-/// `username.ts:9` hint shown under the nickname field.
-pub fn username_hint() -> &'static str {
-    crate::tr!(
-        "Ник в Minecraft (3–16 букв, цифр или _).",
-        "Нік у Minecraft (3–16 літер, цифр або _).",
-        "Minecraft nickname (3–16 letters, digits or _)."
-    )
 }
 
 /// `game-directory.ts:4` — keep a `Blockfield` folder, else append one.
@@ -89,22 +73,5 @@ mod tests {
                 "/home/u/.games/Blockfield"
             }
         );
-    }
-
-    use crate::i18n::{set_current, test_serial, Lang};
-
-    #[test]
-    fn username_hint_follows_language() {
-        let _guard = test_serial();
-        set_current(Lang::Ru);
-        assert_eq!(username_hint(), "Ник в Minecraft (3–16 букв, цифр или _).");
-        set_current(Lang::Uk);
-        assert_eq!(username_hint(), "Нік у Minecraft (3–16 літер, цифр або _).");
-        set_current(Lang::En);
-        assert_eq!(
-            username_hint(),
-            "Minecraft nickname (3–16 letters, digits or _)."
-        );
-        set_current(Lang::Ru);
     }
 }

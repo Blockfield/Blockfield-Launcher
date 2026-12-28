@@ -139,9 +139,6 @@ pub struct ExternalInstall {
     root: PathBuf,
     existing: BTreeSet<String>,
     updates: BTreeMap<String, Write>,
-    /// Verified `(mtime_ns, size, sha256)` of tracked files before the external tool ran,
-    /// so untouched mods skip redundant SHA-256 re-hashing in `finish_pack`.
-    pre_verified: HashMap<String, (PackStat, String)>,
 }
 
 impl ExternalInstall {
@@ -153,7 +150,6 @@ impl ExternalInstall {
                 root,
                 existing: BTreeSet::new(),
                 updates: BTreeMap::new(),
-                pre_verified: HashMap::new(),
             });
         }
         let pack_files_set: BTreeSet<String> = if scope.is_empty() {
@@ -195,7 +191,6 @@ impl ExternalInstall {
                 root,
                 existing: BTreeSet::new(),
                 updates: BTreeMap::new(),
-                pre_verified: HashMap::new(),
             });
         };
 
@@ -207,7 +202,6 @@ impl ExternalInstall {
         struct PreVerifyOutcome {
             relative: String,
             eligible: bool,
-            stat_hash: Option<(PackStat, String)>,
         }
         let workers = parallel_workers(tracked.len());
         let cursor = AtomicUsize::new(0);
@@ -225,25 +219,18 @@ impl ExternalInstall {
                             break;
                         };
                         let path = root_ref.join(relative);
-                        let (eligible, stat_hash) = match fs::symlink_metadata(&path) {
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                                (true, None)
+                        let eligible = match fs::symlink_metadata(&path) {
+                            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                            Ok(metadata) => {
+                                metadata.is_file()
+                                    && !is_link(&metadata)
+                                    && Downloader::sha256_file(&path)
+                                        .is_ok_and(|actual| actual == *expected_hash)
                             }
-                            Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
-                                match Downloader::sha256_file(&path) {
-                                    Ok(actual) if actual == *expected_hash => {
-                                        let stat = stat_from_metadata(&metadata);
-                                        (true, stat.map(|st| (st, actual)))
-                                    }
-                                    _ => (false, None),
-                                }
-                            }
-                            _ => (false, None),
                         };
                         local.push(PreVerifyOutcome {
                             relative: relative.clone(),
                             eligible,
-                            stat_hash,
                         });
                     }
                     local
@@ -259,7 +246,6 @@ impl ExternalInstall {
         });
 
         let mut updates = BTreeMap::new();
-        let mut pre_verified = HashMap::new();
         {
             let mut active = ACTIVE.lock().unwrap();
             let mut files = active
@@ -268,9 +254,6 @@ impl ExternalInstall {
                 .and_then(|t| t.record.directories.get_mut(&root));
             for outcome in results {
                 if outcome.eligible {
-                    if let Some(sh) = outcome.stat_hash {
-                        pre_verified.insert(outcome.relative.clone(), sh);
-                    }
                     updates.insert(
                         outcome.relative.clone(),
                         Write(Some((root.clone(), outcome.relative))),
@@ -289,7 +272,6 @@ impl ExternalInstall {
             root,
             existing,
             updates,
-            pre_verified,
         })
     }
 
@@ -310,132 +292,6 @@ impl ExternalInstall {
             }
         }
         record_files_parallel(&self.root, to_record);
-    }
-
-    pub fn finish_pack(mut self) {
-        if !self.active {
-            return;
-        }
-        let entries = pack_files(&self.root);
-        let mut safe_dirs = HashMap::new();
-        struct PackCandidate {
-            relative: String,
-            path: PathBuf,
-            stat: PackStat,
-            hash_type: String,
-            hash_value: String,
-            pre: Option<(PackStat, String)>,
-            can_track: bool,
-        }
-        let mut candidates = Vec::with_capacity(entries.len());
-        for (relative, hash_type, hash_value) in entries {
-            let Some((path, stat)) = safe_file_stat_cached(&self.root, &relative, &mut safe_dirs)
-            else {
-                continue;
-            };
-            let can_track = if let Some(owned) = self.updates.remove(&relative) {
-                owned.0.is_some()
-            } else {
-                !self.existing.contains(&relative)
-            };
-            let pre = self.pre_verified.get(&relative).cloned();
-            candidates.push(PackCandidate {
-                relative,
-                path,
-                stat,
-                hash_type,
-                hash_value,
-                pre,
-                can_track,
-            });
-        }
-
-        let workers = parallel_workers(candidates.len());
-        let cursor = AtomicUsize::new(0);
-        let recorded: Vec<(String, String)> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let candidates_ref = &candidates;
-                let cursor_ref = &cursor;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some(cand) = candidates_ref.get(idx) else {
-                            break;
-                        };
-                        if !cand.can_track {
-                            continue;
-                        }
-                        // Fast path: untouched tracked file with matching sha256.
-                        if let Some((pre_stat, pre_sha)) = &cand.pre {
-                            if *pre_stat == cand.stat
-                                && cand.hash_type == "sha256"
-                                && pre_sha.eq_ignore_ascii_case(&cand.hash_value)
-                            {
-                                local.push((cand.relative.clone(), pre_sha.clone()));
-                                continue;
-                            }
-                        }
-                        if cand.hash_type == "sha256" {
-                            if let Ok(actual) = Downloader::sha256_file(&cand.path) {
-                                if actual.eq_ignore_ascii_case(&cand.hash_value) {
-                                    local.push((cand.relative.clone(), actual));
-                                }
-                            }
-                        } else if pack_hash_matches_typed(
-                            &cand.path,
-                            &cand.hash_type,
-                            &cand.hash_value,
-                        ) {
-                            if let Some((pre_stat, pre_sha)) = &cand.pre {
-                                if *pre_stat == cand.stat {
-                                    local.push((cand.relative.clone(), pre_sha.clone()));
-                                    continue;
-                                }
-                            }
-                            if let Ok(actual) = Downloader::sha256_file(&cand.path) {
-                                local.push((cand.relative.clone(), actual));
-                            }
-                        }
-                    }
-                    local
-                }));
-            }
-            let mut all = Vec::new();
-            for h in handles {
-                if let Ok(mut chunk) = h.join() {
-                    all.append(&mut chunk);
-                }
-            }
-            all
-        });
-
-        // Track packwiz.json itself if eligible.
-        let mut all_recorded = recorded;
-        let manifest_can_track = if let Some(owned) = self.updates.remove("packwiz.json") {
-            owned.0.is_some()
-        } else {
-            !self.existing.contains("packwiz.json")
-        };
-        if manifest_can_track {
-            if let Some(path) = safe_file(&self.root, "packwiz.json") {
-                if let Ok(hash) = Downloader::sha256_file(&path) {
-                    all_recorded.push(("packwiz.json".to_string(), hash));
-                }
-            }
-        }
-
-        if !all_recorded.is_empty() {
-            if let Some(tracking) = ACTIVE.lock().unwrap().as_mut() {
-                if tracking.root == self.root {
-                    let map = tracking.record.directories.get_mut(&self.root).unwrap();
-                    for (rel, hash) in all_recorded {
-                        map.insert(rel, hash);
-                    }
-                }
-            }
-        }
     }
 
     pub fn finish_tree(mut self, tree: &Path) -> Result<(), String> {
@@ -654,11 +510,6 @@ pub fn pack_files_valid(root: &Path, app_data: &Path) -> bool {
     checked && bad.is_empty()
 }
 
-/// Checked entries that are missing or hash-mismatched, as game-dir-relative paths.
-pub fn pack_files_bad(root: &Path, app_data: &Path) -> Vec<String> {
-    pack_check_status(root, app_data).1
-}
-
 /// Legacy `packwiz.json`-only check (never dispatches back into native state).
 pub(crate) fn legacy_pack_check_status(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
     pack_check(root, app_data)
@@ -831,98 +682,6 @@ fn pack_check(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
     (true, bad)
 }
 
-/// Deletes missing/mismatched checked files and drops their `packwiz.json`
-/// entries, so the installer downloads them again instead of trusting its
-/// stale hashes and reporting "already up to date". Returns the removed
-/// game-dir-relative paths plus the ones whose removal failed: a failed
-/// entry stays in the manifest so the next check still fails instead of
-/// reporting success with a damaged file. Game-mutable files are never touched.
-pub fn drop_bad_pack_files(root: &Path, app_data: &Path) -> (Vec<String>, Vec<String>) {
-    let bad = pack_files_bad(root, app_data);
-    drop_given_bad_pack_files(root, &bad)
-}
-
-pub fn drop_given_bad_pack_files(root: &Path, bad: &[String]) -> (Vec<String>, Vec<String>) {
-    if bad.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let mut removed = Vec::new();
-    let mut failed = Vec::new();
-    for relative in bad {
-        // Deleted through the same guard as the check: symlinks and escapes
-        // are never followed or removed.
-        if let Some(path) = safe_file(&root, relative) {
-            if let Err(error) = fs::remove_file(&path) {
-                log::error!("Cannot remove damaged pack file {relative}: {error}");
-                failed.push(relative.clone());
-                continue;
-            }
-        } else if truly_absent(&root, relative) {
-            // Nothing on disk: no removal needed, the entry can go.
-        } else {
-            // Any blocker (symlink, special file, non-dir parent, directory)
-            // stays on disk: keep the entry so the next check still fails.
-            log::error!("Cannot remove damaged pack file {relative}: blocked, entry kept");
-            failed.push(relative.clone());
-            continue;
-        }
-        removed.push(relative.clone());
-    }
-    let doomed: BTreeSet<&str> = removed.iter().map(String::as_str).collect();
-    let manifest = root.join("packwiz.json");
-    if let Ok(data) = fs::read(&manifest) {
-        if let Ok(mut json) = serde_json::from_slice::<serde_json::Value>(&data) {
-            if let Some(files) = json.get_mut("cachedFiles").and_then(|v| v.as_object_mut()) {
-                files.retain(|_, entry| {
-                    entry
-                        .get("cachedLocation")
-                        .and_then(serde_json::Value::as_str)
-                        .is_none_or(|path| !doomed.contains(path))
-                });
-                let _ = fs::write(&manifest, serde_json::to_vec(&json).unwrap_or_default());
-            }
-        }
-    }
-    (removed, failed)
-}
-
-/// True when nothing stands at `relative`: lstat reports NotFound while every
-/// parent is a real directory (no symlinks, no files). Anything else — a
-/// symlink, special file, non-directory parent or directory at the path — is
-/// a blocker that stays on disk, so the entry must stay too.
-fn truly_absent(root: &Path, relative: &str) -> bool {
-    if !valid_relative(relative) {
-        return false;
-    }
-    let mut full = root.to_path_buf();
-    for part in relative.split('/') {
-        full.push(part);
-    }
-    // lstat only: never follow a link, and only NotFound means absent.
-    if !matches!(
-        fs::symlink_metadata(&full).map(|_| ()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    ) {
-        return false;
-    }
-    let mut parent = root.to_path_buf();
-    let mut parts = relative.split('/').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            break;
-        }
-        parent.push(part);
-        let Ok(metadata) = fs::symlink_metadata(&parent) else {
-            return false;
-        };
-        if is_link(&metadata) || !metadata.is_dir() {
-            return false;
-        }
-    }
-    true
-}
-
 fn record_file_with_hash(root: &Path, relative: &str, precomputed_sha256: Option<&str>) {
     let Some(path) = safe_file(root, relative) else {
         return;
@@ -944,26 +703,6 @@ fn record_file_with_hash(root: &Path, relative: &str, precomputed_sha256: Option
                 .get_mut(root)
                 .unwrap()
                 .insert(relative.into(), hash);
-        }
-    }
-}
-
-pub fn cleanup_partials(root: &Path) {
-    let Ok(root) = root.canonicalize() else {
-        return;
-    };
-    let active = ACTIVE.lock().unwrap();
-    let Some(files) = active
-        .as_ref()
-        .and_then(|tracking| tracking.record.directories.get(&root))
-    else {
-        return;
-    };
-    for (relative, expected) in files.iter().filter(|(path, _)| path.ends_with(".part")) {
-        if let Some(path) = safe_file(&root, relative) {
-            if Downloader::sha256_file(&path).is_ok_and(|hash| hash == *expected) {
-                let _ = fs::remove_file(path);
-            }
         }
     }
 }
@@ -1435,142 +1174,21 @@ mod tests {
         {
             let _session = begin(&data, &root).unwrap();
             write(&modified, b"repaired by installer").unwrap();
-            let pack = ExternalInstall::new(&root, "").unwrap();
-            let new_mod = root.join("mods/new.jar");
-            let mismatch = root.join("mods/mismatch.jar");
-            fs::write(&new_mod, b"pack download").unwrap();
-            fs::write(&mismatch, b"manual copy during installation").unwrap();
-            fs::write(root.join("packwiz.json"), serde_json::to_vec(&serde_json::json!({
-                "cachedFiles": {
-                    "mods/new.pw.toml": {
-                        "cachedLocation": "mods/new.jar",
-                        "linkedFileHash": { "type": "sha256", "value": Downloader::sha256_file(&new_mod).unwrap() }
-                    },
-                    "mods/manual.jar": {
-                        "cachedLocation": "mods/manual.jar",
-                        "hash": { "type": "sha256", "value": Downloader::sha256_file(&manual).unwrap() }
-                    },
-                    "mods/mismatch.jar": {
-                        "cachedLocation": "mods/mismatch.jar",
-                        "hash": { "type": "sha256", "value": "00".repeat(32) }
-                    }
-                }
-            })).unwrap()).unwrap();
-            pack.finish_pack();
             let java = ExternalInstall::new(&root, "java").unwrap();
             fs::create_dir_all(root.join("java/bin")).unwrap();
             fs::write(root.join("java/bin/java.exe"), b"runtime").unwrap();
             java.finish_tree(&root.join("java")).unwrap();
-            write(&root.join("owned.part"), b"partial download").unwrap();
-            fs::write(root.join("manual.part"), b"user data").unwrap();
-            cleanup_partials(&root);
-            assert!(!root.join("owned.part").exists());
-            assert!(root.join("manual.part").is_file());
         }
         let record = load(&data.join(RECORD)).unwrap();
         clean_downloads(&record).unwrap();
         assert!(!automatic.exists());
-        assert!(!root.join("mods/new.jar").exists());
         assert!(!root.join("java").exists());
         assert!(manual.is_file());
         assert!(modified.is_file());
-        assert!(root.join("mods/mismatch.jar").is_file());
-        assert!(root.join("manual.part").is_file());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn heal_keeps_index_entry_when_removal_fails() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("game");
-        let data = temp.path().join("app-data");
-        fs::create_dir_all(root.join("mods")).unwrap();
-        let bad = root.join("mods/bad.jar");
-        fs::write(&bad, b"correct-bytes!").unwrap();
-        fs::write(
-            root.join("packwiz.json"),
-            serde_json::to_vec(&serde_json::json!({ "cachedFiles": {
-                "mods/bad.pw.toml": {
-                    "cachedLocation": "mods/bad.jar",
-                    "hash": { "type": "sha256", "value": Downloader::sha256_file(&bad).unwrap() }
-                }
-            }}))
-            .unwrap(),
-        )
-        .unwrap();
-        fs::write(&bad, b"corrupt-bytes!").unwrap();
-        // Read-only parent: removal fails, the manifest stays writable.
-        let mods = root.join("mods");
-        fs::set_permissions(&mods, fs::Permissions::from_mode(0o555)).unwrap();
-        let (removed, failed) = drop_bad_pack_files(&root, &data);
-        fs::set_permissions(&mods, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(removed.is_empty());
-        assert_eq!(failed, ["mods/bad.jar".to_string()]);
-        // The entry must stay so the next check still fails instead of
-        // reporting success with the damaged file on disk.
-        assert!(bad.is_file());
-        let index: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("packwiz.json")).unwrap()).unwrap();
-        assert!(index["cachedFiles"]
-            .as_object()
-            .unwrap()
-            .values()
-            .any(|file| file["cachedLocation"] == "mods/bad.jar"));
-        assert!(!pack_files_valid(&root, &data));
     }
 
     #[test]
-    fn heal_removes_bad_files_and_drops_their_index_entries() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("game");
-        let data = temp.path().join("app-data");
-        fs::create_dir_all(root.join("mods")).unwrap();
-        fs::create_dir_all(root.join("config")).unwrap();
-        let good = root.join("mods/good.jar");
-        let bad = root.join("mods/bad.jar");
-        let config = root.join("config/edited.yaml");
-        fs::write(&good, b"correct-bytes!").unwrap();
-        fs::write(&bad, b"correct-bytes!").unwrap();
-        fs::write(&config, b"installed-defaults").unwrap();
-        let entry = |path: &Path| {
-            serde_json::json!({
-                "cachedLocation": path.strip_prefix(&root).unwrap().to_str().unwrap().replace('\\', "/"),
-                "hash": { "type": "sha256", "value": Downloader::sha256_file(path).unwrap() }
-            })
-        };
-        fs::write(
-            root.join("packwiz.json"),
-            serde_json::to_vec(&serde_json::json!({ "cachedFiles": {
-                "mods/good.pw.toml": entry(&good),
-                "mods/bad.pw.toml": entry(&bad),
-                "config/edited.pw.toml": entry(&config),
-            }}))
-            .unwrap(),
-        )
-        .unwrap();
-        // Same-size corruption plus a game-mutable edit: only the mod is bad.
-        fs::write(&bad, b"corrupt-bytes!").unwrap();
-        fs::write(&config, b"rewritten-by-mod").unwrap();
-        let (removed, failed) = drop_bad_pack_files(&root, &data);
-        assert!(failed.is_empty());
-        assert_eq!(removed, ["mods/bad.jar".to_string()]);
-        assert!(!bad.exists());
-        assert!(good.is_file());
-        assert_eq!(fs::read(&config).unwrap(), b"rewritten-by-mod");
-        let index: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("packwiz.json")).unwrap()).unwrap();
-        let files = index["cachedFiles"].as_object().unwrap();
-        assert!(!files
-            .values()
-            .any(|file| file["cachedLocation"] == "mods/bad.jar"));
-        assert_eq!(files.len(), 2);
-        // With the bad entry gone the check passes on the surviving files.
-        assert!(pack_files_valid(&root, &data));
-    }
-
-    #[test]
-    fn heal_keeps_index_entry_when_directory_blocks_file() {
+    fn pack_check_fails_when_directory_blocks_file() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("game");
         let data = temp.path().join("app-data");
@@ -1588,25 +1206,11 @@ mod tests {
         )
         .unwrap();
         assert!(!pack_files_valid(&root, &data));
-        let (removed, failed) = drop_bad_pack_files(&root, &data);
-        assert!(removed.is_empty());
-        assert_eq!(failed, ["mods/bad.jar".to_string()]);
-        // The directory cannot be removed here: the entry must stay so the
-        // next check still fails instead of forgetting the blocked file.
-        assert!(root.join("mods/bad.jar").is_dir());
-        let index: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("packwiz.json")).unwrap()).unwrap();
-        assert!(index["cachedFiles"]
-            .as_object()
-            .unwrap()
-            .values()
-            .any(|file| file["cachedLocation"] == "mods/bad.jar"));
-        assert!(!pack_files_valid(&root, &data));
     }
 
     #[cfg(unix)]
     #[test]
-    fn heal_keeps_index_entry_when_symlink_blocks_file() {
+    fn pack_check_fails_when_symlink_blocks_file() {
         use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("game");
@@ -1627,23 +1231,11 @@ mod tests {
         )
         .unwrap();
         assert!(!pack_files_valid(&root, &data));
-        let (removed, failed) = drop_bad_pack_files(&root, &data);
-        assert!(removed.is_empty());
-        assert_eq!(failed, ["mods/bad.jar".to_string()]);
-        // Never delete or follow the link: it stays, the target is intact,
-        // the entry stays so the next check still fails.
-        assert!(fs::symlink_metadata(root.join("mods/bad.jar"))
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(fs::read(&target).unwrap(), b"target-bytes!");
-        assert!(index_keeps(&root, "mods/bad.jar"));
-        assert!(!pack_files_valid(&root, &data));
     }
 
     #[cfg(unix)]
     #[test]
-    fn heal_keeps_index_entry_when_parent_is_symlink() {
+    fn pack_check_fails_when_parent_is_symlink() {
         use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("game");
@@ -1665,20 +1257,11 @@ mod tests {
         )
         .unwrap();
         assert!(!pack_files_valid(&root, &data));
-        let (removed, failed) = drop_bad_pack_files(&root, &data);
-        assert!(removed.is_empty());
-        assert_eq!(failed, ["mods/bad.jar".to_string()]);
-        assert!(fs::symlink_metadata(root.join("mods"))
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert!(index_keeps(&root, "mods/bad.jar"));
-        assert!(!pack_files_valid(&root, &data));
     }
 
     #[cfg(unix)]
     #[test]
-    fn heal_keeps_index_entry_when_parent_is_file() {
+    fn pack_check_fails_when_parent_is_file() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("game");
         let data = temp.path().join("app-data");
@@ -1696,24 +1279,6 @@ mod tests {
         )
         .unwrap();
         assert!(!pack_files_valid(&root, &data));
-        let (removed, failed) = drop_bad_pack_files(&root, &data);
-        assert!(removed.is_empty());
-        assert_eq!(failed, ["mods/bad.jar".to_string()]);
-        assert_eq!(fs::read(root.join("mods")).unwrap(), b"not-a-directory");
-        assert!(index_keeps(&root, "mods/bad.jar"));
-        assert!(!pack_files_valid(&root, &data));
-    }
-
-    #[cfg(test)]
-    #[cfg(unix)]
-    fn index_keeps(root: &Path, location: &str) -> bool {
-        let index: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("packwiz.json")).unwrap()).unwrap();
-        index["cachedFiles"]
-            .as_object()
-            .unwrap()
-            .values()
-            .any(|file| file["cachedLocation"] == location)
     }
 
     #[test]

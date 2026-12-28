@@ -27,6 +27,7 @@ fn desktop_file_name() -> &'static str {
 
 /// Escape string-value control characters (`\\`, `\n`, `\t`, `\r`) per the
 /// desktop-entry spec so a value never breaks the `Key=Value` line.
+#[cfg(any(target_os = "linux", test))]
 fn escape_desktop_value(raw: &str) -> String {
     let mut value = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -47,6 +48,7 @@ fn escape_desktop_value(raw: &str) -> String {
 /// string-value layer, where every backslash from the first layer is doubled
 /// (value escapes are applied first on decode). Field codes (`%U` etc.) are
 /// appended by the caller, never quoted here.
+#[cfg(any(target_os = "linux", test))]
 fn quote_exec_arg(arg: &str) -> String {
     let mut quoted = String::with_capacity(arg.len() + 2);
     quoted.push('"');
@@ -67,6 +69,7 @@ fn quote_exec_arg(arg: &str) -> String {
 /// Prefer a sibling `icon.png` (user install via `install-linux.sh`),
 /// otherwise fall back to the themed `blockfield-launcher` icon installed by
 /// the `.deb` package.
+#[cfg(any(target_os = "linux", test))]
 fn desktop_icon(exec: &str) -> String {
     if let Some(icon) = std::path::Path::new(exec)
         .parent()
@@ -76,29 +79,6 @@ fn desktop_icon(exec: &str) -> String {
         return escape_desktop_value(&icon.to_string_lossy());
     }
     "blockfield-launcher".to_string()
-}
-
-/// Linux desktop entry: `Exec` is the current binary, `%U` receives the URL.
-pub fn desktop_entry(exec: &str) -> String {
-    let quoted = quote_exec_arg(exec);
-    let icon = desktop_icon(exec);
-    let mime = schemes()
-        .iter()
-        .map(|scheme| format!("x-scheme-handler/{scheme}"))
-        .collect::<Vec<_>>()
-        .join(";");
-    format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Name=Blockfield Launcher\n\
-         Comment=Blockfield game launcher\n\
-         Exec={quoted} %U\n\
-         Icon={icon}\n\
-         Terminal=false\n\
-         Categories=Game;\n\
-         StartupWMClass=blockfield-launcher\n\
-         MimeType={mime};\n"
-    )
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -495,9 +475,9 @@ mod tests {
     }
 
     #[test]
-    fn desktop_entry_advertises_both_handlers() {
+    fn handler_entry_advertises_both_handlers() {
         assert_eq!(desktop_file_name(), "blockfield-launcher.desktop");
-        let entry = desktop_entry("/opt/blockfield/blockfield-launcher");
+        let entry = handler_entry("/opt/blockfield/blockfield-launcher", true);
         assert!(entry.contains("Exec=\"/opt/blockfield/blockfield-launcher\" %U\n"));
         assert!(entry.contains("Icon=blockfield-launcher\n"));
         assert!(entry.contains("StartupWMClass=blockfield-launcher\n"));
@@ -515,14 +495,14 @@ mod tests {
     }
 
     #[test]
-    fn desktop_entry_uses_sibling_icon_and_matches_packaged_entry() {
+    fn handler_entry_uses_sibling_icon_and_matches_packaged_entry() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("blockfield-launcher");
         let icon = dir.path().join("icon.png");
         std::fs::write(&exe, b"elf").unwrap();
         std::fs::write(&icon, b"png").unwrap();
 
-        let entry = desktop_entry(&exe.to_string_lossy());
+        let entry = handler_entry(&exe.to_string_lossy(), true);
         assert!(entry.contains(&format!(
             "Icon={}\n",
             escape_desktop_value(&icon.to_string_lossy())
@@ -553,9 +533,9 @@ mod tests {
     }
 
     #[test]
-    fn desktop_entry_quotes_exec_per_spec() {
+    fn handler_entry_quotes_exec_per_spec() {
         let line = |exec: &str| {
-            desktop_entry(exec)
+            handler_entry(exec, true)
                 .lines()
                 .find_map(|line| line.strip_prefix("Exec="))
                 .unwrap()
@@ -629,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_entry_exec_round_trips_reserved_chars() {
+    fn handler_entry_exec_round_trips_reserved_chars() {
         for path in [
             "/opt/blockfield/launcher",
             "/opt/dir with spaces/launcher",
@@ -638,7 +618,7 @@ mod tests {
             "/tmp/`back`-$quote\"-\\-%",
             "/home/u/new\nline/\ttab\r/launcher",
         ] {
-            let entry = desktop_entry(path);
+            let entry = handler_entry(path, true);
             assert!(
                 entry.lines().filter(|l| l.starts_with("Exec=")).count() == 1
                     && !entry.contains("\nline"),

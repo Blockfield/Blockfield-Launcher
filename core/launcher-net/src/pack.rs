@@ -321,7 +321,8 @@ impl HostHealth {
         }
     }
 
-    pub fn with_cooldown(cooldown: Duration) -> Self {
+    #[cfg(test)]
+    fn with_cooldown(cooldown: Duration) -> Self {
         Self {
             last_failure: Mutex::new(HashMap::new()),
             cooldown,
@@ -627,47 +628,6 @@ pub async fn fetch_launcher_and_pack_with(
         .contains(&answered_url.as_str())
         .then_some(answered_url);
     Ok((info, meta, resolved_pack_source))
-}
-
-/// Fetch `pack.toml` metadata for a `LauncherInfo` using the shared
-/// `HostHealth` and failover clients.
-pub async fn fetch_pack_meta_for(info: &LauncherInfo) -> Result<PackMeta, String> {
-    let sources = info.pack_sources();
-    fetch_pack_meta_with_sources(
-        &sources,
-        default_health(),
-        primary_failover_client(),
-        fallback_client(),
-    )
-    .await
-}
-
-/// Pack-metadata fetch over primary + `packMirrors` (+ GitHub as the final
-/// fallback). Callers with a `LauncherInfo` pass `&info.pack_sources()`.
-pub async fn fetch_pack_meta_with_sources(
-    sources: &[&str],
-    health: &HostHealth,
-    primary_client: &reqwest::Client,
-    fallback_client: &reqwest::Client,
-) -> Result<PackMeta, String> {
-    let github = sources
-        .first()
-        .and_then(|first| github_manifest_fallback(first));
-    let mut candidates: Vec<&str> = sources.to_vec();
-    if let Some(github) = github.as_deref() {
-        if !candidates.contains(&github) {
-            candidates.push(github);
-        }
-    }
-    fetch_parsed_with_candidates(
-        &candidates,
-        health,
-        primary_client,
-        fallback_client,
-        parse_pack_toml,
-    )
-    .await
-    .map(|(_, meta)| meta)
 }
 
 /// Resolve the first reachable `pack.toml` URL and parsed metadata from

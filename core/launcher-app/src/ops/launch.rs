@@ -698,7 +698,7 @@ async fn launch_with_identity_prefetched(
                 plan
             } else {
                 // A profile truncated by a killed update must heal here, not die in
-                // build_launch_args with a parse error (#68).
+                // build_launch_args_from_plan with a parse error (#68).
                 if let Some((minecraft, loader)) = pack.as_ref().and_then(|pack| {
                     pack.meta
                         .loader
@@ -1617,7 +1617,7 @@ mod tests {
 
         // A version fixture with no libraries/assets to fetch: every runtime
         // file resolve hits local disk, so ensure_launch_dependencies and
-        // build_launch_args run with no network.
+        // build_launch_args_from_plan run with no network.
         let _minecraft_version = EnvVar::set("BLOCKFIELD_MINECRAFT_VERSION", "9.9.9-test");
         let version_json = serde_json::json!({
             "mainClass": "net.minecraft.client.main.Main",

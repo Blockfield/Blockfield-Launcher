@@ -1,36 +1,11 @@
 //! Pure display formatters ported 1:1 from the frontend TypeScript.
 //!
-//! Sources (base b4583ca): `UpdateScreen.tsx:43-66` (`formatSpeed`,
-//! `formatMirror`, `formatBytes`), `stats.ts:164-180`, `game-state.ts:66`.
-//! Proven equal by `tests/parity.rs` over JSON fixtures recorded from the TS.
-
-use crate::tr;
+//! Source (base b4583ca): `stats.ts:164-180`.
 
 /// `Math.round`: ties go up (toward +inf). `f64::round` goes away from zero,
 /// which differs for negative ties, so spell out the JS semantics.
 pub(crate) fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
-}
-
-/// `Number.prototype.toFixed`: round half away from zero on the binary value
-/// (verified against Node 26, incl. `"-0"` for negative values rounding to
-/// zero), then pad with trailing zeros. Non-finite inputs use the JS spellings.
-fn js_to_fixed(value: f64, digits: usize) -> String {
-    if value.is_nan() {
-        return "NaN".to_owned();
-    }
-    if value.is_infinite() {
-        return if value.is_sign_positive() {
-            "Infinity".to_owned()
-        } else {
-            "-Infinity".to_owned()
-        };
-    }
-    // f64 arithmetic matches the JS doubles exactly; UI magnitudes stay far
-    // below 2^53 where integer precision would go.
-    let factor = 10f64.powi(digits as i32);
-    let rounded = ((value.abs() * factor + 0.5).floor() / factor).copysign(value);
-    format!("{rounded:.digits$}")
 }
 
 /// `String(n)`: shortest round-trip, plain notation below 1e21, `-0` as `"0"`.
@@ -42,60 +17,6 @@ fn js_num_string(value: f64) -> String {
         return format!("{}", value as i128);
     }
     format!("{value}")
-}
-
-/// `UpdateScreen.tsx:44` — bytes/sec as `"123 B/s"`, `"1.5 KB/s"`, `"2.4 MB/s"`.
-pub fn format_speed(bytes_per_sec: f64) -> String {
-    if bytes_per_sec < 1024.0 {
-        return format!("{} B/s", js_num_string(js_round(bytes_per_sec)));
-    }
-    if bytes_per_sec < 1024.0 * 1024.0 {
-        return format!("{} KB/s", js_to_fixed(bytes_per_sec / 1024.0, 1));
-    }
-    format!("{} MB/s", js_to_fixed(bytes_per_sec / (1024.0 * 1024.0), 1))
-}
-
-/// `UpdateScreen.tsx:50` — host of a mirror URL, or the input/`"—"` when unset.
-pub fn format_mirror(url: &str) -> String {
-    match url::Url::parse(url) {
-        Ok(parsed) => match parsed.host_str() {
-            Some(host) => match parsed.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_owned(),
-            },
-            None => {
-                if url.is_empty() {
-                    "—".to_owned()
-                } else {
-                    url.to_owned()
-                }
-            }
-        },
-        Err(_) => {
-            if url.is_empty() {
-                "—".to_owned()
-            } else {
-                url.to_owned()
-            }
-        }
-    }
-}
-
-/// `UpdateScreen.tsx:59` — bytes as `"512 B"`, `"1024 KB"`, `"1.5 MB"`, `"1.50 GB"`.
-pub fn format_bytes(bytes: f64) -> String {
-    if !bytes.is_finite() || bytes < 0.0 {
-        return "—".to_owned();
-    }
-    if bytes < 1024.0 {
-        return format!("{} B", js_num_string(bytes));
-    }
-    if bytes < 1024.0 * 1024.0 {
-        return format!("{} KB", js_to_fixed(bytes / 1024.0, 0));
-    }
-    if bytes < 1024.0 * 1024.0 * 1024.0 {
-        return format!("{} MB", js_to_fixed(bytes / (1024.0 * 1024.0), 1));
-    }
-    format!("{} GB", js_to_fixed(bytes / (1024.0 * 1024.0 * 1024.0), 2))
 }
 
 /// MMR value behind `stats.ts` formatters (`ratedCampaigns` is display-irrelevant).
@@ -174,19 +95,6 @@ pub fn format_stats_time(ms: i64, tz_offset_minutes: i32) -> String {
         day_ms / 3_600_000,
         (day_ms / 60_000) % 60
     )
-}
-
-/// `game-state.ts:66` — Russian play-button/phase label. `None` for phases the
-/// TS union cannot hold.
-pub fn game_state_label(phase: &str) -> Option<&'static str> {
-    match phase {
-        "running" => Some(tr!("В ИГРЕ", "У ГРІ", "IN GAME")),
-        "launching" => Some(tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING")),
-        "finishing" => Some(tr!("ЗАВЕРШЕНИЕ", "ЗАВЕРШЕННЯ", "FINISHING")),
-        "unknown" => Some(tr!("ПРОВЕРКА…", "ПЕРЕВІРКА…", "CHECKING…")),
-        "idle" => Some(tr!("ИГРАТЬ", "ГРАТИ", "PLAY")),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

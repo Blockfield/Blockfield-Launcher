@@ -24,11 +24,6 @@ fn parallel_workers(items: usize) -> usize {
 /// today's exact `launcher://status` payload.
 pub type StatusSink = Arc<dyn Fn(&'static str, &str, bool) + Send + Sync>;
 
-/// No-op [`StatusSink`] for contexts without a shell event bus.
-pub fn noop_status_sink() -> StatusSink {
-    Arc::new(|_, _, _| {})
-}
-
 // Runtime first (dotenvy for local dev), then compile-time (CI build), then hardcoded.
 fn version_manifest_url() -> String {
     std::env::var("BLOCKFIELD_MOJANG_MANIFEST_URL")
@@ -524,18 +519,6 @@ pub async fn ensure_launch_dependencies(
     execute_download_plan(downloader, status, &plan).await
 }
 
-pub async fn prepare_download_plan(
-    game_dir: &Path,
-    minecraft_version: &str,
-    loader_version_id: Option<&str>,
-) -> Result<u64, String> {
-    Ok(
-        plan_launch_dependencies(game_dir, minecraft_version, loader_version_id)
-            .await?
-            .total_bytes(),
-    )
-}
-
 fn emit(status: &StatusSink, phase: &'static str, message: &str, cancelable: bool) {
     status(phase, message, cancelable);
 }
@@ -554,32 +537,6 @@ pub fn build_launch_args_from_plan(
         plan.loader_version_id.as_deref(),
         &plan.vanilla_json,
         plan.loader_json.as_ref(),
-        identity,
-        quick_play_server,
-        launcher_version,
-    )
-}
-
-pub fn build_launch_args(
-    game_dir: &Path,
-    ram_mb: u32,
-    minecraft_version: &str,
-    loader_version_id: Option<&str>,
-    identity: &GameIdentity,
-    quick_play_server: Option<&str>,
-    launcher_version: &str,
-) -> Result<Vec<String>, String> {
-    let vanilla_json = read_json_file(&version_json_path(game_dir, minecraft_version))?;
-    let loader_json = loader_version_id
-        .map(|id| read_json_file(&version_json_path(game_dir, id)))
-        .transpose()?;
-    build_launch_args_inner(
-        game_dir,
-        ram_mb,
-        minecraft_version,
-        loader_version_id,
-        &vanilla_json,
-        loader_json.as_ref(),
         identity,
         quick_play_server,
         launcher_version,
@@ -1801,18 +1758,6 @@ fn confined_path_cached(
     Some(joined)
 }
 
-/// Every runtime file the local metadata pins with a hash, reported when it
-/// exists but its bytes no longer match (size-only checks call it healthy).
-/// Missing files are not listed: the downloader already fetches those.
-pub fn find_corrupt_runtime_files(
-    game_dir: &Path,
-    minecraft_version: &str,
-    loader_version_id: Option<&str>,
-) -> Result<Vec<PathBuf>, String> {
-    find_corrupt_runtime_files_with_hashes(game_dir, minecraft_version, loader_version_id)
-        .map(|items| items.into_iter().map(|(path, _)| path).collect())
-}
-
 fn find_corrupt_runtime_files_with_hashes(
     game_dir: &Path,
     minecraft_version: &str,
@@ -2566,11 +2511,46 @@ fn classpath_separator() -> &'static str {
 mod tests {
     use super::*;
 
+    fn build_launch_args(
+        game_dir: &Path,
+        ram_mb: u32,
+        minecraft_version: &str,
+        loader_version_id: Option<&str>,
+        identity: &GameIdentity,
+        quick_play_server: Option<&str>,
+        launcher_version: &str,
+    ) -> Result<Vec<String>, String> {
+        let vanilla_json = read_json_file(&version_json_path(game_dir, minecraft_version))?;
+        let loader_json = loader_version_id
+            .map(|id| read_json_file(&version_json_path(game_dir, id)))
+            .transpose()?;
+        build_launch_args_inner(
+            game_dir,
+            ram_mb,
+            minecraft_version,
+            loader_version_id,
+            &vanilla_json,
+            loader_json.as_ref(),
+            identity,
+            quick_play_server,
+            launcher_version,
+        )
+    }
+
+    fn find_corrupt_runtime_files(
+        game_dir: &Path,
+        minecraft_version: &str,
+        loader_version_id: Option<&str>,
+    ) -> Result<Vec<PathBuf>, String> {
+        find_corrupt_runtime_files_with_hashes(game_dir, minecraft_version, loader_version_id)
+            .map(|items| items.into_iter().map(|(path, _)| path).collect())
+    }
+
     /// `BLOCKFIELD_MOJANG_MANIFEST_URL` / `BLOCKFIELD_FABRIC_META_URL` are
     /// process-global: a parallel test would read another test's URL (or see
     /// it removed) mid-`heal`, fetching the wrong local server or the real
     /// network. Tests that set these vars, or read them via
-    /// `prepare_download_plan` / `heal_runtime_manifests` /
+    /// `plan_launch_dependencies` / `heal_runtime_manifests` /
     /// `ensure_loader_profile`, hold this lock for the whole test.
     static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -2629,7 +2609,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            prepare_download_plan(&root, version, None).await.unwrap(),
+            plan_launch_dependencies(&root, version, None)
+                .await
+                .unwrap()
+                .total_bytes(),
             65
         );
 
@@ -2652,13 +2635,19 @@ mod tests {
             std::fs::write(path, contents).unwrap();
         }
         assert_eq!(
-            prepare_download_plan(&root, version, None).await.unwrap(),
+            plan_launch_dependencies(&root, version, None)
+                .await
+                .unwrap()
+                .total_bytes(),
             0
         );
 
         std::fs::write(&files[2].0, b"partial").unwrap();
         assert_eq!(
-            prepare_download_plan(&root, version, None).await.unwrap(),
+            plan_launch_dependencies(&root, version, None)
+                .await
+                .unwrap()
+                .total_bytes(),
             30
         );
 
