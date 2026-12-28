@@ -10,7 +10,7 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use launcher_app::{
     DownloadMirrorPayload, LauncherAppState, LauncherStatusPayload, SyncProgressPayload,
@@ -1231,6 +1231,88 @@ fn on_launcher_check(
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherBusy {
+    Game,
+    Operation,
+}
+
+impl LauncherBusy {
+    fn install_message(self) -> String {
+        match self {
+            Self::Game => tr!(
+                "Закрой игру перед обновлением лаунчера.",
+                "Закрий гру перед оновленням лаунчера.",
+                "Close the game before updating the launcher."
+            )
+            .to_string(),
+            Self::Operation => Self::operation_message(),
+        }
+    }
+
+    fn restart_message(self) -> String {
+        match self {
+            Self::Game => tr!(
+                "Закрой игру перед перезапуском лаунчера.",
+                "Закрий гру перед перезапуском лаунчера.",
+                "Close the game before restarting the launcher."
+            )
+            .to_string(),
+            Self::Operation => Self::operation_message(),
+        }
+    }
+
+    fn operation_message() -> String {
+        tr!(
+            "Дождись завершения текущей операции.",
+            "Дочекайся завершення поточної операції.",
+            "Wait for the current operation to finish."
+        )
+        .to_string()
+    }
+}
+
+/// Longest wait for a short operation, such as a settings save, that would
+/// otherwise throw away a finished launcher download.
+const LAUNCHER_CLAIM_WAIT: Duration = Duration::from_secs(5);
+
+/// Reserves the launcher for replacing or restarting it: no game, pack sync or
+/// file operation runs, and none can start while the guard is held.
+fn claim_idle_launcher(
+    state: &LauncherAppState,
+) -> Result<tokio::sync::MutexGuard<'_, ()>, LauncherBusy> {
+    let operation = state.operation.try_lock();
+    if state.game.is_busy() {
+        return Err(LauncherBusy::Game);
+    }
+    if active_run().load(Ordering::Acquire) {
+        return Err(LauncherBusy::Operation);
+    }
+    operation.map_err(|_| LauncherBusy::Operation)
+}
+
+async fn claim_launcher_after_download(
+    state: &LauncherAppState,
+) -> Result<tokio::sync::MutexGuard<'_, ()>, LauncherBusy> {
+    let deadline = Instant::now() + LAUNCHER_CLAIM_WAIT;
+    loop {
+        match claim_idle_launcher(state) {
+            Err(LauncherBusy::Operation) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            claim => return claim,
+        }
+    }
+}
+
+fn refuse_launcher_update(app: &AppWindow, message: String) {
+    let mut data = app.get_launcher_update_data();
+    data.phase = "error".into();
+    data.error = message.into();
+    data.error_raw = "".into();
+    set_launcher_data(app, data);
+}
+
 /// Tauri `installLauncherUpdate`: the staged release downloads with progress,
 /// verifies its signature, installs, then the panel offers a restart. Needs a
 /// staged check result and an idle game, like the Tauri command.
@@ -1262,17 +1344,8 @@ fn on_launcher_install(
             return;
         }
     }
-    if state.game.is_busy() {
-        let mut data = app.get_launcher_update_data();
-        data.phase = "error".into();
-        data.error = tr!(
-            "Закрой игру перед обновлением лаунчера.",
-            "Закрий гру перед оновленням лаунчера.",
-            "Close the game before updating the launcher."
-        )
-        .into();
-        data.error_raw = "".into();
-        set_launcher_data(&app, data);
+    if let Err(refusal) = claim_idle_launcher(state) {
+        refuse_launcher_update(&app, refusal.install_message());
         return;
     }
     if pending.busy.swap(true, Ordering::SeqCst) {
@@ -1289,6 +1362,7 @@ fn on_launcher_install(
     set_launcher_data(&app, data);
     let weak = weak.clone();
     let pending = pending.clone();
+    let state = state.clone();
     // Capture before the atomic replace: after Linux swaps the binary,
     // `current_exe()` points at the deleted inode (and inside an AppImage
     // we must replace/relaunch `$APPIMAGE`, not the ephemeral FUSE mount).
@@ -1299,8 +1373,16 @@ fn on_launcher_install(
         let mut last_emit = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(1))
             .unwrap_or_else(std::time::Instant::now);
+        let mut refusal = None;
         let outcome = self_update::install_release(
             &release,
+            async {
+                claim_launcher_after_download(&state).await.map_err(|busy| {
+                    let message = busy.install_message();
+                    refusal = Some(message.clone());
+                    message
+                })
+            },
             move |downloaded: u64, total: Option<u64>| {
                 let now = std::time::Instant::now();
                 let finished = total.is_some_and(|total| total != 0 && downloaded >= total);
@@ -1348,6 +1430,10 @@ fn on_launcher_install(
         .await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             pending.busy.store(false, Ordering::SeqCst);
+            if let Some(message) = refusal {
+                refuse_launcher_update(&app, message);
+                return;
+            }
             let mut data = app.get_launcher_update_data();
             match outcome {
                 Ok(()) => {
@@ -1380,17 +1466,14 @@ fn on_launcher_restart(
             return;
         }
     }
-    if state.game.is_busy() {
-        let mut data = app.get_launcher_update_data();
-        data.phase = "error".into();
-        data.error = tr!(
-            "Закрой игру перед перезапуском лаунчера.",
-            "Закрий гру перед перезапуском лаунчера.",
-            "Close the game before restarting the launcher."
-        )
-        .into();
-        data.error_raw = "".into();
-        set_launcher_data(&app, data);
+    let _operation = match claim_idle_launcher(state) {
+        Ok(operation) => operation,
+        Err(refusal) => {
+            refuse_launcher_update(&app, refusal.restart_message());
+            return;
+        }
+    };
+    if crate::unsaved::defer_launcher_restart(&app) {
         return;
     }
     let mut data = app.get_launcher_update_data();
@@ -2174,23 +2257,34 @@ pub mod self_update {
     }
 
     /// Download → verify → install one staged release, reporting the
-    /// verify/install transitions so the panel can show them.
-    pub async fn install_release(
+    /// verify/install transitions so the panel can show them. `claim` is
+    /// awaited right before the install; its guard is held until the install ends.
+    pub async fn install_release<Guard: Send>(
         release: &Release,
+        claim: impl Future<Output = Result<Guard, String>>,
         on_progress: impl FnMut(u64, Option<u64>),
         on_stage: impl FnMut(InstallStage),
     ) -> Result<(), String> {
         let executable = current_install_target()?;
-        install_release_with(release, UPDATE_PUBKEY, executable, on_progress, on_stage).await
+        install_release_with(
+            release,
+            UPDATE_PUBKEY,
+            executable,
+            claim,
+            on_progress,
+            on_stage,
+        )
+        .await
     }
 
     /// Same download → verify → install pipeline with an explicit pinned
     /// public key and target executable (production `install_release` plus
     /// end-to-end tests with a throwaway key and temp install).
-    pub async fn install_release_with(
+    pub async fn install_release_with<Guard: Send>(
         release: &Release,
         pubkey_base64: &str,
         executable: std::path::PathBuf,
+        claim: impl Future<Output = Result<Guard, String>>,
         on_progress: impl FnMut(u64, Option<u64>),
         mut on_stage: impl FnMut(InstallStage),
     ) -> Result<(), String> {
@@ -2198,6 +2292,7 @@ pub mod self_update {
         let bytes = download_bytes(&client, &release.url, on_progress).await?;
         on_stage(InstallStage::Verifying);
         verify_signature_with_key(&bytes, &release.signature, &release.version, pubkey_base64)?;
+        let _claimed = claim.await?;
         on_stage(InstallStage::Installing);
         tokio::task::spawn_blocking(move || install_package(&bytes, &executable))
             .await
@@ -3867,6 +3962,115 @@ mod tests {
         let data = app.get_update_data();
         assert!((data.progress - 82.0).abs() < 0.01);
         assert_eq!(data.downloaded, "—");
+    }
+
+    fn idle_state() -> Arc<LauncherAppState> {
+        let downloader = Arc::new(launcher_net::download::Downloader::new(
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            launcher_net::download::noop_guard_sink(),
+        ));
+        Arc::new(LauncherAppState {
+            cancel_flag: downloader.cancel_flag.clone(),
+            downloader,
+            pack: tokio::sync::RwLock::new(None),
+            config: tokio::sync::RwLock::new(launcher_core::config::LauncherConfig::default()),
+            app_data_dir: std::env::temp_dir()
+                .join(format!("bf-launcher-claim-{}", std::process::id())),
+            game: Arc::new(launcher_core::game::GameState::new(|_| {})),
+            operation: tokio::sync::Mutex::new(()),
+            events: Arc::new(|_| {}),
+        })
+    }
+
+    #[test]
+    fn launcher_replacement_is_refused_while_other_work_runs() {
+        let _serial = crate::main_ops::test_serial();
+        super::active_run().store(false, Ordering::SeqCst);
+        let state = idle_state();
+
+        let claim = super::claim_idle_launcher(&state).unwrap();
+        assert!(state.begin_operation().is_err());
+        drop(claim);
+
+        let operation = state.begin_operation().unwrap();
+        assert_eq!(
+            super::claim_idle_launcher(&state).unwrap_err(),
+            super::LauncherBusy::Operation
+        );
+        drop(operation);
+
+        let sync = super::enter_active_run();
+        assert_eq!(
+            super::claim_idle_launcher(&state).unwrap_err(),
+            super::LauncherBusy::Operation
+        );
+        drop(sync);
+
+        let game = state.game.begin().unwrap();
+        assert_eq!(
+            super::claim_idle_launcher(&state).unwrap_err(),
+            super::LauncherBusy::Game
+        );
+        drop(game);
+        assert!(super::claim_idle_launcher(&state).is_ok());
+    }
+
+    #[test]
+    fn finished_download_waits_for_a_short_operation() {
+        let _serial = crate::main_ops::test_serial();
+        super::active_run().store(false, Ordering::SeqCst);
+        let state = idle_state();
+        let runtime = crate::runtime::new().unwrap();
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = state.clone();
+        runtime.spawn(async move {
+            let _operation = holder.begin_operation().unwrap();
+            held.send(()).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        });
+        holding.recv().unwrap();
+        assert!(super::claim_idle_launcher(&state).is_err());
+        assert!(
+            runtime
+                .block_on(super::claim_launcher_after_download(&state))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn launcher_restart_waits_for_operations_and_unsaved_settings() {
+        let _serial = crate::main_ops::test_serial();
+        super::active_run().store(false, Ordering::SeqCst);
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        crate::fixtures::apply(&app);
+        let runtime = crate::runtime::new().unwrap();
+        let state = idle_state();
+        super::attach_core(&app, state.clone(), runtime.handle().clone());
+        let pending = super::active_launcher_pending()
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        *pending.installed_exe.lock().unwrap() = Some("/nonexistent/blockfield-launcher".into());
+        let mut data = super::default_launcher_data();
+        data.phase = "installed".into();
+        data.installed = true;
+        super::set_launcher_data(&app, data);
+
+        let operation = state.begin_operation().unwrap();
+        app.invoke_launcher_restart();
+        let refused = app.get_launcher_update_data();
+        assert_eq!(refused.phase, "error");
+        assert_eq!(refused.error, "Дождись завершения текущей операции.");
+        drop(operation);
+
+        app.set_show_main(true);
+        app.global::<crate::SettingsForm>().set_dirty(true);
+        app.invoke_launcher_restart();
+        assert_eq!(app.get_unsaved_action(), "launcher-restart");
+        assert_ne!(app.get_launcher_update_data().phase, "restarting");
     }
 
     #[test]
