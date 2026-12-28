@@ -13,6 +13,9 @@ use tokio::sync::RwLock;
 /// Prefix of errors the UI answers with the login screen.
 pub const SESSION_EXPIRED: &str = "SESSION_EXPIRED";
 
+/// Prefix of errors the account server answered with, unlike a failed request.
+const API_REFUSAL: &str = "Drasl: ";
+
 /// Fired when the stored session is rejected; the shell emits today's exact
 /// `account://expired` event from it.
 pub type SessionExpiredSink = Arc<dyn Fn() + Send + Sync>;
@@ -76,12 +79,21 @@ fn legacy_username(config: &LauncherConfig) -> &str {
     }
 }
 
-/// Signs in `account`; the legacy password is dropped only once its own account has signed in.
-fn replace_account(config: &mut LauncherConfig, account: Account) {
-    if legacy_username(config) == account.username {
+fn forget_legacy_password(config: &mut LauncherConfig, username: &str) -> bool {
+    let owned = legacy_username(config) == username;
+    if owned {
         config.skin_password.clear();
         config.skin_username.clear();
-    } else if !config.skin_password.is_empty() && config.skin_username.is_empty() {
+    }
+    owned
+}
+
+/// Signs in `account`; the legacy password is dropped only once its own account has signed in.
+fn replace_account(config: &mut LauncherConfig, account: Account) {
+    if !forget_legacy_password(config, &account.username)
+        && !config.skin_password.is_empty()
+        && config.skin_username.is_empty()
+    {
         config.skin_username.clone_from(&config.username);
     }
     account.apply(config);
@@ -142,6 +154,8 @@ pub async fn login(
     .await
 }
 
+/// Creates the account and signs in. An earlier attempt may have created it and failed only at
+/// sign-in, so a refused name is still tried with the given password.
 pub async fn register(
     config: &RwLock<LauncherConfig>,
     app_data_dir: &PathBuf,
@@ -151,7 +165,7 @@ pub async fn register(
 ) -> Result<AccountStatus, String> {
     let username = checked_username(&username)?.to_string();
     let base = drasl_base(skins_base.as_deref())?;
-    api(client()
+    let created = api(client()
         .post(format!("{base}/drasl/api/v3/users"))
         .json(&json!({
             "username": username,
@@ -159,8 +173,14 @@ pub async fn register(
             "playerName": username,
             "requestApiToken": true,
         })))
-    .await?;
-    let account = sign_in(&base, &username, &password).await?;
+    .await;
+    let account = match created {
+        Ok(_) => sign_in(&base, &username, &password).await?,
+        Err(refusal) if refusal.starts_with(API_REFUSAL) => sign_in(&base, &username, &password)
+            .await
+            .map_err(|_| refusal)?,
+        Err(error) => return Err(error),
+    };
     signed_in(config, app_data_dir, skins_base, |c| {
         replace_account(c, account)
     })
@@ -194,6 +214,8 @@ pub async fn logout(
     .await
 }
 
+/// The new password is in effect once the server accepts it, so a failed sign-in afterwards is not
+/// an error: the old session is over and the next launch asks to log in.
 pub async fn change_password(
     config: &RwLock<LauncherConfig>,
     app_data_dir: &PathBuf,
@@ -208,8 +230,15 @@ pub async fn change_password(
         .json(&json!({ "password": password })))
     .await?;
     // Drasl invalidates every Yggdrasil session of the user when the password changes.
-    let account = sign_in(&base, &snapshot.username, &password).await?;
-    update(config, app_data_dir, |c| replace_account(c, account)).await
+    let account = sign_in(&base, &snapshot.username, &password).await;
+    update(config, app_data_dir, |c| match account {
+        Ok(account) => replace_account(c, account),
+        Err(error) => {
+            log::warn!("Sign-in after the password change failed: {error}");
+            forget_legacy_password(c, &snapshot.username);
+        }
+    })
+    .await
 }
 
 /// Validates the stored session, refreshing it when needed. A rejected session fires
@@ -304,7 +333,7 @@ pub async fn api(request: reqwest::RequestBuilder) -> Result<Value, String> {
             .as_str()
             .or(body["errorMessage"].as_str())
             .unwrap_or(status.as_str());
-        return Err(format!("Drasl: {message}"));
+        return Err(format!("{API_REFUSAL}{message}"));
     }
     Ok(body)
 }
@@ -586,5 +615,120 @@ mod tests {
         }
         assert!(drasl_base(Some("https://example.com/")).is_ok());
         assert!(drasl_base(Some("http://example.com/")).is_err());
+    }
+
+    async fn account_server(
+        responses: Vec<(u16, Value)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 8192];
+                let read = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                paths.push(request.split_whitespace().nth(1).unwrap().to_string());
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            paths
+        });
+        (base, server)
+    }
+
+    fn session_response() -> Value {
+        json!({
+            "accessToken": "new-access",
+            "clientToken": "new-client",
+            "selectedProfile": { "id": "5627dd98e6be3c21b8a8e92344183641", "name": "Steve" }
+        })
+    }
+
+    fn login_response() -> Value {
+        json!({
+            "apiToken": "new-api",
+            "user": { "players": [{
+                "uuid": "5627dd98-e6be-3c21-b8a8-e92344183641",
+                "skinUrl": "https://skins.example/a.png"
+            }]}
+        })
+    }
+
+    #[tokio::test]
+    async fn registering_again_after_a_failed_sign_in_uses_the_created_account() {
+        let taken = json!({ "message": "username already taken" });
+        let (base, server) = account_server(vec![
+            (400, taken.clone()),
+            (200, session_response()),
+            (200, login_response()),
+        ])
+        .await;
+        let config = RwLock::new(LauncherConfig::default());
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().to_path_buf();
+        let status = register(
+            &config,
+            &app_data,
+            Some(base),
+            "Steve".into(),
+            "password".into(),
+        )
+        .await
+        .unwrap();
+        assert!(status.logged_in);
+        assert_eq!(config.read().await.api_token, "new-api");
+        assert_eq!(server.await.unwrap()[1], "/auth/authenticate");
+
+        let (base, server) = account_server(vec![
+            (400, taken),
+            (403, json!({ "errorMessage": "Invalid credentials" })),
+        ])
+        .await;
+        let error = register(
+            &config,
+            &app_data,
+            Some(base),
+            "Alex".into(),
+            "password".into(),
+        )
+        .await
+        .err();
+        assert_eq!(error.as_deref(), Some("Drasl: username already taken"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn changed_password_is_reported_even_when_the_sign_in_after_it_fails() {
+        let signed_in = LauncherConfig {
+            username: "Steve".into(),
+            access_token: "old-access".into(),
+            api_token: "api".into(),
+            skin_password: "legacy".into(),
+            ..LauncherConfig::default()
+        };
+        let config = RwLock::new(signed_in);
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().to_path_buf();
+        let (base, server) =
+            account_server(vec![(200, json!({})), (503, json!({ "message": "down" }))]).await;
+        let status = change_password(&config, &app_data, Some(base), "password".into())
+            .await
+            .unwrap();
+        assert!(status.logged_in && !status.needs_password);
+        server.await.unwrap();
+
+        let (base, server) = account_server(vec![(400, json!({ "message": "too short" }))]).await;
+        let error = change_password(&config, &app_data, Some(base), "pw".into())
+            .await
+            .err();
+        assert_eq!(error.as_deref(), Some("Drasl: too short"));
+        server.await.unwrap();
     }
 }

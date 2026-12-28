@@ -10,7 +10,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use launcher_app::{LauncherAppState, status_ops};
 use launcher_core::fmt;
@@ -21,6 +21,7 @@ use crate::{AppWindow, StatsFilter, StatsMatch, StatsRating, StatsRow};
 use launcher_core::tr;
 
 pub const PAGE_SIZE: i64 = 25;
+const CACHE_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const RATING_SHOWN: usize = 5;
 pub const RECENT_MATCHES_SHOWN: usize = 4;
 
@@ -83,6 +84,22 @@ pub fn read_cache(dir: &Path, key: &str) -> Option<(i64, serde_json::Value)> {
     let parsed: serde_json::Value = serde_json::from_slice(&raw).ok()?;
     let saved_at = parsed.get("savedAt")?.as_i64()?;
     Some((saved_at, parsed.get("data")?.clone()))
+}
+
+/// Every filter set and player page has its own file; old ones are never shown again.
+pub fn prune_cache(dir: &Path, now: SystemTime) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let expired = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|saved| {
+                now.duration_since(saved)
+                    .is_ok_and(|age| age > CACHE_LIFETIME)
+            });
+        if expired && entry.path().extension().is_some_and(|ext| ext == "json") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn write_cache(dir: &Path, key: &str, saved_at_ms: i64, data: &serde_json::Value) {
@@ -693,6 +710,8 @@ pub fn wire_live(app: &AppWindow, handle: Handle, state: Arc<LauncherAppState>) 
     app.set_stats_period(defaults.period.into());
     app.set_stats_sort(defaults.sort.into());
     app.set_stats_page(i32::try_from(defaults.page).unwrap_or(1));
+    let cache = cache_dir(&state.app_data_dir);
+    handle.spawn_blocking(move || prune_cache(&cache, SystemTime::now()));
     let requests: Arc<StatsRequests> = Arc::default();
     let reload_requests = requests.clone();
     let site_handle = handle.clone();
@@ -996,5 +1015,21 @@ mod tests {
         assert_eq!(page_count(0, 25), 1);
         assert_eq!(page_count(103, 25), 5);
         assert_eq!(page_count(25, 25), 1);
+    }
+
+    #[test]
+    fn old_cache_files_are_pruned_and_other_files_kept() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let cache = cache_dir(root.path());
+        prune_cache(&cache, SystemTime::now());
+        write_cache(&cache, "bf.stats.seasons", 1, &serde_json::json!([]));
+        std::fs::write(cache.join("note.txt"), "keep").expect("note");
+
+        prune_cache(&cache, SystemTime::now());
+        assert!(read_cache(&cache, "bf.stats.seasons").is_some());
+
+        prune_cache(&cache, SystemTime::now() + CACHE_LIFETIME * 2);
+        assert!(read_cache(&cache, "bf.stats.seasons").is_none());
+        assert!(cache.join("note.txt").exists());
     }
 }

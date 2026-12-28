@@ -65,19 +65,28 @@ pub fn loader_version_id(minecraft: &str, loader: &str) -> String {
     format!("fabric-loader-{loader}-{minecraft}")
 }
 
+/// Newest installed Fabric profile, for a launch without pack data.
 pub fn find_loader_version_id(game_dir: &Path) -> Option<String> {
     let versions_dir = game_dir.join("versions");
     let entries = std::fs::read_dir(versions_dir).ok()?;
 
-    entries.filter_map(Result::ok).find_map(|entry| {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with("fabric-loader-") {
-            return None;
-        }
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let (loader, minecraft) = name.strip_prefix("fabric-loader-")?.rsplit_once('-')?;
+            let rank = (version_numbers(minecraft), version_numbers(loader));
+            loader_profile_valid(&version_json_path(game_dir, &name)).then_some((rank, name))
+        })
+        .max()
+        .map(|(_, name)| name)
+}
 
-        let json = entry.path().join(format!("{name}.json"));
-        json.exists().then_some(name)
-    })
+fn version_numbers(version: &str) -> Vec<u32> {
+    version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|part| part.parse().ok())
+        .collect()
 }
 
 pub fn loader_profile_exists(game_dir: &Path, loader_version_id: &str) -> bool {
@@ -244,7 +253,7 @@ pub fn local_manifests_ready(
     loader_version_id: Option<&str>,
 ) -> bool {
     let vanilla_path = version_json_path(game_dir, minecraft_version);
-    let Ok(vanilla_json) = read_json_file(&vanilla_path) else {
+    let Some(asset_id) = version_asset_index_id(&vanilla_path) else {
         return false;
     };
     if let Some(loader_id) = loader_version_id {
@@ -252,15 +261,25 @@ pub fn local_manifests_ready(
             return false;
         }
     }
-    vanilla_json["assetIndex"]["id"]
+    asset_index_valid(&asset_index_path(game_dir, &asset_id))
+}
+
+fn asset_index_path(game_dir: &Path, asset_id: &str) -> PathBuf {
+    game_dir
+        .join("assets")
+        .join("indexes")
+        .join(format!("{asset_id}.json"))
+}
+
+/// Asset index id of a readable version json; `None` when the file must be fetched again.
+fn version_asset_index_id(path: &Path) -> Option<String> {
+    read_json_file(path).ok()?["assetIndex"]["id"]
         .as_str()
-        .is_some_and(|asset_id| {
-            game_dir
-                .join("assets")
-                .join("indexes")
-                .join(format!("{asset_id}.json"))
-                .is_file()
-        })
+        .map(String::from)
+}
+
+fn asset_index_valid(path: &Path) -> bool {
+    read_json_file(path).is_ok_and(|json| json["objects"].is_object())
 }
 
 pub async fn plan_launch_dependencies(
@@ -280,11 +299,8 @@ pub async fn plan_launch_dependencies(
     let asset_url = asset_index["url"]
         .as_str()
         .ok_or_else(|| "Missing Minecraft asset index URL".to_string())?;
-    let index_path = game_dir
-        .join("assets")
-        .join("indexes")
-        .join(format!("{asset_id}.json"));
-    if !index_path.exists() {
+    let index_path = asset_index_path(game_dir, &asset_id);
+    if !asset_index_valid(&index_path) {
         download_text_to(asset_url, &index_path).await?;
     }
 
@@ -590,7 +606,7 @@ fn build_launch_args_inner(
 
 async fn ensure_version_json(game_dir: &Path, minecraft_version: &str) -> Result<(), String> {
     let path = version_json_path(game_dir, minecraft_version);
-    if path.exists() {
+    if version_asset_index_id(&path).is_some() {
         return Ok(());
     }
 
@@ -688,10 +704,7 @@ pub async fn heal_runtime_manifests(
         asset_index["url"].as_str(),
         asset_index["sha1"].as_str(),
     ) {
-        let index_path = game_dir
-            .join("assets")
-            .join("indexes")
-            .join(format!("{id}.json"));
+        let index_path = asset_index_path(game_dir, id);
         if !file_matches_sha1(&index_path, sha1) {
             download_pinned_text_to(url, &index_path, sha1).await?;
         }
@@ -3445,5 +3458,80 @@ mod tests {
         )
         .unwrap();
         assert!(local_manifests_ready(game_dir, "1.21.1", Some(loader_id)));
+    }
+
+    #[test]
+    fn without_pack_data_the_newest_readable_fabric_profile_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path();
+        assert_eq!(find_loader_version_id(game_dir), None);
+        let profile = r#"{"mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"}"#;
+        for (id, json) in [
+            ("fabric-loader-0.9.3-1.21.1", profile),
+            ("fabric-loader-0.19.3-1.21.1", profile),
+            ("fabric-loader-0.20.0-1.20.1", profile),
+            ("fabric-loader-0.99.0-1.21.1", "{corrupt"),
+        ] {
+            let path = version_json_path(game_dir, id);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, json).unwrap();
+        }
+        assert_eq!(
+            find_loader_version_id(game_dir).as_deref(),
+            Some("fabric-loader-0.19.3-1.21.1")
+        );
+    }
+
+    #[tokio::test]
+    async fn broken_version_and_asset_index_json_are_downloaded_again() {
+        let _env = ENV_LOCK.lock().await;
+        let _cache = RUNTIME_CACHE_LOCK.lock().await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let bodies = [
+            serde_json::json!({ "versions": [{ "id": "1.20.1", "url": format!("{base}/v.json") }] }),
+            serde_json::json!({
+                "downloads": { "client": { "url": "https://example.invalid/client.jar", "size": 1 } },
+                "libraries": [],
+                "assetIndex": { "id": "test", "url": format!("{base}/assets.json") }
+            }),
+            serde_json::json!({ "objects": {} }),
+        ];
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                let body = body.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let game_dir = dir.path();
+        let version_path = version_json_path(game_dir, "1.20.1");
+        let index_path = asset_index_path(game_dir, "test");
+        for path in [&version_path, &index_path] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"{\"half").unwrap();
+        }
+        assert!(!local_manifests_ready(game_dir, "1.20.1", None));
+        unsafe {
+            std::env::set_var(
+                "BLOCKFIELD_MOJANG_MANIFEST_URL",
+                format!("{base}/manifest.json"),
+            );
+        }
+        let plan = plan_launch_dependencies(game_dir, "1.20.1", None).await;
+        unsafe {
+            std::env::remove_var("BLOCKFIELD_MOJANG_MANIFEST_URL");
+        }
+
+        plan.unwrap();
+        server.join().unwrap();
+        assert!(local_manifests_ready(game_dir, "1.20.1", None));
     }
 }

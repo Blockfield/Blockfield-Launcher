@@ -41,12 +41,12 @@ fn spawn_mock_drasl(
     let hits = Arc::new(AtomicUsize::new(0));
     let profile_hits = Arc::new(AtomicUsize::new(0));
     let hits_clone = hits.clone();
+    let mut cape_failed = false;
     let all_clone = profile_hits.clone();
     let base_clone = base.clone();
     let handle = std::thread::spawn(move || {
         let _ = listener.set_nonblocking(false);
-        // Handle up to 8 requests (profile, session, texture, plus potential refresh).
-        for _ in 0..8 {
+        loop {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
@@ -80,7 +80,8 @@ fn spawn_mock_drasl(
                         "SKIN": {
                             "url": format!("{base_clone}/textures/hero.png"),
                             "metadata": { "model": "slim" }
-                        }
+                        },
+                        "CAPE": { "url": format!("{base_clone}/textures/cape.png") }
                     }
                 });
                 let encoded =
@@ -97,6 +98,11 @@ fn spawn_mock_drasl(
                     body
                 );
                 let _ = stream.write_all(resp.as_bytes());
+            } else if path == "/textures/cape.png" && !cape_failed {
+                cape_failed = true;
+                let _ = stream.write_all(
+                    b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
             } else if path == "/textures/hero.png" {
                 let header = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -232,6 +238,11 @@ fn f03_skin_tab_fetches_real_drasl_skin_and_sets_source_caption() {
                         1,
                         "rapid username changes must coalesce into one profile lookup"
                     );
+                    app.invoke_navigate(0);
+                    app.invoke_navigate(3);
+                    phase_poll.set(2);
+                }
+                2 if hits_check.load(Ordering::SeqCst) >= 2 => {
                     slint::quit_event_loop().unwrap();
                 }
                 _ => {}

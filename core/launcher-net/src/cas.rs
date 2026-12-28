@@ -19,10 +19,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn cas_stage_path(dest: &Path) -> PathBuf {
-    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut name = dest.as_os_str().to_os_string();
-    name.push(format!(".cas-stage-{}-{seq}", std::process::id()));
+    name.push(".cas-stage");
     PathBuf::from(name)
+}
+
+fn object_temp_path(object: &Path, kind: &str) -> PathBuf {
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    object.with_extension(format!("{kind}-{}-{seq}", std::process::id()))
+}
+
+/// Process id in the name of an object copy that was never renamed into place.
+fn object_temp_owner(name: &str, is_sha1: bool) -> Option<u32> {
+    let (hash, suffix) = name.split_once('.')?;
+    let valid = if is_sha1 {
+        valid_sha1_hex(hash)
+    } else {
+        valid_sha256_hex(hash)
+    };
+    let owner = suffix
+        .strip_prefix("tmp-")
+        .or_else(|| suffix.strip_prefix("ingest-"))?;
+    valid.then(|| owner.split_once('-')?.0.parse().ok())?
 }
 
 fn verify_object_file(path: &Path, expected: &str, is_sha1: bool) -> bool {
@@ -179,8 +197,7 @@ fn store_partial_at(
                 return Ok(dest.to_path_buf());
             }
             let _ = fs::remove_file(dest);
-            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = dest.with_extension(format!("tmp-{}-{seq}", std::process::id()));
+            let tmp = object_temp_path(dest, "tmp");
             if let Err(copy_err) = fs::copy(partial, &tmp) {
                 let _ = fs::remove_file(&tmp);
                 return Err(io::Error::new(
@@ -267,8 +284,7 @@ fn ingest_existing_at(
         return Ok(dest.to_path_buf());
     }
     let _ = fs::remove_file(dest);
-    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dest.with_extension(format!("ingest-{}-{seq}", std::process::id()));
+    let tmp = object_temp_path(dest, "ingest");
     if let Err(err) = fs::copy(source, &tmp) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -346,6 +362,16 @@ fn is_hardlinked_elsewhere(_meta: &fs::Metadata) -> bool {
     false
 }
 
+fn last_used_ns(meta: &fs::Metadata) -> u128 {
+    [meta.accessed(), meta.modified()]
+        .into_iter()
+        .flatten()
+        .filter_map(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|age| age.as_nanos())
+        .max()
+        .unwrap_or(0)
+}
+
 /// Prune unreferenced CAS objects oldest-first (LRU) until total orphan bytes <= `max_orphan_bytes`.
 /// Objects listed in `referenced` or hardlinked into any profile (`nlink > 1` on Unix) are always kept.
 pub fn gc_unreferenced(
@@ -380,6 +406,11 @@ pub fn gc_unreferenced(
                     valid_sha256_hex(&name)
                 };
                 if !valid_name {
+                    if object_temp_owner(&name, is_sha1)
+                        .is_some_and(|owner| owner != std::process::id())
+                    {
+                        let _ = fs::remove_file(&path);
+                    }
                     continue;
                 }
                 if referenced.contains(&name) {
@@ -394,12 +425,7 @@ pub fn gc_unreferenced(
                 if is_hardlinked_elsewhere(&meta) {
                     continue;
                 }
-                let mtime_ns = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                orphans.push((mtime_ns, meta.len(), path));
+                orphans.push((last_used_ns(&meta), meta.len(), path));
             }
         }
     }
@@ -411,8 +437,7 @@ pub fn gc_unreferenced(
             kept_orphan_bytes: total_orphan,
         };
     }
-    // Oldest mtime first.
-    orphans.sort_by_key(|(mtime, _, _)| *mtime);
+    orphans.sort_by_key(|(last_used, _, _)| *last_used);
     let mut remaining = total_orphan;
     let mut stats = GcStats::default();
     for (_, size, path) in orphans {
@@ -470,7 +495,7 @@ pub fn remove_all(cas_root: &Path) -> io::Result<()> {
                         } else {
                             valid_sha256_hex(&name)
                         };
-                        if !valid_name {
+                        if !valid_name && object_temp_owner(&name, is_sha1).is_none() {
                             continue;
                         }
                         if fs::symlink_metadata(&path)
@@ -489,13 +514,15 @@ pub fn remove_all(cas_root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Touch mtime of a CAS object on hit so LRU GC keeps frequently used artifacts warm.
+/// Marks a CAS object as used so LRU GC keeps it. Only the access time changes: the object
+/// shares its modification time with the hardlinks in every profile, and a new one there
+/// makes them re-hash the file.
 pub fn touch(cas_root: &Path, sha256: &str) {
     let Some(path) = object_path(cas_root, sha256) else {
         return;
     };
     if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
-        let _ = file.set_modified(SystemTime::now());
+        let _ = file.set_times(fs::FileTimes::new().set_accessed(SystemTime::now()));
     }
 }
 
@@ -548,7 +575,7 @@ mod tests {
             let _ = fs::OpenOptions::new()
                 .write(true)
                 .open(&obj)
-                .and_then(|f| f.set_modified(ts));
+                .and_then(|f| f.set_times(fs::FileTimes::new().set_accessed(ts).set_modified(ts)));
             shas.push(sha);
         }
 
@@ -597,5 +624,75 @@ mod tests {
         remove_all(&cas).unwrap();
         assert!(!obj.exists());
         assert_eq!(fs::read(&unrelated).unwrap(), b"user-data");
+    }
+
+    fn stored_object(root: &Path, content: &[u8]) -> (PathBuf, String) {
+        let cas = root.join("cas");
+        let part = root.join("object.part");
+        fs::write(&part, content).unwrap();
+        let sha = Downloader::sha256_file(&part).unwrap();
+        put_from_partial(&cas, &part, &sha).unwrap();
+        (cas, sha)
+    }
+
+    #[test]
+    fn a_hit_keeps_the_object_warm_without_changing_its_modification_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cas, sha) = stored_object(tmp.path(), b"shared");
+        let object = object_path(&cas, &sha).unwrap();
+        let old = UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&object)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
+
+        touch(&cas, &sha);
+
+        let meta = fs::metadata(&object).unwrap();
+        assert_eq!(meta.modified().unwrap(), old);
+        assert!(last_used_ns(&meta) > old.duration_since(UNIX_EPOCH).unwrap().as_nanos());
+    }
+
+    #[test]
+    fn abandoned_object_copies_are_removed_and_running_ones_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cas, sha) = stored_object(tmp.path(), b"object");
+        let object = object_path(&cas, &sha).unwrap();
+        let own = object_temp_path(&object, "tmp");
+        let foreign = std::process::id() + 1;
+        let abandoned = [
+            object.with_extension(format!("tmp-{foreign}-0")),
+            object.with_extension(format!("ingest-{foreign}-7")),
+        ];
+        let unrelated = object.with_extension("txt");
+        for path in abandoned.iter().chain([&own, &unrelated]) {
+            fs::write(path, b"partial").unwrap();
+        }
+
+        gc_unreferenced(&cas, &HashSet::new(), DEFAULT_MAX_ORPHAN_BYTES);
+
+        assert!(abandoned.iter().all(|path| !path.exists()));
+        assert!(object.exists() && own.exists() && unrelated.exists());
+
+        remove_all(&cas).unwrap();
+        assert!(!own.exists() && !object.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn an_interrupted_copy_into_a_profile_is_reused_by_the_next_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cas, sha) = stored_object(tmp.path(), b"object");
+        let mods = tmp.path().join("game/mods");
+        let dest = mods.join("a.jar");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(cas_stage_path(&dest), b"half").unwrap();
+
+        assert!(materialize_immutable(&cas, &sha, &dest).unwrap());
+
+        assert_eq!(fs::read(&dest).unwrap(), b"object");
+        assert_eq!(fs::read_dir(&mods).unwrap().count(), 1);
     }
 }
