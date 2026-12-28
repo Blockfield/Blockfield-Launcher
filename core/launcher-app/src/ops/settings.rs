@@ -45,14 +45,20 @@ pub async fn select_profile(
 }
 
 /// Saves the launcher language and points `options.txt` in every game folder at it.
-/// Errors are reported per step; a missing options file is seeded on first launch instead.
-pub fn save_language(state: &LauncherAppState, lang: launcher_core::i18n::Lang) -> Vec<String> {
+/// `Err` means the language was not saved and nothing changed; `Ok` lists the options files that
+/// could not be updated. A missing options file is seeded on first launch instead.
+pub fn save_language(
+    state: &LauncherAppState,
+    lang: launcher_core::i18n::Lang,
+) -> Result<Vec<String>, String> {
     let mut errors = Vec::new();
     let mut config = state.config.blocking_write();
-    config.ui_lang = lang.code().into();
-    if let Err(error) = launcher_core::config::save_config(&state.app_data_dir, &config) {
-        errors.push(format!("launcher config: {error}"));
-    }
+    let updated = LauncherConfig {
+        ui_lang: lang.code().into(),
+        ..config.clone()
+    };
+    launcher_core::config::save_config(&state.app_data_dir, &updated)?;
+    *config = updated;
     for dir in config.game_dirs() {
         if !dir.is_empty() {
             if let Err(error) = super::launch::set_game_language(Path::new(dir), lang.game_code()) {
@@ -60,7 +66,7 @@ pub fn save_language(state: &LauncherAppState, lang: launcher_core::i18n::Lang) 
             }
         }
     }
-    errors
+    Ok(errors)
 }
 
 pub fn save_settings(
@@ -284,7 +290,8 @@ mod tests {
             ..LauncherConfig::default()
         };
         let state = test_state(dir.clone(), config);
-        assert!(save_language(&state, launcher_core::i18n::Lang::Uk).is_empty());
+        let errors = save_language(&state, launcher_core::i18n::Lang::Uk).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(load_config(&dir).ui_lang, "uk");
         for path in [&game, &workshop] {
             let options = std::fs::read_to_string(path.join("options.txt")).unwrap();
@@ -293,5 +300,28 @@ mod tests {
                 "{options}"
             );
         }
+    }
+
+    #[test]
+    fn unsaved_language_changes_nothing() {
+        let dir = temp_dir("lang-unsaved");
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("options.txt"), "lang:ru_ru\n").unwrap();
+        let not_a_directory = dir.join("file");
+        std::fs::write(&not_a_directory, "").unwrap();
+        let config = LauncherConfig {
+            game_dir: game.to_string_lossy().into(),
+            ui_lang: "ru".into(),
+            ..LauncherConfig::default()
+        };
+        let state = test_state(not_a_directory, config);
+
+        assert!(save_language(&state, launcher_core::i18n::Lang::Uk).is_err());
+
+        assert_eq!(state.config.blocking_read().ui_lang, "ru");
+        let options = std::fs::read_to_string(game.join("options.txt")).unwrap();
+        assert!(options.contains("lang:ru_ru"), "{options}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -402,7 +402,7 @@ fn register_linux() -> std::io::Result<()> {
     let name = registration.mime_file;
     for scheme in schemes() {
         let mime = format!("x-scheme-handler/{scheme}");
-        if let Err(error) = std::process::Command::new("xdg-mime")
+        if let Err(error) = launcher_core::host_env::command("xdg-mime")
             .arg("default")
             .arg(name)
             .arg(&mime)

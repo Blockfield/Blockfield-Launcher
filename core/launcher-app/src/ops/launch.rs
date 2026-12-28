@@ -437,15 +437,38 @@ const WINDOW_POLL: Duration = Duration::from_millis(200);
 /// A game that stays silent this long counts as running.
 const WINDOW_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// Looks for a text in a growing file and reads only what was added since the last look.
+#[derive(Default)]
+struct LogSearch {
+    offset: u64,
+    tail: Vec<u8>,
+}
+
+impl LogSearch {
+    fn found_in(&mut self, path: &Path, text: &str) -> bool {
+        use std::io::{Read, Seek, SeekFrom};
+        let added = std::fs::File::open(path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(self.offset))?;
+            file.read_to_end(&mut self.tail)
+        });
+        self.offset += added.unwrap_or(0) as u64;
+        let text = text.as_bytes();
+        let found = self.tail.windows(text.len()).any(|part| part == text);
+        let kept = self.tail.len().min(text.len() - 1);
+        self.tail.drain(..self.tail.len() - kept);
+        found
+    }
+}
+
 /// Waits while the game loads without a window; false when it exits before showing one.
 async fn game_window_appeared(child: &mut Child, game_log: &Path) -> bool {
     let deadline = Instant::now() + WINDOW_TIMEOUT;
+    let mut log = LogSearch::default();
     while Instant::now() < deadline {
         if !matches!(child.try_wait(), Ok(None)) {
             return false;
         }
-        let log = std::fs::read(game_log).unwrap_or_default();
-        if String::from_utf8_lossy(&log).contains(WINDOW_LOG_LINE) {
+        if log.found_in(game_log, WINDOW_LOG_LINE) {
             return true;
         }
         tokio::time::sleep(WINDOW_POLL).await;
@@ -2005,5 +2028,24 @@ mod tests {
         );
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn log_search_reads_each_byte_once_and_finds_a_line_split_between_looks() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.log");
+        let mut search = LogSearch::default();
+        assert!(!search.found_in(&path, WINDOW_LOG_LINE));
+
+        let mut log = std::fs::File::create(&path).unwrap();
+        let (start, end) = WINDOW_LOG_LINE.split_at(9);
+        write!(log, "Загрузка\n{start}").unwrap();
+        assert!(!search.found_in(&path, WINDOW_LOG_LINE));
+        assert_eq!(search.offset, log.metadata().unwrap().len());
+        assert!(search.tail.len() < WINDOW_LOG_LINE.len());
+
+        writeln!(log, "{end} version 3.3.3").unwrap();
+        assert!(search.found_in(&path, WINDOW_LOG_LINE));
     }
 }

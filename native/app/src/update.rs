@@ -798,26 +798,22 @@ pub fn attach_fixtures(app: &AppWindow) {
 /// backend from the same task: check → download → verify → install with
 /// progress, then restart (Tauri `launcher-update.ts` flow, same phases).
 pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
-    // Mirrors the Tauri `runningRef`: one pack-sync or launch run at a time.
-    let busy = Arc::new(AtomicBool::new(false));
-    // Mirrors the Tauri `cancelledRef`: labels a failed download as a cancel.
-    let cancel_requested = Arc::new(AtomicBool::new(false));
+    let UpdateRun {
+        busy,
+        cancel_requested,
+        auto_launch,
+        launcher,
+    } = current_run();
     // Fresh session resets first-visit and synced-version state.
     visited_flag().store(false, Ordering::SeqCst);
     *synced_remote_version()
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
-    forget_stopped_download();
-    reset_mirror_state();
-    // Mirrors Tauri `autoLaunchRequest`: Play-triggered routing launches once sync finishes.
-    let auto_launch = Arc::new(AtomicBool::new(false));
-    // Launcher self-update staging (check result + in-flight guard), shared by
-    // its three panel callbacks like the TS `pending` guard. Cloned up front:
-    // the pack-sync launch callback below moves `handle` into its closure.
-    let launcher = LauncherPending::default();
-    *active_launcher_pending()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(launcher.clone());
+    if !busy.load(Ordering::SeqCst) {
+        forget_stopped_download();
+        reset_mirror_state();
+    }
+    auto_launch.store(false, Ordering::SeqCst);
     let launcher_handle = handle.clone();
     {
         // Ensure the panel always carries the real launcher version (never "—").
@@ -1086,9 +1082,24 @@ struct LauncherPending {
     installed_exe: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
 }
 
-fn active_launcher_pending() -> &'static Mutex<Option<LauncherPending>> {
-    static PENDING: OnceLock<Mutex<Option<LauncherPending>>> = OnceLock::new();
-    PENDING.get_or_init(|| Mutex::new(None))
+/// State of the pack sync, game launch and launcher self-update. A logout does not stop them, so
+/// the next login must see the same flags instead of starting a second run.
+#[derive(Clone, Default)]
+struct UpdateRun {
+    /// Mirrors the Tauri `runningRef`: one pack-sync or launch run at a time.
+    busy: Arc<AtomicBool>,
+    /// Mirrors the Tauri `cancelledRef`: labels a failed download as a cancel.
+    cancel_requested: Arc<AtomicBool>,
+    /// Mirrors Tauri `autoLaunchRequest`: Play-triggered routing launches once sync finishes.
+    auto_launch: Arc<AtomicBool>,
+    launcher: LauncherPending,
+}
+
+fn current_run() -> UpdateRun {
+    thread_local! {
+        static RUN: UpdateRun = UpdateRun::default();
+    }
+    RUN.with(UpdateRun::clone)
 }
 
 fn launcher_update_busy_or_installed(data: &LauncherUpdateData) -> bool {
@@ -1106,13 +1117,7 @@ pub(crate) fn trigger_silent_launcher_check(app: &AppWindow, handle: &Handle) {
     if cfg!(debug_assertions) || launcher_core::dev::is_dev_build() {
         return;
     }
-    let Some(pending) = active_launcher_pending()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-    else {
-        return;
-    };
+    let pending = current_run().launcher;
     let data = app.get_launcher_update_data();
     if launcher_update_busy_or_installed(&data) {
         return;
@@ -3982,11 +3987,7 @@ mod tests {
         let runtime = crate::runtime::new().unwrap();
         let state = idle_state();
         super::attach_core(&app, state.clone(), runtime.handle().clone());
-        let pending = super::active_launcher_pending()
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap();
+        let pending = super::current_run().launcher;
         *pending.installed_exe.lock().unwrap() = Some("/nonexistent/blockfield-launcher".into());
         let mut data = super::default_launcher_data();
         data.phase = "installed".into();
@@ -4061,5 +4062,33 @@ mod tests {
         super::apply_launcher_check_outcome(&app, &pending, Ok(Some(release)), true);
         assert_eq!(app.get_launcher_update_data().phase, "installed");
         assert_eq!(app.get_update_label(), "Перезапустить");
+    }
+
+    #[test]
+    fn a_new_login_sees_the_run_that_the_previous_session_started() {
+        let _serial = crate::main_ops::test_serial();
+        super::active_run().store(false, Ordering::SeqCst);
+        i_slint_backend_testing::init_no_event_loop();
+        let app = crate::AppWindow::new().unwrap();
+        crate::fixtures::apply(&app);
+        let runtime = crate::runtime::new().unwrap();
+        let state = idle_state();
+        super::attach_core(&app, state.clone(), runtime.handle().clone());
+        let run = super::current_run();
+        run.busy.store(true, Ordering::SeqCst);
+        run.auto_launch.store(true, Ordering::SeqCst);
+
+        super::attach_core(&app, state, runtime.handle().clone());
+        assert!(!run.auto_launch.load(Ordering::SeqCst));
+        let mut data = app.get_update_data();
+        data.phase = "downloading".into();
+        data.can_cancel = true;
+        app.set_update_data(data);
+
+        app.invoke_update_retry();
+        assert_eq!(app.get_update_data().phase, "downloading");
+
+        app.invoke_update_cancel();
+        assert!(run.cancel_requested.load(Ordering::SeqCst));
     }
 }
