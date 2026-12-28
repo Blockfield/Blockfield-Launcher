@@ -70,7 +70,7 @@ The updater downloads the signed `linux-<arch>-appimage` (for AppImage) or `linu
 (for marker installs) release asset, verifies the minisign signature and signed version pin
 against the pinned public key in `native/app/src/update.rs`, validates the ELF/AppImage header
 (plus `ldd` for `.deb` marker binaries), and atomically replaces the executable with a
-`.previous` backup for rollback. Windows installations hand the verified `.msi` or `-setup.exe`
+`.previous` backup. Windows installations hand the verified `.msi` or `-setup.exe`
 to the OS installer.
 The game and file operations must finish before the launcher can install an update.
 

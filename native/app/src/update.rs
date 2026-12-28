@@ -1877,8 +1877,7 @@ fn launcher_version() -> &'static str {
 /// the artifact with progress, verifies the minisign signature (tamper
 /// reject, including the signed-version pin when the signature carries one),
 /// then installs. Linux replaces the binary atomically with a `.previous`
-/// backup (`rollback` restores it). Windows hands the verified bytes to the
-/// OS installer, which owns rollback there.
+/// backup. Windows hands the verified bytes to the OS installer.
 pub mod self_update {
     use launcher_core::tr;
     use std::collections::HashMap;
@@ -2322,45 +2321,6 @@ pub mod self_update {
         let mut backup = name.to_os_string();
         backup.push(".previous");
         Ok(directory.join(backup))
-    }
-
-    /// Restore the `.previous` backup over the executable (Linux; the backup
-    /// is written by every install before the running binary is replaced).
-    /// Re-validates the backup format first so rollback never installs a
-    /// corrupt binary, but never touches the backup itself. No `ldd` gate
-    /// here: the recovery path stays usable when the toolchain moved on —
-    /// the backup ran as this binary before.
-    #[cfg(target_os = "linux")]
-    pub fn rollback(executable: &Path) -> Result<(), String> {
-        use std::io::Write as _;
-        use std::os::unix::fs::PermissionsExt as _;
-        let directory = executable
-            .parent()
-            .ok_or_else(|| "No install directory".to_string())?;
-        let backup = backup_path(executable).map_err(|e| e.to_string())?;
-        let previous =
-            std::fs::read(&backup).map_err(|e| format!("No rollback backup available: {e}"))?;
-        if validate_binary(&previous).is_err() && validate_appimage(&previous).is_err() {
-            return Err("Rollback backup is invalid".into());
-        }
-        let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-        staged.write_all(&previous).map_err(|e| e.to_string())?;
-        staged
-            .as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
-        staged.as_file().sync_all().map_err(|e| e.to_string())?;
-        staged.persist(executable).map_err(|e| e.to_string())?;
-        std::fs::File::open(directory)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    /// No local backup on this OS: the MSI/setup owns replace and rollback.
-    #[cfg(not(target_os = "linux"))]
-    pub fn rollback(_executable: &Path) -> Result<(), String> {
-        Err("Rollback is handled by the OS installer on this platform".into())
     }
 
     /// Debian payload extraction: `data.tar.gz` must carry exactly one regular
@@ -2940,21 +2900,15 @@ pub mod self_update {
                 install_package(&v2, &appimage).unwrap();
                 assert_eq!(std::fs::read(&appimage).unwrap(), v2);
                 assert_eq!(std::fs::read(backup_path(&appimage).unwrap()).unwrap(), v1);
-
-                // Rollback restores the backed-up AppImage.
-                rollback(&appimage).unwrap();
-                assert_eq!(std::fs::read(&appimage).unwrap(), v1);
             }
 
             #[test]
-            fn rollback_restores_the_previous_binary() {
+            fn replacing_the_binary_backs_up_the_previous_one() {
                 let directory = tempfile::tempdir().unwrap();
                 let executable = directory.path().join("blockfield-launcher");
                 let old = std::fs::read("/bin/true").unwrap();
                 let new = std::fs::read("/bin/false").unwrap();
                 std::fs::write(&executable, &old).unwrap();
-                // No backup yet: rollback refuses instead of writing garbage.
-                assert!(rollback(&executable).is_err());
                 std::fs::write(directory.path().join(MARKER), b"1\n").unwrap();
                 // Install stages the new binary and backs up the old one.
                 replace_binary(&new, &executable).unwrap();
@@ -2963,18 +2917,6 @@ pub mod self_update {
                     std::fs::read(directory.path().join("blockfield-launcher.previous")).unwrap(),
                     old
                 );
-                // A failed update leaves garbage behind; rollback revives the backup.
-                std::fs::write(&executable, b"broken").unwrap();
-                rollback(&executable).unwrap();
-                assert_eq!(std::fs::read(&executable).unwrap(), old);
-                // A corrupt backup is never installed.
-                std::fs::write(
-                    directory.path().join("blockfield-launcher.previous"),
-                    b"broken",
-                )
-                .unwrap();
-                assert!(rollback(&executable).is_err());
-                assert_eq!(std::fs::read(&executable).unwrap(), old);
             }
 
             #[test]
