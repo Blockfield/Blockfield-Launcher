@@ -167,7 +167,7 @@ Install Python 3.12.15+, Just 1.58.0, Rust 1.99.0, and the Linux build libraries
 Версионированные хуки (`.githooks` через `core.hooksPath`): pre-commit форматирует
 staged-файлы теми же закреплёнными форматтерами и пере-stage'ит их, поэтому коммит
 всегда отформатирован (`just format-staged`); проверки хука и pre-push
-(`just lint`, `just format-check`, без Gradle) видят отформатированное дерево.
+(`just lint`, `just format-check`) видят отформатированное дерево.
 Хуки включаются автоматически при любом `just`-вызове: свежий клон получает хуки
 на первом `just` (обход только через `--no-verify`).
 Если git уже берёт хуки из другого места (`core.hooksPath` в любом конфиге или

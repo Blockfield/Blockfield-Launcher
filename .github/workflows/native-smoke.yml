@@ -7,7 +7,7 @@ name: Native smoke gate
 # screens only (no credentials in CI); no pixel-diff against Tauri baselines.
 on:
   pull_request:
-    branches: [native/parity-fix, main]
+    branches: [main]
     paths:
       - 'native/**'
       - 'core/**'
@@ -15,7 +15,7 @@ on:
       - 'scripts/install-linux-deps.sh'
       - '.github/workflows/native-smoke.yml'
   push:
-    branches: [main, native/parity-fix]
+    branches: [main]
     paths:
       - 'native/**'
       - 'core/**'
@@ -75,7 +75,7 @@ jobs:
         with:
           shared-key: native-e2e-ubuntu-24.04
           workspaces: native/app -> target
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native/parity-fix') }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache apt .deb archives
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

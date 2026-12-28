@@ -62,11 +62,6 @@ native-test *args:
     sys.argv = ["scripts/quality.py", "run", 'cargo', 'test', '--manifest-path', 'native/app/Cargo.toml', '--locked', '--profile', 'ci-test', *sys.argv[1:]]
     runpy.run_path("scripts/quality.py", run_name="__main__")
 
-compile-check *args:
-    import runpy, sys
-    sys.argv = ["scripts/quality.py", "compile", *sys.argv[1:]]
-    runpy.run_path("scripts/quality.py", run_name="__main__")
-
 build *args:
     import runpy, sys
     sys.argv = ["scripts/quality.py", "run", 'cargo', 'build', '--manifest-path', 'native/app/Cargo.toml', '--locked', '--release', '--bin', 'blockfield-native', *sys.argv[1:]]
