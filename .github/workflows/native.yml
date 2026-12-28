@@ -6,9 +6,9 @@ name: Native e2e
 # Layer 2 = real-window acceptance walk with per-OS golden screenshots (`--e2e`).
 on:
   push:
-    branches: [native/**, feat/native-slint, next, main]
+    branches: [main]
   pull_request:
-    branches: [native/**, feat/native-slint, next, main]
+    branches: [main]
     paths-ignore: ['**.md', 'docs/**', 'release-notes/**']
   workflow_call:
   workflow_dispatch:
@@ -77,7 +77,7 @@ jobs:
         with:
           shared-key: native-lint-ubuntu-24.04
           workspaces: native/app -> target
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/feat/native-slint' || github.ref == 'refs/heads/next' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache apt .deb archives
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -168,7 +168,7 @@ jobs:
         with:
           shared-key: native-e2e-${{ matrix.os }}
           workspaces: native/app -> target
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/feat/native-slint' || github.ref == 'refs/heads/next' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache apt .deb archives
         if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

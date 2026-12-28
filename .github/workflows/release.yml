@@ -50,10 +50,8 @@ jobs:
       - name: Cache pinned project tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .cache/quality
-            .dev/jdk
-          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          path: .cache/quality
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py') }}
           restore-keys: |
             quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
@@ -202,10 +200,8 @@ jobs:
       - name: Cache pinned project tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .cache/quality
-            .dev/jdk
-          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          path: .cache/quality
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py') }}
           restore-keys: |
             quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
@@ -396,10 +392,8 @@ jobs:
       - name: Cache pinned project tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .cache/quality
-            .dev/jdk
-          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          path: .cache/quality
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py') }}
           restore-keys: |
             quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci
@@ -478,10 +472,8 @@ jobs:
       - name: Cache pinned project tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .cache/quality
-            .dev/jdk
-          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py', 'dev/quality.py') }}
+          path: .cache/quality
+          key: quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.py', 'scripts/quality.py') }}
           restore-keys: |
             quality-tools-v1-${{ runner.os }}-${{ runner.arch }}-
       - run: python -I -X utf8 scripts/toolchain.py --ci

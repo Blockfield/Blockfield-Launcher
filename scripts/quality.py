@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from toolchain import canonical_python, child_env, download, native, tool  # noqa: E402
+from toolchain import canonical_python, child_env, native, tool  # noqa: E402
 
 
 def _git(root, *args):
@@ -160,7 +160,7 @@ def command_env(args):
     return env
 
 
-def run(*args, capture=False, input=None, cwd=ROOT):
+def run(*args, capture=False):
     name = str(args[0])
     if name in (
         "ruff",
@@ -168,7 +168,6 @@ def run(*args, capture=False, input=None, cwd=ROOT):
         "shfmt",
         "actionlint",
         "prettier",
-        "pnpm",
         "just",
     ):
         executable = str(tool(name))
@@ -184,10 +183,9 @@ def run(*args, capture=False, input=None, cwd=ROOT):
     with cargo_slot(args):
         result = subprocess.run(
             command,
-            cwd=cwd,
+            cwd=ROOT,
             env=command_env(args),
             check=True,
-            input=input,
             stdout=subprocess.PIPE if capture else None,
             text=True,
             shell=os.name == "nt"
@@ -224,11 +222,9 @@ def batches(files):
         yield batch
 
 
-def each(command, files, *, capture=False):
+def each(command, files):
     for batch in batches(files):
-        output = run(*command, *batch, capture=capture)
-        if capture and output.strip():
-            raise RuntimeError(output)
+        run(*command, *batch)
 
 
 def eol():
@@ -251,95 +247,36 @@ def eol():
         )
 
 
-def kotlin(files, format=False):
-    if not files:
-        return
-    jar = download(
-        "ktlint-1.8.0.jar",
-        "https://github.com/ktlint/ktlint/releases/download/1.8.0/ktlint",
-        "a3fd620207d5c40da6ca789b95e7f823c54e854b7fade7f613e91096a3706d75",
-    )
-    run(
-        "java",
-        "-Xmx512m",
-        "-jar",
-        jar,
-        "--relative",
-        "--patterns-from-stdin=",
-        *(["--format"] if format else []),
-        input="\0".join(files) + "\0",
-    )
-
-
 def lint(files):
     run("actionlint")
     each(["ruff", "check"], [f for f in files if f.endswith(".py")])
     each(["shellcheck", "--severity=error"], [f for f in files if f.endswith(".sh")])
-    kotlin([f for f in files if f.endswith((".kt", ".kts"))])
-    if (ROOT / "go.mod").is_file():
-        run("go", "vet", "-p", "1", "./...")
-    if (ROOT / "Cargo.toml").is_file():
-        run("cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings")
-    if (ROOT / "scripts/check-i18n.py").is_file():
-        run("python", "scripts/check-i18n.py")
-    if (ROOT / "package.json").is_file():
-        import json
-
-        scripts = json.loads((ROOT / "package.json").read_text())["scripts"]
-        manager = "pnpm" if (ROOT / "pnpm-lock.yaml").is_file() else "npm"
-        for name in ("lint", "stylelint", "typecheck"):
-            if name in scripts:
-                run(manager, "run", name)
+    run("cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings")
+    run("python", "scripts/check-i18n.py")
 
 
-def formatting(files, write=False):
+def formatting(files, write=False, rust=True, recipes=True):
     eol()
     each(
         ["ruff", "format", *([] if write else ["--check"])],
         [f for f in files if f.endswith(".py")],
     )
-    java = [f for f in files if f.endswith(".java")]
-    if java:
-        jar = download(
-            "google-java-format-1.37.0-all-deps.jar",
-            "https://repo.maven.apache.org/maven2/com/google/googlejavaformat/google-java-format/1.37.0/google-java-format-1.37.0-all-deps.jar",
-            "834b2a0c38cb774953322a84b5ca3f2f40dd3156650b3cd44d3b744345962f7a",
-        )
-        each(
-            [
-                "java",
-                "-jar",
-                jar,
-                "--aosp",
-                *(["--replace"] if write else ["--dry-run", "--set-exit-if-changed"]),
-            ],
-            java,
-        )
     each(
         ["shfmt", "-i", "4", "-ci", "-w" if write else "-d"],
         [f for f in files if f.endswith(".sh")],
     )
-    kotlin([f for f in files if f.endswith((".kt", ".kts"))], format=write)
-    if (ROOT / "go.mod").is_file():
-        each(
-            ["gofmt", "-w" if write else "-l"],
-            [f for f in files if f.endswith(".go")],
-            capture=not write,
-        )
-    if (ROOT / "Cargo.toml").is_file():
+    if rust:
         run("cargo", "fmt", "--all", *([] if write else ["--", "--check"]))
-    if (ROOT / "package.json").is_file():
-        manager = "pnpm" if (ROOT / "pnpm-lock.yaml").is_file() else "npm"
-        run(manager, "run", "format" if write else "format:check")
-    docs = [
-        f
-        for f in files
-        if f.endswith(".md")
-        or (f.startswith(".github/") and f.endswith((".yml", ".yaml")))
-    ]
-    docs.extend(f for f in (".mcp.json", "pnpm-workspace.yaml") if (ROOT / f).is_file())
-    each(["prettier", "--write" if write else "--check"], docs)
-    if (ROOT / "justfile").is_file():
+    each(
+        ["prettier", "--write" if write else "--check"],
+        [
+            f
+            for f in files
+            if f.endswith(".md")
+            or (f.startswith(".github/") and f.endswith((".yml", ".yaml")))
+        ],
+    )
+    if recipes:
         run("just", "--fmt", *([] if write else ["--check"]))
 
 
@@ -365,12 +302,12 @@ def format_staged():
     """Format the staged files with the same pinned formatters `format-check`
     uses, and re-stage them. Files with unstaged edits are skipped with a
     warning (formatting the worktree copy would stage unreviewed hunks), so
-    only fully staged files are re-added. No Gradle.
+    only fully staged files are re-added.
 
-    Per-file writers (prettier, ruff, GJF, ...) run only on staged files;
-    repo-wide steps (npm format, cargo fmt, just --fmt) run only when a file
-    in their scope is staged. Repo-wide steps may reformat other worktree
-    files of the same type, but those are never staged by this hook.
+    Per-file writers (prettier, ruff, shfmt) run only on staged files;
+    repo-wide steps (cargo fmt, just --fmt) run only when a file in their
+    scope is staged. Repo-wide steps may reformat other worktree files of the
+    same type, but those are never staged by this hook.
     """
     files = staged_files()
     if not files:
@@ -395,142 +332,31 @@ def format_staged():
         files = [f for f in files if f not in dirty]
         if not files:
             return
-    staged = set(files)
-    eol()
-    each(
-        ["ruff", "format"],
-        [f for f in files if f.endswith(".py")],
+    formatting(
+        files,
+        write=True,
+        rust=any(f.endswith((".rs", ".toml")) for f in files),
+        recipes="justfile" in files,
     )
-    java = [f for f in files if f.endswith(".java")]
-    if java:
-        jar = download(
-            "google-java-format-1.37.0-all-deps.jar",
-            "https://repo.maven.apache.org/maven2/com/google/googlejavaformat/google-java-format/1.37.0/google-java-format-1.37.0-all-deps.jar",
-            "834b2a0c38cb774953322a84b5ca3f2f40dd3156650b3cd44d3b744345962f7a",
-        )
-        each(
-            ["java", "-jar", jar, "--aosp", "--replace"],
-            java,
-        )
-    each(
-        ["shfmt", "-i", "4", "-ci", "-w"],
-        [f for f in files if f.endswith(".sh")],
-    )
-    kotlin([f for f in files if f.endswith((".kt", ".kts"))], format=True)
-    if (ROOT / "go.mod").is_file():
-        each(
-            ["gofmt", "-w"],
-            [f for f in files if f.endswith(".go")],
-        )
-    if (ROOT / "Cargo.toml").is_file() and any(
-        f.endswith((".rs", ".toml")) for f in files
-    ):
-        run("cargo", "fmt", "--all")
-    if (ROOT / "package.json").is_file() and any(
-        f.endswith((".js", ".mjs", ".ts", ".tsx", ".css", ".json")) for f in files
-    ):
-        import json
-
-        if "format" in json.loads((ROOT / "package.json").read_text())["scripts"]:
-            manager = "pnpm" if (ROOT / "pnpm-lock.yaml").is_file() else "npm"
-            run(manager, "run", "format")
-    docs = [
-        f
-        for f in files
-        if f.endswith(".md")
-        or (f.startswith(".github/") and f.endswith((".yml", ".yaml")))
-    ]
-    docs.extend(
-        f
-        for f in (".mcp.json", "pnpm-workspace.yaml")
-        if f in staged and (ROOT / f).is_file()
-    )
-    each(["prettier", "--write"], docs)
-    if (ROOT / "justfile").is_file() and "justfile" in staged:
-        run("just", "--fmt")
     run("git", "add", "--", *files)
 
 
-def gradle_command(wrapper, windows=None):
-    windows = os.name == "nt" if windows is None else windows
-    return wrapper.with_name("gradlew.bat") if windows else wrapper
-
-
-def compile_check(files):
-    wrappers = [ROOT / f for f in files if Path(f).name == "gradlew"]
-    if wrappers:
-        for wrapper in wrappers:
-            run(
-                gradle_command(wrapper),
-                "check",
-                "--no-daemon",
-                "--max-workers=2",
-                "-Dorg.gradle.jvmargs=-Xmx2G",
-                cwd=wrapper.parent,
-            )
-    elif "scripts/PatchLrTactical.java" in files:
-        jars = [
-            download(
-                "asm-9.10.1.jar",
-                "https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.10.1/asm-9.10.1.jar",
-                "ed825d10ab1399c8c0cb669e688cf0c8c82629b4c8399b58352b68e92ca10fcb",
-            ),
-            download(
-                "asm-tree-9.10.1.jar",
-                "https://repo.maven.apache.org/maven2/org/ow2/asm/asm-tree/9.10.1/asm-tree-9.10.1.jar",
-                "3dfb0d5b6a106cd40b5b250e39935fbf2f927f4477546a5369a3ac609cf0506b",
-            ),
-        ]
-        with tempfile.TemporaryDirectory() as output:
-            run(
-                "javac",
-                "-proc:none",
-                "-Xlint:divzero,empty,fallthrough,finally,-removal",
-                "-Werror",
-                "-cp",
-                os.pathsep.join(map(str, jars)),
-                "-d",
-                output,
-                "scripts/PatchLrTactical.java",
-            )
-
-
 def tests():
-    if (ROOT / "package.json").is_file():
-        import json
-
-        if "test" in json.loads((ROOT / "package.json").read_text())["scripts"]:
-            run("pnpm" if (ROOT / "pnpm-lock.yaml").is_file() else "npm", "run", "test")
-        if "config:test" in json.loads((ROOT / "package.json").read_text())["scripts"]:
-            run("pnpm", "run", "config:test")
-    for directory in (
-        "tests",
-        "scripts/dev/tests",
-        "tools/workshop",
-        ".github/actions/release-text",
-    ):
-        if (ROOT / directory).is_dir():
-            run(
-                "python",
-                "-m",
-                "unittest",
-                "discover",
-                "-s",
-                directory,
-                "-p",
-                "test_*.py",
-                "-v",
-            )
-    if (ROOT / "go.mod").is_file():
-        run("go", "test", "-p", "1", "./...")
-    if (ROOT / "Cargo.toml").is_file():
-        run("cargo", "test", "--workspace", "--locked")
-    for script in (
-        "scripts/test-prepare-updater.py",
-        "scripts/test-rollback-release.py",
-    ):
-        if (ROOT / script).is_file():
-            run("python", script)
+    for directory in ("tests", ".github/actions/release-text"):
+        run(
+            "python",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            directory,
+            "-p",
+            "test_*.py",
+            "-v",
+        )
+    run("cargo", "test", "--workspace", "--locked")
+    run("python", "scripts/test-prepare-updater.py")
+    run("python", "scripts/test-rollback-release.py")
 
 
 def main():
@@ -553,67 +379,8 @@ def main():
         return
     if mode == "setup":
         wire_hooks(strict=True)
-        if (ROOT / "package.json").is_file():
-            if (ROOT / "pnpm-lock.yaml").is_file():
-                run("pnpm", "install", "--frozen-lockfile")
-            else:
-                run("npm", "ci")
-        for name in ("ruff", "actionlint", "prettier"):
+        for name in ("ruff", "actionlint", "prettier", "shellcheck", "shfmt"):
             tool(name)
-        if any(f.endswith(".sh") for f in files):
-            tool("shellcheck")
-            tool("shfmt")
-        if "GITHUB_PATH" in os.environ and (ROOT / "pnpm-lock.yaml").is_file():
-            with Path(os.environ["GITHUB_PATH"]).open(
-                "a", encoding="utf-8", newline="\n"
-            ) as output:
-                output.write(str(ROOT / ".cache/quality/npm/node_modules/.bin") + "\n")
-        return
-    if mode in ("dev", "start", "test-postgres"):
-        if (ROOT / "package.json").is_file():
-            run(
-                "pnpm" if (ROOT / "pnpm-lock.yaml").is_file() else "npm",
-                "run",
-                "test:postgres" if mode == "test-postgres" else mode,
-                *sys.argv[2:],
-            )
-        elif (ROOT / "main.go").is_file() and mode in ("dev", "start"):
-            run("go", "run", ".", *sys.argv[2:])
-        else:
-            raise SystemExit("No matching application command in this repository")
-        return
-    if mode == "build":
-        wrappers = [ROOT / f for f in files if Path(f).name == "gradlew"]
-        if wrappers:
-            for wrapper in wrappers:
-                run(
-                    gradle_command(wrapper),
-                    "build",
-                    "--no-daemon",
-                    "--max-workers=2",
-                    "-Dorg.gradle.jvmargs=-Xmx2G",
-                    cwd=wrapper.parent,
-                )
-        elif (ROOT / "package.json").is_file():
-            run(
-                "pnpm" if (ROOT / "pnpm-lock.yaml").is_file() else "npm", "run", "build"
-            )
-        elif (ROOT / "go.mod").is_file():
-            run("go", "build", "-p", "1", "./...")
-        elif (ROOT / "scripts/build.py").is_file():
-            run("python", "scripts/build.py", *sys.argv[2:])
-        elif (ROOT / "scripts/patch.py").is_file():
-            run("python", "scripts/patch.py", *sys.argv[2:])
-        elif (ROOT / "scripts/build-music.py").is_file():
-            run("python", "scripts/build-music.py", *sys.argv[2:], "--no-publish")
-        elif (ROOT / "build.py").is_file():
-            run("python", "build.py", *sys.argv[2:])
-        elif (ROOT / "scripts/build-client.py").is_file():
-            run("python", "scripts/build-client.py", *sys.argv[2:])
-        elif (ROOT / "scripts/build-distribution.py").is_file():
-            run("python", "scripts/build-distribution.py", *sys.argv[2:])
-        else:
-            raise SystemExit("This repository has no standalone build target")
         return
     if mode in ("lint", "check"):
         lint(files)
@@ -626,8 +393,6 @@ def main():
         return
     if mode in ("test", "check"):
         tests()
-    if mode in ("compile", "check"):
-        compile_check(files)
 
 
 if __name__ == "__main__":

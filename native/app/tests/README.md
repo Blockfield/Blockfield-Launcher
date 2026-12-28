@@ -1,7 +1,7 @@
 # Native e2e screen tests
 
-Two layers gate every merge into `feat/native-slint` (workflow
-`.github/workflows/native.yml`, matrix Windows/macOS/Ubuntu).
+Two layers check every pull request into `main` (workflow
+`.github/workflows/native.yml`, Windows and Ubuntu).
 
 - **Layer 1** — `tests/suite/main.rs` (scenarios in `tests/suite/`): in-process scenarios driving the
   real Slint UI tree headless via the Slint testing backend

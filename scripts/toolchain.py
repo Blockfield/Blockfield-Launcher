@@ -256,8 +256,8 @@ def tool(name):
                 "ruff==0.16.10",
             )
         return directory / ("Scripts/ruff.exe" if os.name == "nt" else "bin/ruff")
-    if name in ("prettier", "pnpm"):
-        version = {"prettier": "3.9.9", "pnpm": "12.9.1"}[name]
+    if name == "prettier":
+        version = "3.9.9"
         directory = CACHE / "npm"
         binary = (
             directory
