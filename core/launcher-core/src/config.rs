@@ -391,13 +391,20 @@ pub fn config_path(app_data_dir: &Path) -> PathBuf {
 /// Load the launcher config from disk, or return defaults.
 pub fn load_config(app_data_dir: &Path) -> LauncherConfig {
     let path = config_path(app_data_dir);
-    let mut config: LauncherConfig = match std::fs::read_to_string(&path) {
-        Ok(json) => serde_json::from_str(&json).unwrap_or_else(|e| {
+    let mut config: LauncherConfig = match std::fs::read(&path) {
+        Ok(json) => serde_json::from_slice(&json).unwrap_or_else(|e| {
             log::warn!("Failed to parse launcher config, using defaults: {e}");
+            if let Err(e) = crate::atomic_file::quarantine(&path) {
+                log::warn!("Cannot keep a copy of the damaged launcher config: {e}");
+            }
             LauncherConfig::default()
         }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            log::info!("No existing launcher config, using defaults");
+            LauncherConfig::default()
+        }
         Err(e) => {
-            log::info!("No existing launcher config ({e}), using defaults");
+            log::warn!("Cannot read launcher config, using defaults: {e}");
             LauncherConfig::default()
         }
     };
@@ -430,25 +437,8 @@ pub fn save_config(app_data_dir: &PathBuf, config: &LauncherConfig) -> Result<()
     let path = config_path(app_data_dir);
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
-    #[cfg(unix)]
-    let written = {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .and_then(|mut file| {
-                // `mode` only applies on create; configs written by older versions stay 0644.
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                file.write_all(json.as_bytes())
-            })
-    };
-    #[cfg(not(unix))]
-    let written = std::fs::write(&path, json);
-    written.map_err(|e| format!("Failed to write config: {e}"))?;
+    crate::atomic_file::write_private(&path, json.as_bytes())
+        .map_err(|e| format!("Failed to write config: {e}"))?;
     log::info!("Launcher config saved to {}", path.display());
     Ok(())
 }
@@ -687,6 +677,23 @@ mod tests {
             default_workshop_server_from(None, None),
             "raknet;workshop.blockfield.pro:25567"
         );
+    }
+
+    #[test]
+    fn damaged_config_is_kept_aside_and_the_next_save_works() {
+        let scratch = tempfile::tempdir().unwrap();
+        let app_data = scratch.path().to_path_buf();
+        let path = config_path(&app_data);
+        for damaged in [&b"{\"ramMb\": 61"[..], &[0u8; 64][..]] {
+            std::fs::write(&path, damaged).unwrap();
+            let config = load_config(&app_data);
+            assert_eq!(config.ram_mb, LauncherConfig::default().ram_mb);
+            let kept = crate::atomic_file::corrupt_path(&path);
+            assert_eq!(std::fs::read(kept).unwrap(), damaged);
+            assert!(!path.exists());
+            save_config(&app_data, &config).unwrap();
+            assert_eq!(load_config(&app_data).game_dir, config.game_dir);
+        }
     }
 
     #[test]

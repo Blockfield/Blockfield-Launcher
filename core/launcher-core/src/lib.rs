@@ -1,3 +1,4 @@
+pub mod atomic_file;
 pub mod config;
 pub mod dev;
 pub mod errors;
