@@ -63,6 +63,7 @@ enum Action {
     Cancel,
 }
 
+#[cfg(feature = "harness")]
 pub fn attach_fixtures(app: &AppWindow) {
     let weak = app.as_weak();
     app.on_download_modpack(move || {

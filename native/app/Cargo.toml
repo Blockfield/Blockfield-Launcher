@@ -10,6 +10,11 @@ build = "build.rs"
 
 [workspace]
 
+[features]
+# Fixture states, captures, the e2e walk and self-checks. Tests turn it on by
+# themselves; release builds leave it out.
+harness = []
+
 [dependencies]
 launcher-app = { path = "../../core/launcher-app" }
 launcher-core = { path = "../../core/launcher-core" }
@@ -53,6 +58,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 [dev-dependencies]
 # Headless Slint testing backend for Layer 1 (ElementHandle tree driving).
 i-slint-backend-testing = "1.18.1"
+blockfield-native = { path = ".", features = ["harness"] }
 
 [build-dependencies]
 tauri-winres = "0.3.6"

@@ -11,7 +11,7 @@ From `native/app` with the repository Rust 1.99.0 toolchain:
 ```sh
 cargo fmt --check
 CARGO_BUILD_JOBS=4 cargo clippy -- -D warnings
-CARGO_BUILD_JOBS=4 cargo build --release --locked
+CARGO_BUILD_JOBS=4 cargo build --release --locked --features harness
 ```
 
 Skia requires the platform C++ runtime plus fontconfig/freetype on Linux. On the owner's immutable OS, the runtime exists but its development symlink does not. The checked build used only this project-local linker workaround:
@@ -19,7 +19,7 @@ Skia requires the platform C++ runtime plus fontconfig/freetype on Linux. On the
 ```sh
 mkdir -p target/link-libs
 ln -sf /usr/lib64/libstdc++.so.6 target/link-libs/libstdc++.so
-LIBRARY_PATH="$PWD/target/link-libs" CARGO_BUILD_JOBS=4 cargo build --release --locked
+LIBRARY_PATH="$PWD/target/link-libs" CARGO_BUILD_JOBS=4 cargo build --release --locked --features harness
 ```
 
 No packages were installed into the base OS. Do not run a GUI on the owner's display for this POC.

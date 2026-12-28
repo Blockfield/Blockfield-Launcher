@@ -152,11 +152,13 @@ pub fn clear_cache() {
 
 /// Deterministic fixture face from the bundled 64x64 test skin, so goldens
 /// and Layer-1 tests render the same overlay every run.
+#[cfg(feature = "harness")]
 pub fn fixture_face() -> Image {
     face_image_from_skin(include_bytes!("../assets/fixtures/skin.png")).unwrap_or_default()
 }
 
 /// Patch fixture faces into every avatar slot (rows, self card, shell).
+#[cfg(feature = "harness")]
 pub fn apply_fixture_faces(app: &AppWindow) {
     let face = fixture_face();
     patch_rows(app, &face);
@@ -164,6 +166,7 @@ pub fn apply_fixture_faces(app: &AppWindow) {
     app.set_shell_face(face);
 }
 
+#[cfg(feature = "harness")]
 fn patch_rows(app: &AppWindow, face: &Image) {
     let rows = app.get_stats_rows();
     let Some(vec) = rows.as_any().downcast_ref::<VecModel<StatsRow>>() else {

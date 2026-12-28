@@ -188,20 +188,6 @@ pub enum Backend {
     Core(Handle),
 }
 
-pub fn fixtures_requested(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        matches!(
-            arg.as_str(),
-            "--state"
-                | "--scenario"
-                | "--e2e"
-                | "--capture-dir"
-                | "--e2e-golden"
-                | "--e2e-update-goldens"
-        )
-    }) || std::env::var_os("BLOCKFIELD_CAPTURE_STATE").is_some()
-}
-
 fn initial_main_data() -> MainData {
     MainData {
         checking: true,
@@ -332,14 +318,8 @@ pub fn apply_role_outcome(app: &AppWindow, outcome: &crate::stats::StatsOutcome)
 impl Backend {
     pub fn start(self, app: &AppWindow) {
         let Self::Core(handle) = self else {
-            crate::fixtures::apply(app);
-            crate::main_ops::attach_fixtures(app);
-            crate::auth::attach_fixtures(app);
-            crate::update::attach_fixtures(app);
-            crate::stats::wire_fixtures(app);
-            crate::settings_fixtures::defaults(app);
-            crate::settings_tabs::wire(app, None);
-            crate::lang::wire(app, None);
+            #[cfg(feature = "harness")]
+            crate::fixtures::wire(app);
             return;
         };
         let weak = app.as_weak();
@@ -1722,27 +1702,6 @@ mod tests {
 
         rt.shutdown_timeout(std::time::Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(temp_dir);
-    }
-
-    #[test]
-    fn explicit_capture_and_test_flags_use_fixtures() {
-        for flag in [
-            "--state",
-            "--scenario",
-            "--capture-dir",
-            "--e2e",
-            "--e2e-golden",
-            "--e2e-update-goldens",
-        ] {
-            assert!(super::fixtures_requested(&[flag.into(), "value".into()]));
-        }
-        if std::env::var_os("BLOCKFIELD_CAPTURE_STATE").is_none() {
-            assert!(!super::fixtures_requested(&[]));
-            assert!(!super::fixtures_requested(&[
-                "--idle-seconds".into(),
-                "1".into()
-            ]));
-        }
     }
 
     #[test]

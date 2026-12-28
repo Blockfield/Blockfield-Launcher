@@ -91,7 +91,7 @@ jobs:
         timeout-minutes: 25
         run: |
           cd native/app
-          cargo build --locked --profile ci-test --bin blockfield-native
+          cargo build --locked --profile ci-test --features harness --bin blockfield-native
       - name: Real-data smoke + assertions
         timeout-minutes: 8
         env:

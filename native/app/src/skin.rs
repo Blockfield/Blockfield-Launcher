@@ -12,7 +12,6 @@ use launcher_app::LauncherAppState;
 use skin3d::slint::{ClockMode, FrameSink, HostOptions, PreviewHost, SkinSource, default_source};
 use slint::{
     ComponentHandle, Timer,
-    platform::WindowEvent,
     winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent as WinitEvent},
 };
 use tokio::runtime::Handle;
@@ -530,7 +529,9 @@ pub fn attach(app: &AppWindow, activity: &Rc<Activity>) -> std::io::Result<Rc<Pr
     Ok(host)
 }
 
+#[cfg(feature = "harness")]
 pub fn arm_self_check(app: &AppWindow, host: &Rc<PreviewHost>) {
+    use slint::platform::WindowEvent;
     let weak = app.as_weak();
     let check = host.clone();
     host.set_on_ready(move || {

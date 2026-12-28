@@ -1,9 +1,41 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use blockfield_native::{
-    AppWindow, backend, deep_link, fixtures, idle_self_check, runtime, single_instance, skin,
-};
-use slint::{ComponentHandle, Model};
+#[cfg(feature = "harness")]
+use blockfield_native::harness;
+use blockfield_native::{AppWindow, backend, deep_link, runtime, single_instance, skin};
+use slint::ComponentHandle;
+
+#[cfg(not(feature = "harness"))]
+mod harness {
+    use blockfield_native::{AppWindow, PreviewHost, window_activity::Activity};
+    use std::rc::Rc;
+
+    pub struct Options;
+    pub struct Timers;
+
+    impl Options {
+        pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
+            match args.into_iter().next() {
+                Some(arg) => Err(format!("Unknown argument: {arg}")),
+                None => Ok(Self),
+            }
+        }
+
+        pub fn uses_fixtures(&self) -> bool {
+            false
+        }
+
+        pub fn start(
+            self,
+            _: &AppWindow,
+            _: &Rc<PreviewHost>,
+            _: &Rc<Activity>,
+            _: bool,
+        ) -> Result<Timers, Box<dyn std::error::Error>> {
+            Ok(Timers)
+        }
+    }
+}
 
 // Resident set size in KiB (Linux only; None elsewhere) for the RENDERER_PROBE cost line.
 #[cfg(target_os = "linux")]
@@ -162,8 +194,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // second launch forwards its invite links and exits. Probe children exit
     // above, fixture/capture/e2e runs bypass the lock like parallel harnesses.
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
-    let harness_run = backend::fixtures_requested(&cli_args);
     let cli_links = single_instance::collect_links(&cli_args);
+    let dev = cli_args.iter().any(|arg| arg == "--dev");
+    let harness = harness::Options::parse(
+        cli_args
+            .into_iter()
+            .filter(|arg| arg != "--dev" && !single_instance::is_link(arg)),
+    )?;
+    let harness_run = harness.uses_fixtures();
     let primary_listener = if harness_run {
         None
     } else {
@@ -203,48 +241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let app = AppWindow::new()?;
     blockfield_native::lang::apply(&app, blockfield_native::lang::startup(harness_run));
-    let mut state = std::env::var("BLOCKFIELD_CAPTURE_STATE").unwrap_or_else(|_| "main".into());
-    let mut scenario = "default".to_string();
-    let mut capture_dir = None;
-    let mut e2e_dir = None;
-    let mut e2e_golden = None;
-    let mut e2e_update = false;
-    let mut idle_seconds = None;
-    let mut smoke_text: Option<String> = None;
-    let mut dev = false;
-    let mut self_check = false;
-    let mut idle_self_check_flag = false;
-    let use_fixtures = harness_run;
-    let mut args = cli_args.into_iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--capture-dir" => capture_dir = Some(args.next().ok_or("--capture-dir needs a path")?),
-            "--e2e" => e2e_dir = Some(args.next().ok_or("--e2e needs an output dir")?),
-            "--e2e-golden" => e2e_golden = Some(args.next().ok_or("--e2e-golden needs a dir")?),
-            "--e2e-update-goldens" => e2e_update = true,
-            "--idle-seconds" => {
-                idle_seconds = Some(
-                    args.next()
-                        .ok_or("--idle-seconds needs a duration")?
-                        .parse::<u64>()?,
-                )
-            }
-            "--state" => state = args.next().ok_or("--state needs a name")?,
-            "--scenario" => scenario = args.next().ok_or("--scenario needs a name")?,
-            "--freeze-motion" => app
-                .global::<blockfield_native::MainMotion>()
-                .set_enabled(false),
-            "--smoke-text" => smoke_text = Some(args.next().ok_or("--smoke-text needs a path")?),
-            "--self-check" => self_check = true,
-            "--idle-self-check" => idle_self_check_flag = true,
-            "--dev" => dev = true,
-            // Invite links travel through the single-instance channel; the
-            // parser tolerates them here, handling happens below.
-            _ if single_instance::is_link(&arg) => {}
-            _ => return Err(format!("Unknown argument: {arg}").into()),
-        }
-    }
-    let runtime = (!use_fixtures).then(runtime::new).transpose()?;
+    let runtime = (!harness_run).then(runtime::new).transpose()?;
     let backend = match &runtime {
         Some(runtime) => backend::Backend::Core(runtime.handle().clone()),
         None => backend::Backend::Fixtures,
@@ -264,59 +261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if dev {
         app.set_dev_build(true);
     }
-    if use_fixtures {
-        if ["settings-general", "settings-runtime", "settings-commands"].contains(&state.as_str()) {
-            blockfield_native::settings_fixtures::apply(&app, &state, &scenario)?;
-        } else if state == "settings-skin" {
-            fixtures::apply_settings(&app)?;
-        } else if state == "stats" {
-            fixtures::apply_stats(&app, &scenario)?;
-        } else if state == "login" {
-            fixtures::apply_login(&app, &scenario)?;
-        } else if state == "firstrun" {
-            fixtures::apply_firstrun(&app)?;
-        } else if state == "update" {
-            fixtures::apply_update(&app, &scenario)?;
-        } else {
-            fixtures::apply_main(&app, &state, &scenario)?;
-        }
-    }
-    if use_fixtures {
-        app.set_dev_build(dev);
-    }
-    if self_check {
-        skin::arm_self_check(&app, &skin_host);
-    }
-    if idle_self_check_flag {
-        idle_self_check::arm(&app, &activity);
-    }
-    let _capture_timer = capture_dir
-        .map(|path| blockfield_native::capture::start(&app, &skin_host, path.into()))
-        .transpose()?;
-    let _e2e_timer = match (e2e_dir, e2e_golden) {
-        (Some(out), Some(golden)) => Some(blockfield_native::e2e::start(
-            &app,
-            &skin_host,
-            out.into(),
-            golden.into(),
-            e2e_update,
-        )?),
-        (Some(_), None) => return Err("--e2e needs --e2e-golden <dir>".into()),
-        (None, _) => None,
-    };
-    if let Some(seconds) = idle_seconds {
-        // Smoke gate: snapshot the settled UI strings just before quitting so
-        // CI can assert on real text without OCR. Never a fixture trigger.
-        let weak = app.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_secs(seconds), move || {
-            if let (Some(path), Some(app)) = (smoke_text, weak.upgrade())
-                && let Err(error) = std::fs::write(&path, smoke_dump(&app))
-            {
-                eprintln!("smoke-text write failed: {error}");
-            }
-            slint::quit_event_loop().expect("finish idle run");
-        });
-    }
+    let _timers = harness.start(&app, &skin_host, &activity, dev)?;
     if harness_run {
         app.show()?;
     } else {
@@ -337,62 +282,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     result?;
     Ok(())
-}
-
-/// Smoke-gate text snapshot: every user-visible string the gate asserts on.
-/// Update-log lines are included: since D7 the fixed "12:00:01" stamps live in
-/// fixtures:: only and real runs stamp the local time, so a fixture marker in
-/// the log tells a fixture leak apart from a real run.
-fn smoke_dump(app: &AppWindow) -> String {
-    let main = app.get_main_data();
-    let update = app.get_update_data();
-    let dev = app.get_dev_data();
-    let mut out = [
-        ("show_main", app.get_show_main().to_string()),
-        ("show_login", app.get_show_login().to_string()),
-        ("show_firstrun", app.get_show_firstrun().to_string()),
-        ("show_init_error", app.get_show_init_error().to_string()),
-        ("chrome_title", app.get_chrome_title().to_string()),
-        ("brand", app.get_brand().to_string()),
-        ("subtitle", app.get_subtitle().to_string()),
-        ("username", app.get_username().to_string()),
-        ("role", app.get_role().to_string()),
-        ("launcher_label", app.get_launcher_label().to_string()),
-        ("server_label", app.get_server_label().to_string()),
-        ("support_label", app.get_support_label().to_string()),
-        ("network_label", app.get_network_label().to_string()),
-        ("update_label", app.get_update_label().to_string()),
-        ("login_mode", app.get_login_mode().to_string()),
-        ("login_username", app.get_login_username().to_string()),
-        ("login_error", app.get_login_error().to_string()),
-        ("init_error", app.get_init_error().to_string()),
-        ("stats_board_error", app.get_stats_board_error().to_string()),
-        ("stats_self_error", app.get_stats_self_error().to_string()),
-        ("dev_server", dev.server.to_string()),
-        ("dev_freeze", dev.freeze.to_string()),
-        ("dev_jvm_args", dev.jvm_args.to_string()),
-        ("dev_pack_url", dev.pack_url.to_string()),
-        ("update_phase", update.phase.to_string()),
-        ("update_patch", update.patch.to_string()),
-        ("update_status", update.status_message.to_string()),
-        ("update_description", update.description.to_string()),
-        ("main_players", main.players.to_string()),
-        ("main_ping", main.ping.to_string()),
-        ("main_installed", main.installed.to_string()),
-        ("main_latest", main.latest.to_string()),
-        ("main_size", main.size.to_string()),
-        ("main_server", main.server_address.to_string()),
-        ("main_check_error", main.check_error.to_string()),
-    ]
-    .iter()
-    .map(|(key, value)| format!("{key}={value}"))
-    .collect::<Vec<_>>();
-    // D7 tripwire: fixture log lines carry fixed "12:00:01" stamps while real
-    // runs stamp the local time, so any fixture marker here is a real leak.
-    for (index, line) in update.log.iter().enumerate() {
-        out.push(format!("update_log[{index}]={} {}", line.ts, line.msg));
-    }
-    out.join("\n") + "\n"
 }
 
 #[cfg(test)]

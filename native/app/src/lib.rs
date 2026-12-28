@@ -2,19 +2,28 @@ pub mod auth;
 pub mod avatars;
 pub mod backend;
 pub mod bridge;
+#[cfg(feature = "harness")]
 pub mod capture;
 pub mod content;
 pub mod deep_link;
+#[cfg(feature = "harness")]
 pub mod e2e;
+#[cfg(feature = "harness")]
 pub mod fixtures;
+#[cfg(feature = "harness")]
+pub mod harness;
+#[cfg(feature = "harness")]
 pub mod idle_self_check;
 pub mod lang;
+#[cfg(feature = "harness")]
 mod main_e2e;
 pub mod main_ops;
 pub mod motion;
 pub mod pickers;
 pub mod runtime;
+#[cfg(feature = "harness")]
 pub mod settings_e2e;
+#[cfg(feature = "harness")]
 pub mod settings_fixtures;
 pub mod settings_tabs;
 pub mod single_instance;
@@ -109,6 +118,15 @@ pub fn hide_instead_of_quit(app: &AppWindow) -> bool {
     }
     let _ = app.hide();
     true
+}
+
+fn find_option(options: &slint::ModelRc<slint::SharedString>, search: &str) -> i32 {
+    use slint::Model;
+    options
+        .iter()
+        .position(|option| option.to_lowercase().starts_with(&search.to_lowercase()))
+        .map(|index| index as i32)
+        .unwrap_or(-1)
 }
 
 /// Build the app window and wire every callback exactly as the shipped binary
@@ -208,48 +226,31 @@ pub fn wire_app(
             skin::sync_visibility(&app, &slim_host);
         }
     });
-    match &backend {
-        backend::Backend::Fixtures => {
-            app.on_browse_skin(|| eprintln!("POC settings: skin browse is a stub (no backend)"));
-            app.on_browse_cape(|| eprintln!("POC settings: cape browse is a stub (no backend)"));
-        }
-        backend::Backend::Core(_) => {
-            // Same PNG filter as Tauri `handleBrowsePng`; run off the UI thread
-            // so the OS event loop stays live while the dialog is open, then
-            // refresh the 3D preview via the UI-thread `skin_preview_sync` hook.
-            let weak = app.as_weak();
-            app.on_browse_skin(move || {
-                crate::pickers::spawn_picker(
-                    weak.clone(),
-                    crate::pickers::pick_png,
-                    |app, picked| {
-                        if let Some(path) = picked {
-                            app.set_skin_path(path.into());
-                            app.set_skin_message("".into());
-                            app.invoke_skin_preview_sync();
-                        }
-                    },
-                );
+    if let backend::Backend::Core(_) = &backend {
+        // Same PNG filter as Tauri `handleBrowsePng`; run off the UI thread
+        // so the OS event loop stays live while the dialog is open, then
+        // refresh the 3D preview via the UI-thread `skin_preview_sync` hook.
+        let weak = app.as_weak();
+        app.on_browse_skin(move || {
+            crate::pickers::spawn_picker(weak.clone(), crate::pickers::pick_png, |app, picked| {
+                if let Some(path) = picked {
+                    app.set_skin_path(path.into());
+                    app.set_skin_message("".into());
+                    app.invoke_skin_preview_sync();
+                }
             });
-            let weak = app.as_weak();
-            app.on_browse_cape(move || {
-                crate::pickers::spawn_picker(
-                    weak.clone(),
-                    crate::pickers::pick_png,
-                    |app, picked| {
-                        if let Some(path) = picked {
-                            app.set_cape_path(path.into());
-                            app.set_skin_message("".into());
-                            app.invoke_skin_preview_sync();
-                        }
-                    },
-                );
+        });
+        let weak = app.as_weak();
+        app.on_browse_cape(move || {
+            crate::pickers::spawn_picker(weak.clone(), crate::pickers::pick_png, |app, picked| {
+                if let Some(path) = picked {
+                    app.set_cape_path(path.into());
+                    app.set_skin_message("".into());
+                    app.invoke_skin_preview_sync();
+                }
             });
-        }
+        });
     }
-    app.on_upload_skin(|| eprintln!("POC settings: skin upload is a stub (no backend)"));
-    app.on_settings_reset(|| eprintln!("POC settings: reset is a stub (no backend)"));
-    app.on_settings_save(|| eprintln!("POC settings: save is a stub (no backend)"));
     let frame_host = skin_host.clone();
     app.on_skin_frame_ready(move || frame_host.poll_frame());
     let drag_host = skin_host.clone();
@@ -257,7 +258,7 @@ pub fn wire_app(
     let drag_by_host = skin_host.clone();
     app.on_skin_drag_by(move |dx, dy| drag_by_host.on_drag_by(dx, dy));
     app.global::<SelectSearch>()
-        .on_find(|options, search| fixtures::find_option(&options, &search));
+        .on_find(|options, search| find_option(&options, &search));
     app.global::<MainText>().on_launch_sub(main_ops::launch_sub);
     app.global::<MainText>().on_friendly_error(|raw, context| {
         let context = launcher_core::errors::ErrorContext::from_slug(&context)
@@ -268,71 +269,6 @@ pub fn wire_app(
     });
     app.global::<MainText>()
         .on_maintenance_banner(maintenance_banner);
-    let weak = app.as_weak();
-    app.on_deploy(move || {
-        if let Some(app) = weak.upgrade() {
-            let mut data = app.get_main_data();
-            if !data.needs_setup && unsaved::defer_deploy(&app) {
-                return;
-            }
-            if data.needs_setup {
-                app.set_room_message(
-                    "POC: подготовка сборки (UpdateScreen вне области этого экрана)." // i18n-ignore: fixture-only POC stub message
-                        .into(),
-                );
-            } else {
-                data.launching = true;
-                data.phase = "launching".into();
-                app.set_main_data(data);
-            }
-        }
-    });
-    let weak = app.as_weak();
-    app.on_verify(move || {
-        if let Some(app) = weak.upgrade() {
-            let mut data = app.get_main_data();
-            data.checking = true;
-            app.set_main_data(data);
-            let weak = app.as_weak();
-            slint::Timer::single_shot(std::time::Duration::from_secs(1), move || {
-                if let Some(app) = weak.upgrade() {
-                    let mut data = app.get_main_data();
-                    data.checking = false;
-                    app.set_main_data(data);
-                }
-            });
-        }
-    });
-    let weak = app.as_weak();
-    app.on_join(move |id| {
-        if let Some(app) = weak.upgrade() {
-            app.set_room_message(
-                if app.get_main_data().phase == "running" {
-                    tr!(
-                        "Запрос передан игре. Результат входа появится в игровом меню.",
-                        "Запит передано грі. Результат входу з'явиться в ігровому меню.",
-                        "Sent to the game. The join result appears in the in-game menu."
-                    )
-                } else if id == "lobby" {
-                    tr!(
-                        "После подготовки игра подключится к лобби.",
-                        "Після підготовки гра підключиться до лобі.",
-                        "After setup the game joins the lobby."
-                    )
-                } else {
-                    tr!(
-                        "После подготовки игра подключится к выбранному матчу.",
-                        "Після підготовки гра підключиться до обраного матчу.",
-                        "After setup the game joins the selected match."
-                    )
-                }
-                .into(),
-            );
-            if app.get_main_data().phase != "running" {
-                app.invoke_deploy();
-            }
-        }
-    });
     unsaved::wire(app);
     backend.start(app);
     Ok((skin_host, activity))
@@ -434,5 +370,16 @@ mod tests {
         assert!(app_slint.contains(
             "title: root.dev-build ? \"Blockfield Launcher DEV\" : \"Blockfield Launcher\";"
         ));
+    }
+
+    #[test]
+    fn select_typeahead_handles_cyrillic_and_prefixes() {
+        let options = slint::ModelRc::new(slint::VecModel::from(vec![
+            "Игра".into(),
+            "Мастерская".into(),
+        ]));
+        assert_eq!(find_option(&options, "ма"), 1);
+        assert_eq!(find_option(&options, "ИГ"), 0);
+        assert_eq!(find_option(&options, "нет"), -1);
     }
 }

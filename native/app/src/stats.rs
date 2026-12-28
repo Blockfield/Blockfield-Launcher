@@ -633,6 +633,7 @@ impl StatsRequests {
 
 /// Fixture-mode callbacks: pager and filters mutate the fixture state
 /// synchronously (deterministic for Layer 1); refresh re-applies fixtures.
+#[cfg(feature = "harness")]
 pub fn wire_fixtures(app: &AppWindow) {
     let weak = app.as_weak();
     app.on_stats_page_delta(move |delta| {

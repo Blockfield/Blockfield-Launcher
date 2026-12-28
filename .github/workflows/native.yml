@@ -99,6 +99,7 @@ jobs:
         run: |
           cd native/app
           cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked -- -D warnings
       - name: Record tested tree
         if: steps.rust-cache.outputs.cache-hit == 'true'
         uses: ./.github/actions/tested-tree
@@ -191,7 +192,7 @@ jobs:
         timeout-minutes: 30
         run: |
           cd native/app
-          cargo build --locked --profile ci-test --bin blockfield-native
+          cargo build --locked --profile ci-test --features harness --bin blockfield-native
       - name: Smoke-check Linux .deb and .AppImage packaging
         if: runner.os == 'Linux'
         timeout-minutes: 5
