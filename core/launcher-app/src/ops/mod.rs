@@ -35,3 +35,35 @@ pub(crate) fn test_state(
         events: Arc::new(|_| {}),
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_pack(
+    profile: launcher_core::config::ClientProfile,
+    server: &str,
+) -> crate::PackState {
+    use launcher_net::pack::{Artifact, LauncherInfo, PackMeta};
+
+    let artifact = || Artifact {
+        url: String::new(),
+        sha256: String::new(),
+        source: None,
+    };
+    crate::PackState {
+        profile,
+        info: LauncherInfo {
+            pack: String::new(),
+            server: server.into(),
+            installer: artifact(),
+            bootstrap: artifact(),
+            java: Default::default(),
+            skins: None,
+            pack_mirrors: Vec::new(),
+        },
+        meta: PackMeta {
+            version: "1.0".into(),
+            index_hash: "hash".into(),
+            minecraft: "1.21.1".into(),
+            loader: None,
+        },
+    }
+}

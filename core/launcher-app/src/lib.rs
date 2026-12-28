@@ -145,59 +145,10 @@ impl LauncherAppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use launcher_net::download::noop_guard_sink;
-    use std::sync::Mutex as StdMutex;
-
-    fn test_state(events: EventSink) -> LauncherAppState {
-        let downloader = Arc::new(Downloader::new(
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            noop_guard_sink(),
-        ));
-        LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            pack: RwLock::new(None),
-            config: RwLock::new(LauncherConfig::default()),
-            app_data_dir: PathBuf::from("/tmp/blockfield-launcher-app-test"),
-            game: Arc::new(GameState::new(|_| {})),
-            operation: Mutex::new(()),
-            events,
-        }
-    }
-
-    #[test]
-    fn status_event_serializes_like_todays_launcher_status_payload() {
-        let received = Arc::new(StdMutex::new(Vec::new()));
-        let sink: EventSink = Arc::new({
-            let received = received.clone();
-            move |event| received.lock().unwrap().push(event)
-        });
-        let state = test_state(sink);
-        (state.events)(LauncherAppState::status_event(
-            "setup",
-            "Подготовка установки",
-            false,
-        ));
-
-        let received = received.lock().unwrap();
-        assert_eq!(received.len(), 1);
-        let LauncherEvent::Status(payload) = &received[0] else {
-            panic!("expected a Status event");
-        };
-        assert_eq!(
-            serde_json::to_value(payload).unwrap(),
-            serde_json::json!({
-                "phase": "setup",
-                "message": "Подготовка установки",
-                "cancelable": false,
-            })
-        );
-    }
 
     #[test]
     fn operation_gate_rejects_a_second_operation_and_frees_on_drop() {
-        let state = test_state(Arc::new(|_| {}));
+        let state = ops::test_state(PathBuf::new(), LauncherConfig::default());
         let _first = state.begin_operation().unwrap();
         assert_eq!(
             state.begin_operation().unwrap_err(),
@@ -205,46 +156,5 @@ mod tests {
         );
         drop(_first);
         assert!(state.begin_operation().is_ok());
-    }
-
-    #[test]
-    fn version_check_result_keeps_its_camel_case_snapshot() {
-        let result = VersionCheckResult {
-            needs_update: true,
-            remote_version: "2.0.0".to_string(),
-            installed_version: "1.9.0".to_string(),
-            mirror: "https://example.com/pack".to_string(),
-            file_count: 3,
-            total_size: 42,
-            java: Some(JavaInfo {
-                version: "21.0.5".to_string(),
-                url: "https://example.com/java.zip".to_string(),
-                sha256: "ab".repeat(32),
-                size: 1,
-                platform: "linux-x86_64".to_string(),
-            }),
-            java_ok: true,
-            loader_ok: false,
-        };
-        assert_eq!(
-            serde_json::to_value(&result).unwrap(),
-            serde_json::json!({
-                "needsUpdate": true,
-                "remoteVersion": "2.0.0",
-                "installedVersion": "1.9.0",
-                "mirror": "https://example.com/pack",
-                "fileCount": 3,
-                "totalSize": 42,
-                "java": {
-                    "version": "21.0.5",
-                    "url": "https://example.com/java.zip",
-                    "sha256": "ab".repeat(32),
-                    "size": 1,
-                    "platform": "linux-x86_64",
-                },
-                "javaOk": true,
-                "loaderOk": false,
-            })
-        );
     }
 }

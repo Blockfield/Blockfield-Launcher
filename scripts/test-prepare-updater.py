@@ -15,7 +15,7 @@ updater = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(updater)
 
 
-class PrepareUpdaterTests(unittest.TestCase):
+class ReleaseAssetsCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -32,6 +32,8 @@ class PrepareUpdaterTests(unittest.TestCase):
             (self.root / name).write_bytes(b"bundle")
             (self.root / (name + ".sig")).write_text("signature-" + name + "\n")
 
+
+class PrepareUpdaterTests(ReleaseAssetsCase):
     def test_builds_fresh_latest_json_with_all_native_platforms(self):
         updater.prepare(self.root, self.version, notes="Release notes")
         data = json.loads(self.manifest.read_text())
@@ -115,36 +117,21 @@ class PrepareUpdaterTests(unittest.TestCase):
                 signature.write_text(sig_content)
 
 
-class PrepareNativeUpdaterTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        self.version = "2.0.1"
-        self.names = {
-            "linux-x86_64": f"blockfield-launcher_{self.version}_amd64.AppImage",
-            "linux-x86_64-deb": f"blockfield-launcher_{self.version}_amd64.deb",
-            "windows-x86_64": f"blockfield-launcher_{self.version}_x64_en-US.msi",
-            "windows-x86_64-nsis": f"blockfield-launcher_{self.version}_x64-setup.exe",
-        }
-        for name in self.names.values():
-            (self.root / name).write_bytes(b"bundle")
-            (self.root / (name + ".sig")).write_text("signature-" + name + "\n")
-
+class PrepareNativeUpdaterTests(ReleaseAssetsCase):
     def test_builds_compat_native_manifest_for_all_platforms(self):
         updater.prepare_native(self.root, self.version)
         data = json.loads((self.root / "latest-native.json").read_text())
         self.assertEqual(data["version"], self.version)
         self.assertEqual(len(data["platforms"]), 6)
         base = f"https://github.com/Blockfield/Blockfield-Launcher/releases/download/launcher-v{self.version}/"
-        for platform, name in self.names.items():
+        for platform, name in self.assets.items():
             with self.subTest(platform=platform):
                 entry = data["platforms"][platform]
                 self.assertEqual(entry["signature"], "signature-" + name)
                 self.assertEqual(unquote(entry["url"]), base + name)
 
     def test_partial_set_failure_names_everything_missing(self):
-        names = list(self.names.values())
+        names = list(self.assets.values())
         (self.root / names[0]).unlink()
         (self.root / (names[1] + ".sig")).unlink()
         with self.assertRaisesRegex(
@@ -167,28 +154,30 @@ class NativeManifestNewerTests(unittest.TestCase):
         path.write_text(json.dumps({"version": version, "platforms": {}}))
         return path
 
-    def test_newer_version_publishes(self):
-        self.assertTrue(
-            updater.native_manifest_newer(self.write_published("1.0.20"), "1.0.21")
-        )
-
-    def test_same_version_republishes(self):
-        self.assertTrue(
-            updater.native_manifest_newer(self.write_published("1.0.20"), "1.0.20")
-        )
-
-    def test_older_version_skips(self):
-        self.assertFalse(
-            updater.native_manifest_newer(self.write_published("1.0.21"), "1.0.20")
-        )
-
-    def test_numeric_not_lexicographic(self):
-        self.assertTrue(
-            updater.native_manifest_newer(self.write_published("1.0.9"), "1.0.20")
-        )
-        self.assertFalse(
-            updater.native_manifest_newer(self.write_published("1.0.20"), "1.0.9")
-        )
+    def test_publishes_unless_the_published_version_is_newer(self):
+        for published, version, publishes in (
+            ("1.0.20", "1.0.21", True),
+            ("1.0.20", "1.0.20", True),
+            ("1.0.21", "1.0.20", False),
+            ("1.0.9", "1.0.20", True),
+            ("1.0.20", "1.0.9", False),
+            ("1.0.20-rc.1", "1.0.20", True),
+            ("1.0.20", "1.0.20-rc.1", False),
+            ("1.0.20-alpha", "1.0.20-alpha.1", True),
+            ("1.0.20-alpha.1", "1.0.20-beta", True),
+            ("1.0.20-beta.2", "1.0.20-beta.11", True),
+            ("1.0.20-beta.11", "1.0.20-rc.1", True),
+            ("1.0.20-rc.1", "1.0.20-rc.1", True),
+            ("1.0.20-1", "1.0.20-alpha", True),
+            ("1.0.20", "1.0.20+build.1", True),
+        ):
+            with self.subTest(published=published, version=version):
+                self.assertEqual(
+                    updater.native_manifest_newer(
+                        self.write_published(published), version
+                    ),
+                    publishes,
+                )
 
     def test_missing_or_broken_manifest_publishes(self):
         self.assertTrue(
@@ -197,30 +186,6 @@ class NativeManifestNewerTests(unittest.TestCase):
         broken = self.root / "broken.json"
         broken.write_text("not json")
         self.assertTrue(updater.native_manifest_newer(broken, "1.0.20"))
-
-    def test_stable_beats_its_prerelease(self):
-        self.assertTrue(
-            updater.native_manifest_newer(self.write_published("1.0.20-rc.1"), "1.0.20")
-        )
-        self.assertFalse(
-            updater.native_manifest_newer(self.write_published("1.0.20"), "1.0.20-rc.1")
-        )
-
-    def test_prerelease_identifiers_ordered(self):
-        newer = lambda pub, new: updater.native_manifest_newer(
-            self.write_published(pub), new
-        )
-        self.assertTrue(newer("1.0.20-alpha", "1.0.20-alpha.1"))
-        self.assertTrue(newer("1.0.20-alpha.1", "1.0.20-beta"))
-        self.assertTrue(newer("1.0.20-beta.2", "1.0.20-beta.11"))
-        self.assertTrue(newer("1.0.20-beta.11", "1.0.20-rc.1"))
-        self.assertTrue(newer("1.0.20-rc.1", "1.0.20-rc.1"))
-        self.assertTrue(newer("1.0.20-1", "1.0.20-alpha"))
-        self.assertTrue(
-            updater.native_manifest_newer(
-                self.write_published("1.0.20"), "1.0.20+build.1"
-            )
-        )
 
 
 class DownloadErrorIsMissingTests(unittest.TestCase):

@@ -74,6 +74,28 @@ pub fn build_state(events: EventSink) -> io::Result<Arc<LauncherAppState>> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_state(
+    app_data_dir: PathBuf,
+    config: launcher_core::config::LauncherConfig,
+) -> Arc<LauncherAppState> {
+    let downloader = Arc::new(Downloader::new(
+        Arc::new(|_| {}),
+        Arc::new(|_, _| {}),
+        launcher_net::download::noop_guard_sink(),
+    ));
+    Arc::new(LauncherAppState {
+        cancel_flag: downloader.cancel_flag.clone(),
+        downloader,
+        pack: RwLock::new(None),
+        config: RwLock::new(config),
+        app_data_dir,
+        game: Arc::new(GameState::new(|_| {})),
+        operation: Mutex::new(()),
+        events: Arc::new(|_| {}),
+    })
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn identifiers_stay_stable_for_prod_and_dev() {

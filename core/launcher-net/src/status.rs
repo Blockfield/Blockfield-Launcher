@@ -712,57 +712,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stats_leaderboard_uses_public_route() {
-        let (base, server) = serve_stats(vec![
+    async fn stats_use_public_routes_and_report_errors() {
+        let player = "players/f3e1b9a6-2270-3dee-8782-b7cdd8519efe";
+        let responses = [
+            ("200 OK", "leaderboard?season=s2", r#"{"total":0}"#),
             (
-                "200 OK".to_string(),
-                "leaderboard".to_string(),
-                r#"{"schemaVersion":1,"page":1,"limit":25,"total":0,"players":[]}"#.to_string(),
+                "401 Unauthorized",
+                "leaderboard",
+                r#"{"error":"unauthorized"}"#,
             ),
-            (
-                "401 Unauthorized".to_string(),
-                "leaderboard".to_string(),
-                r#"{"error":"unauthorized"}"#.to_string(),
-            ),
-        ])
+            ("404 Not Found", "seasons", r#"{"error":"not_found"}"#),
+            ("200 OK", "seasons", "not json"),
+            ("404 Not Found", player, r#"{"error":"player_not_found"}"#),
+            ("503 Service Unavailable", player, "<html>busy</html>"),
+        ];
+        let (base, server) = serve_stats(
+            responses
+                .map(|(status, path, body)| (status.into(), path.into(), body.into()))
+                .to_vec(),
+        )
         .await;
-        let query = std::collections::BTreeMap::from([("season".to_string(), "s2".to_string())]);
-        let board = fetch_stats(&base, "leaderboard", &query)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(board["schemaVersion"], 1);
-        assert_eq!(board["total"], 0);
+        let season = std::collections::BTreeMap::from([("season".to_string(), "s2".to_string())]);
+        let none = std::collections::BTreeMap::new();
+
         assert_eq!(
-            fetch_stats(&base, "leaderboard", &std::collections::BTreeMap::new()).await,
+            fetch_stats(&base, "leaderboard", &season).await,
+            Ok(Some(serde_json::json!({"total": 0})))
+        );
+        assert_eq!(
+            fetch_stats(&base, "leaderboard", &none).await,
             Err("Stats API: 401 Unauthorized (unauthorized)".to_string())
         );
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn stats_seasons_use_public_route() {
-        let (base, server) = serve_stats(vec![
-            (
-                "200 OK".to_string(),
-                "seasons".to_string(),
-                r#"{"schemaVersion":1,"current":"s3","seasons":[]}"#.to_string(),
-            ),
-            (
-                "404 Not Found".to_string(),
-                "seasons".to_string(),
-                r#"{"error":"not_found"}"#.to_string(),
-            ),
-            (
-                "200 OK".to_string(),
-                "seasons".to_string(),
-                "not json".to_string(),
-            ),
-        ])
-        .await;
-        let none = std::collections::BTreeMap::new();
-        let seasons = fetch_stats(&base, "seasons", &none).await.unwrap().unwrap();
-        assert_eq!(seasons["current"], "s3");
         assert_eq!(
             fetch_stats(&base, "seasons", &none).await,
             Err("Stats API: 404 Not Found (not_found)".to_string())
@@ -771,39 +751,9 @@ mod tests {
             .await
             .unwrap_err()
             .starts_with("Invalid stats response"));
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn stats_player_uses_public_route() {
-        let player = "players/f3e1b9a6-2270-3dee-8782-b7cdd8519efe";
-        let (base, server) = serve_stats(vec![
-            (
-                "200 OK".to_string(),
-                player.to_string(),
-                r#"{"schemaVersion":1,"profile":{"uuid":"f3e1b9a6-2270-3dee-8782-b7cdd8519efe","name":"Steve","lastSeen":1},"totals":null,"classes":[],"campaigns":{"completed":0,"wins":null},"history":[],"mmr":null,"ratingHistory":[]}"#.to_string(),
-            ),
-            (
-                "404 Not Found".to_string(),
-                player.to_string(),
-                r#"{"error":"player_not_found"}"#.to_string(),
-            ),
-            (
-                "503 Service Unavailable".to_string(),
-                player.to_string(),
-                "<html>busy</html>".to_string(),
-            ),
-        ])
-        .await;
-        let query = std::collections::BTreeMap::from([("season".to_string(), "s2".to_string())]);
-        let profile = fetch_stats(&base, player, &query).await.unwrap().unwrap();
+        assert_eq!(fetch_stats(&base, player, &none).await, Ok(None));
         assert_eq!(
-            profile["profile"]["name"],
-            serde_json::Value::String("Steve".to_string())
-        );
-        assert_eq!(fetch_stats(&base, player, &query).await, Ok(None));
-        assert_eq!(
-            fetch_stats(&base, player, &std::collections::BTreeMap::new()).await,
+            fetch_stats(&base, player, &none).await,
             Err("Stats API: 503 Service Unavailable".to_string())
         );
         server.await.unwrap();

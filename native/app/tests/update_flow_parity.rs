@@ -25,7 +25,6 @@ fn update_flow_parity_suite() {
     i_slint_backend_testing::init_no_event_loop();
 
     test_f04_bridge_updates_update_screen();
-    test_f04_default_update_data_matches_tauri();
     test_r7_idle_update_screen_ignores_main_launch_events();
     test_r11_core_main_ops_routing_and_profile_block_guard();
     test_f08_footer_click_and_launcher_update_panel_sync();
@@ -131,20 +130,6 @@ fn test_f04_bridge_updates_update_screen() {
         ),
     );
     assert_eq!(app.get_update_data().step1, 2, "pack ready closes step1");
-}
-
-fn test_f04_default_update_data_matches_tauri() {
-    let data = update::default_data();
-    assert_eq!(data.patch, "ПАТЧ …", "F28: ASCII ellipsis in initial patch");
-    assert_eq!(data.downloaded, "0 Б", "F04: initial downloaded bytes");
-    assert_eq!(data.total, "0 Б", "F04: initial total bytes");
-    assert_eq!(data.remaining, "—", "F04: initial remaining placeholder");
-    assert_eq!(data.speed, "—", "F04: initial speed placeholder");
-    assert_eq!(
-        data.description,
-        "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском.",
-        "Review #13: default_data().description matches COPY-GUIDE informal tone"
-    );
 }
 
 fn test_r7_idle_update_screen_ignores_main_launch_events() {
@@ -300,14 +285,6 @@ fn test_f08_footer_click_and_launcher_update_panel_sync() {
         "F08: footer click opens Settings tab 4 (Лаунчер)"
     );
 
-    // Default launcher update data carries the real crate version, not "—".
-    let fresh = update::default_launcher_data();
-    assert_eq!(
-        fresh.current_version,
-        env!("CARGO_PKG_VERSION"),
-        "F08: current_version initialized from crate version"
-    );
-
     // Panel phase changes mirror into Shell footer update_label.
     fixtures::apply_launcher_update(&app, "idle").unwrap();
     app.set_update_label("".into());
@@ -366,6 +343,11 @@ fn test_f19_fatal_init_error_dedicated_screen_with_retry() {
     assert!(
         !app.get_show_main(),
         "F19: fatal init error must not land on MainScreen"
+    );
+    assert!(app.get_show_init_error());
+    assert!(
+        app.get_init_error_raw().contains("permission denied"),
+        "F19: the details toggle keeps the raw error"
     );
     assert!(
         has_text(

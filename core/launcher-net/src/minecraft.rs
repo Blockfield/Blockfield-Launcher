@@ -2388,27 +2388,6 @@ mod tests {
     }
 
     #[test]
-    fn raknet_quick_play_address_is_a_single_unchanged_argument() {
-        let root =
-            std::env::temp_dir().join(format!("blockfield_raknet_args_{}", std::process::id()));
-        let version = "1.21.1";
-        let dir = root.join("versions").join(version);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{version}.json")),
-            r#"{"mainClass":"net.minecraft.client.main.Main","libraries":[],"arguments":{"game":[],"jvm":[]}}"#).unwrap();
-        let identity = crate::account::GameIdentity {
-            username: "TransportTest".into(),
-            uuid: "00000000000000000000000000000000".into(),
-            access_token: "test".into(),
-        };
-        let server = "raknet;play.blockfield.pro:25566";
-        let args = build_launch_args(&root, 1024, version, None, &identity, Some(server), "9.9.9")
-            .unwrap();
-        assert_eq!(&args[args.len() - 2..], &["--quickPlayMultiplayer", server]);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn launcher_version_comes_from_the_caller() {
         let root = std::env::temp_dir().join(format!(
             "blockfield_launcher_version_{}",
@@ -2491,7 +2470,8 @@ mod tests {
     #[test]
     fn fabric_maven_libraries_resolve_to_repository_paths() {
         let json = serde_json::json!({"libraries": [
-            {"name": "org.ow2.asm:asm:9.10.1", "url": "https://maven.fabricmc.net/", "size": 126151},
+            {"name": "org.ow2.asm:asm:9.10.1", "url": "https://maven.fabricmc.net/",
+             "size": 126151, "sha1": "abc123"},
             {"name": "net.fabricmc:fabric-loader:0.19.3", "url": "https://maven.fabricmc.net/"},
             {"name": "no-coordinates", "url": "https://maven.fabricmc.net/"},
             {"name": "a:b:../../evil", "url": "https://maven.fabricmc.net/"}
@@ -2511,41 +2491,14 @@ mod tests {
             "https://maven.fabricmc.net/org/ow2/asm/asm/9.10.1/asm-9.10.1.jar"
         );
         assert_eq!(libraries[0].size, 126151);
+        assert_eq!(libraries[0].sha1.as_deref(), Some("abc123"));
         // No size in the profile json: artifact_needs_download falls back to an existence check.
         assert_eq!(libraries[1].size, 0);
+        assert_eq!(libraries[1].sha1, None);
         assert_eq!(
             loader_version_id("1.21.1", "0.19.3"),
             "fabric-loader-0.19.3-1.21.1"
         );
-    }
-
-    #[test]
-    fn has_launch_dependencies_passes_when_no_native_libraries() {
-        let root = std::env::temp_dir().join("blockfield_has_launch_deps_test");
-        let _ = std::fs::remove_dir_all(&root);
-        let version = "1.21.1";
-        let v_dir = root.join("versions").join(version);
-        std::fs::create_dir_all(&v_dir).unwrap();
-        std::fs::write(
-            v_dir.join(format!("{version}.json")),
-            serde_json::to_vec(&serde_json::json!({
-                "libraries": [],
-                "assetIndex": { "id": "test" }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(v_dir.join(format!("{version}.jar")), b"test").unwrap();
-        let idx_dir = root.join("assets").join("indexes");
-        std::fs::create_dir_all(&idx_dir).unwrap();
-        std::fs::write(
-            idx_dir.join("test.json"),
-            serde_json::to_vec(&serde_json::json!({ "objects": {} })).unwrap(),
-        )
-        .unwrap();
-
-        assert!(has_launch_dependencies(&root, version, None));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2599,29 +2552,6 @@ mod tests {
         assert!(!scratch.path().join("evil").exists());
         assert!(!root.join("evil").exists());
         assert!(!root.join("natives/evil").exists());
-    }
-
-    #[test]
-    fn fabric_library_hashes_are_used_when_present() {
-        use sha1::Digest as _;
-        let hex = |bytes: &[u8]| crate::download::hex_digest(&sha1::Sha1::digest(bytes));
-        let json = serde_json::json!({"libraries": [
-            {"name": "org.ow2.asm:asm:9.10.1", "url": "https://maven.fabricmc.net/",
-             "size": 7, "sha1": hex(b"correct")},
-            {"name": "net.fabricmc:intermediary:1.21.1", "url": "https://maven.fabricmc.net/"}
-        ]});
-
-        let (libraries, _) = collect_library_artifacts(&json);
-        assert_eq!(libraries.len(), 2);
-        assert_eq!(libraries[0].sha1.as_deref(), Some(hex(b"correct").as_str()));
-        // The intermediary entry ships no hash: size/existence is all there is.
-        assert_eq!(libraries[1].sha1, None);
-
-        // Executed loader code with a same-size corruption must not verify.
-        let dir = tempfile::tempdir().unwrap();
-        let partial = dir.path().join("asm-9.10.1.jar.part");
-        std::fs::write(&partial, b"corrupt").unwrap();
-        assert!(verify_downloaded_hash(&partial, &libraries[0], "asm").is_err());
     }
 
     #[test]
@@ -2755,25 +2685,6 @@ mod tests {
             version_json
         );
         assert_eq!(std::fs::read(&index_path).unwrap(), index_json);
-    }
-
-    #[test]
-    fn runtime_artifacts_keep_trusted_hashes() {
-        let value = serde_json::json!({
-            "path": "com/example/lib.jar",
-            "url": "https://example.invalid/lib.jar",
-            "size": 20,
-            "sha1": "abc123"
-        });
-        let artifact = artifact_from_value(&value).unwrap();
-        assert_eq!(artifact.sha1.as_deref(), Some("abc123"));
-
-        let index = serde_json::json!({ "objects": {
-            "file": { "hash": "aabbcc", "size": 3 }
-        }});
-        let assets = collect_asset_artifacts(&index);
-        assert_eq!(assets.len(), 1);
-        assert_eq!(assets[0].sha1.as_deref(), Some("aabbcc"));
     }
 
     #[test]

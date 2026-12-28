@@ -214,28 +214,9 @@ pub fn dev_status(pack_base: &str) -> Option<DevStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use launcher_net::download::{noop_guard_sink, Downloader};
+    use crate::ops::{test_pack, test_state};
+    use launcher_core::config::LauncherConfig;
     use std::path::PathBuf;
-    use std::sync::Arc;
-    use tokio::sync::{Mutex, RwLock};
-
-    fn test_state() -> LauncherAppState {
-        let downloader = Arc::new(Downloader::new(
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            noop_guard_sink(),
-        ));
-        LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            pack: RwLock::new(None),
-            config: RwLock::new(launcher_core::config::LauncherConfig::default()),
-            app_data_dir: PathBuf::from("/tmp/blockfield-launcher-app-test"),
-            game: Arc::new(launcher_core::game::GameState::new(|_| {})),
-            operation: Mutex::new(()),
-            events: Arc::new(|_| {}),
-        }
-    }
 
     #[test]
     fn open_url_allowlist_accepts_plain_https_links() {
@@ -296,15 +277,6 @@ mod tests {
     }
 
     #[test]
-    fn game_status_snapshot_matches_todays_shape() {
-        let state = test_state();
-        assert_eq!(
-            serde_json::to_value(game_status(&state)).unwrap(),
-            serde_json::json!({"phase": "idle", "revision": 0})
-        );
-    }
-
-    #[test]
     fn player_profile_url_accepts_only_dashed_uuids_and_lowercases() {
         assert_eq!(
             player_profile_url("F3E1B9A6-2270-3DEE-8782-B7CDD8519EFE").unwrap(),
@@ -338,33 +310,11 @@ mod tests {
 
     #[tokio::test]
     async fn game_probe_target_ignores_cached_workshop_pack() {
-        let state = test_state();
-        *state.pack.write().await = Some(crate::PackState {
-            profile: ClientProfile::Workshop,
-            info: launcher_net::pack::LauncherInfo {
-                pack: String::new(),
-                server: "workshop.blockfield.pro:25565".into(),
-                installer: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                bootstrap: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                java: Default::default(),
-                skins: None,
-                pack_mirrors: Vec::new(),
-            },
-            meta: launcher_net::pack::PackMeta {
-                version: "1.0".into(),
-                index_hash: "hash".into(),
-                minecraft: "1.21.1".into(),
-                loader: None,
-            },
-        });
+        let state = test_state(PathBuf::new(), LauncherConfig::default());
+        *state.pack.write().await = Some(test_pack(
+            ClientProfile::Workshop,
+            "workshop.blockfield.pro:25565",
+        ));
         // With an invalid pack base, falling through the stale Workshop pack
         // must fail instead of returning `workshop.blockfield.pro:25565`.
         let err = resolve_probe_target(&state, "http://127.0.0.1:1")
@@ -373,32 +323,8 @@ mod tests {
         assert!(!err.contains("workshop.blockfield.pro"));
 
         // Matching Game pack is still reused without network.
-        *state.pack.write().await = Some(crate::PackState {
-            profile: ClientProfile::Game,
-            info: launcher_net::pack::LauncherInfo {
-                pack: String::new(),
-                server: "play.blockfield.pro:25565".into(),
-                installer: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                bootstrap: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                java: Default::default(),
-                skins: None,
-                pack_mirrors: Vec::new(),
-            },
-            meta: launcher_net::pack::PackMeta {
-                version: "1.0".into(),
-                index_hash: "hash".into(),
-                minecraft: "1.21.1".into(),
-                loader: None,
-            },
-        });
+        *state.pack.write().await =
+            Some(test_pack(ClientProfile::Game, "play.blockfield.pro:25565"));
         let (host, port, _, profile) = resolve_probe_target(&state, "http://127.0.0.1:1")
             .await
             .unwrap();

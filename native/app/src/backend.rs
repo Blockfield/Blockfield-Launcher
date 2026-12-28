@@ -1593,21 +1593,7 @@ mod tests {
         let rt = crate::runtime::new().unwrap();
         let app = crate::AppWindow::new().unwrap();
         let temp_dir = std::env::temp_dir().join(format!("bf-bridge-retry-{}", std::process::id()));
-        let downloader = std::sync::Arc::new(launcher_net::download::Downloader::new(
-            std::sync::Arc::new(|_| {}),
-            std::sync::Arc::new(|_, _| {}),
-            launcher_net::download::noop_guard_sink(),
-        ));
-        let state = std::sync::Arc::new(launcher_app::LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            pack: tokio::sync::RwLock::new(None),
-            config: tokio::sync::RwLock::new(launcher_core::config::LauncherConfig::default()),
-            app_data_dir: temp_dir.clone(),
-            game: std::sync::Arc::new(launcher_core::game::GameState::new(|_| {})),
-            operation: tokio::sync::Mutex::new(()),
-            events: std::sync::Arc::new(|_| {}),
-        });
+        let state = crate::runtime::test_state(temp_dir.clone(), Default::default());
         *super::active_session().lock().unwrap() = Some((state, rt.handle().clone()));
         *super::pending_profile_retry().lock().unwrap() =
             Some(launcher_core::config::ClientProfile::Workshop);
@@ -1670,21 +1656,7 @@ mod tests {
         let rt = crate::runtime::new().unwrap();
         let app = crate::AppWindow::new().unwrap();
         let temp_dir = std::env::temp_dir().join(format!("bf-verify-gen-{}", std::process::id()));
-        let downloader = std::sync::Arc::new(launcher_net::download::Downloader::new(
-            std::sync::Arc::new(|_| {}),
-            std::sync::Arc::new(|_, _| {}),
-            launcher_net::download::noop_guard_sink(),
-        ));
-        let state = std::sync::Arc::new(launcher_app::LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            pack: tokio::sync::RwLock::new(None),
-            config: tokio::sync::RwLock::new(launcher_core::config::LauncherConfig::default()),
-            app_data_dir: temp_dir.clone(),
-            game: std::sync::Arc::new(launcher_core::game::GameState::new(|_| {})),
-            operation: tokio::sync::Mutex::new(()),
-            events: std::sync::Arc::new(|_| {}),
-        });
+        let state = crate::runtime::test_state(temp_dir.clone(), Default::default());
         crate::main_ops::attach(&app, state, rt.handle().clone());
         let mut data = app.get_main_data();
         data.phase = "idle".into();
@@ -1784,7 +1756,7 @@ mod tests {
 
     #[test]
     fn game_exit_triggers_pack_update_check_only_after_running_or_finishing() {
-        use std::sync::{Arc, atomic::Ordering};
+        use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
 
         struct RestoreEnv(Option<String>);
@@ -1811,21 +1783,7 @@ mod tests {
         let rt = crate::runtime::new().unwrap();
         let app = crate::AppWindow::new().unwrap();
         let temp_dir = std::env::temp_dir().join(format!("bf-exit-check-{}", std::process::id()));
-        let downloader = Arc::new(launcher_net::download::Downloader::new(
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            launcher_net::download::noop_guard_sink(),
-        ));
-        let state = Arc::new(launcher_app::LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            pack: tokio::sync::RwLock::new(None),
-            config: tokio::sync::RwLock::new(launcher_core::config::LauncherConfig::default()),
-            app_data_dir: temp_dir.clone(),
-            game: Arc::new(launcher_core::game::GameState::new(|_| {})),
-            operation: tokio::sync::Mutex::new(()),
-            events: Arc::new(|_| {}),
-        });
+        let state = crate::runtime::test_state(temp_dir.clone(), Default::default());
         *super::active_session().lock().unwrap() = Some((state.clone(), rt.handle().clone()));
         app.set_show_main(true);
         let mut data = app.get_main_data();

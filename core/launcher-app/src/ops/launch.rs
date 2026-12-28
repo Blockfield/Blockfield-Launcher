@@ -929,7 +929,7 @@ async fn launch_with_identity_prefetched(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_state;
+    use super::super::{test_pack, test_state};
     use super::*;
     use crate::{EventSink, LauncherEvent};
     use std::sync::{Arc, Mutex as StdMutex};
@@ -964,55 +964,27 @@ mod tests {
         }
     }
 
-    fn pack_for(profile: ClientProfile) -> PackState {
-        PackState {
-            profile,
-            info: launcher_net::pack::LauncherInfo {
-                pack: String::new(),
-                server: String::new(),
-                installer: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                bootstrap: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                java: Default::default(),
-                skins: None,
-                pack_mirrors: Vec::new(),
-            },
-            meta: PackMeta {
-                version: "1.0".into(),
-                index_hash: "hash".into(),
-                minecraft: "1.21.1".into(),
-                loader: None,
-            },
-        }
-    }
-
     #[test]
     fn offline_launch_drops_a_cached_pack_of_the_other_profile() {
-        assert!(
-            offline_pack_for_launch(Some(pack_for(ClientProfile::Game)), ClientProfile::Game)
-                .is_some()
-        );
         assert!(offline_pack_for_launch(
-            Some(pack_for(ClientProfile::Workshop)),
+            Some(test_pack(ClientProfile::Game, "")),
+            ClientProfile::Game
+        )
+        .is_some());
+        assert!(offline_pack_for_launch(
+            Some(test_pack(ClientProfile::Workshop, "")),
             ClientProfile::Workshop
         )
         .is_some());
         // Switched profile after the check + lost manifest: the Game pack's
         // index hash must not verify the Workshop dir (PACK_REPAIR). Uncached.
         assert!(offline_pack_for_launch(
-            Some(pack_for(ClientProfile::Game)),
+            Some(test_pack(ClientProfile::Game, "")),
             ClientProfile::Workshop
         )
         .is_none());
         assert!(offline_pack_for_launch(
-            Some(pack_for(ClientProfile::Workshop)),
+            Some(test_pack(ClientProfile::Workshop, "")),
             ClientProfile::Game
         )
         .is_none());
@@ -1096,29 +1068,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("blockfield-force-tcp-probe-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let artifact = || launcher_net::pack::Artifact {
-            url: "https://example.invalid/tool.jar".into(),
-            sha256: "0".repeat(64),
-            source: None,
-        };
-        let pack = PackState {
-            profile: ClientProfile::Game,
-            info: launcher_net::pack::LauncherInfo {
-                pack: "https://example.invalid/pack.toml".into(),
-                server: "raknet;play.example:25566".into(),
-                skins: None,
-                installer: artifact(),
-                bootstrap: artifact(),
-                java: Default::default(),
-                pack_mirrors: Vec::new(),
-            },
-            meta: launcher_net::pack::PackMeta {
-                version: "1.0.0".into(),
-                index_hash: "0".repeat(64),
-                minecraft: "1.21.1".into(),
-                loader: Some("0.16.14".into()),
-            },
-        };
+        let pack = test_pack(ClientProfile::Game, "raknet;play.example:25566");
         let mut cfg = LauncherConfig::default();
         assert_eq!(
             speculative_raknet_endpoint(&cfg, Some(&pack), &dir),
@@ -1261,32 +1211,8 @@ mod tests {
         state.events = sink;
         // The pre-switch check cached the Game pack; launch_game drops it for
         // verification (pack=None) but state still holds its launcher info.
-        *state.pack.blocking_write() = Some(PackState {
-            profile: ClientProfile::Game,
-            info: launcher_net::pack::LauncherInfo {
-                pack: "https://example.com/pack.toml".to_string(),
-                server: "raknet;game.example:25566".to_string(),
-                installer: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                bootstrap: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                java: Default::default(),
-                skins: None,
-                pack_mirrors: Vec::new(),
-            },
-            meta: PackMeta {
-                version: "1.0".into(),
-                index_hash: "hash".into(),
-                minecraft: "1.21.1".into(),
-                loader: None,
-            },
-        });
+        *state.pack.blocking_write() =
+            Some(test_pack(ClientProfile::Game, "raknet;game.example:25566"));
         let pending = PendingRoom::default();
         let identity = GameIdentity {
             username: "WorkshopOfflineTest".to_string(),
@@ -1943,7 +1869,7 @@ mod tests {
         };
 
         // 1. Missing bundled Java routes to PACK_REPAIR.
-        let mut pack = pack_for(ClientProfile::Game);
+        let mut pack = test_pack(ClientProfile::Game, "");
         pack.meta.minecraft = "9.9.9-test".into();
         pack.info.java.insert(
             launcher_net::pack::platform_key(),

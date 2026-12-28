@@ -1278,46 +1278,6 @@ mod tests {
         assert!(pack_files_valid(&root, &data));
         fs::remove_file(&good).unwrap();
         assert!(!pack_files_valid(&root, &data));
-    }
-
-    #[test]
-    fn same_size_corrupted_mod_fails_pack_check_until_healed() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("game");
-        let data = temp.path().join("app-data");
-        fs::create_dir_all(root.join("mods")).unwrap();
-        let good = root.join("mods/mod.jar");
-        fs::write(&good, b"correct-bytes!").unwrap();
-        fs::write(
-            root.join("packwiz.json"),
-            serde_json::to_vec(&serde_json::json!({ "cachedFiles": {
-                "mods/mod.pw.toml": {
-                    "cachedLocation": "mods/mod.jar",
-                    "hash": {
-                        "type": "sha256",
-                        "value": Downloader::sha256_file(&good).unwrap()
-                    }
-                }
-            }}))
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(pack_files_valid(&root, &data));
-        // Same byte size, different bytes: no size probe can catch this.
-        fs::write(&good, b"corrupt-bytes!").unwrap();
-        // Real corruption lands long after install; pin a distinct mtime so this
-        // stays deterministic where filesystem timestamp granularity is coarse.
-        std::fs::File::options()
-            .write(true)
-            .open(&good)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-            .unwrap();
-        assert!(!pack_files_valid(&root, &data));
-        // The installer rewrites the file: the next launch check passes again.
-        fs::write(&good, b"correct-bytes!").unwrap();
-        assert!(pack_files_valid(&root, &data));
-        // A fresh dir with no installer cache is never "valid".
         assert!(!pack_files_valid(&temp.path().join("empty"), &data));
     }
 

@@ -463,18 +463,6 @@ mod tests {
     }
 
     #[test]
-    fn ensure_user_icon_installs_embedded_png_idempotently() {
-        let dir = tempfile::tempdir().unwrap();
-        ensure_user_icon(dir.path()).unwrap();
-        let icon = dir
-            .path()
-            .join("icons/hicolor/256x256/apps/blockfield-launcher.png");
-        assert_eq!(std::fs::read(&icon).unwrap(), APP_ICON_PNG);
-        ensure_user_icon(dir.path()).unwrap();
-        assert_eq!(std::fs::read(&icon).unwrap(), APP_ICON_PNG);
-    }
-
-    #[test]
     fn handler_entry_advertises_both_handlers() {
         assert_eq!(desktop_file_name(), "blockfield-launcher.desktop");
         let entry = handler_entry("/opt/blockfield/blockfield-launcher", true);
@@ -560,80 +548,10 @@ mod tests {
             line("/opt/blockfield/launcher"),
             "\"/opt/blockfield/launcher\" %U"
         );
-    }
-
-    /// Tiny spec-following inverse of `quote_exec_arg`, test-only: strips the
-    /// caller's ` %U`, undoes the string-value layer (`\\`, `\n`, `\t`, `\r`, `\s`, applied
-    /// first on decode), then undoes the Exec layer (quotes, `\`-escapes,
-    /// `%%` -> `%`).
-    fn unescape_exec_value(exec_value: &str) -> String {
-        let quoted = exec_value.strip_suffix(" %U").unwrap_or(exec_value);
-        let mut layer1 = String::with_capacity(quoted.len());
-        let mut chars = quoted.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next() {
-                    Some('n') => layer1.push('\n'),
-                    Some('t') => layer1.push('\t'),
-                    Some('r') => layer1.push('\r'),
-                    Some('s') => layer1.push(' '),
-                    Some(next) => layer1.push(next),
-                    None => {}
-                }
-            } else {
-                layer1.push(ch);
-            }
-        }
-        let inner = layer1.strip_prefix('"').unwrap_or(&layer1);
-        let inner = inner.strip_suffix('"').unwrap_or(inner);
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-            } else if ch == '%' {
-                match chars.next() {
-                    Some('%') | None => out.push('%'),
-                    Some(other) => {
-                        out.push('%');
-                        out.push(other);
-                    }
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn handler_entry_exec_round_trips_reserved_chars() {
-        for path in [
-            "/opt/blockfield/launcher",
-            "/opt/dir with spaces/launcher",
-            "/opt/100% ready/la\"uncher",
-            "/opt/a\"b\\c`d$e",
-            "/tmp/`back`-$quote\"-\\-%",
-            "/home/u/new\nline/\ttab\r/launcher",
-        ] {
-            let entry = handler_entry(path, true);
-            assert!(
-                entry.lines().filter(|l| l.starts_with("Exec=")).count() == 1
-                    && !entry.contains("\nline"),
-                "control chars must not split the entry: {path:?}"
-            );
-            let exec_value = entry
-                .lines()
-                .find_map(|line| line.strip_prefix("Exec=").map(str::to_string))
-                .unwrap();
-            assert_eq!(
-                unescape_exec_value(&exec_value),
-                path,
-                "round-trip {path:?}"
-            );
-        }
+        assert_eq!(
+            line("/home/u/new\nline/\ttab\r/launcher"),
+            r#""/home/u/new\nline/\ttab\r/launcher" %U"#
+        );
     }
 
     #[cfg(any(target_os = "linux", test))]

@@ -19,7 +19,6 @@ pub(crate) fn init_slint() {
 
 mod auth_firstrun_parity;
 mod d6_parity;
-mod init_failure;
 mod self_update_e2e;
 mod settings_backend;
 mod test_switch;

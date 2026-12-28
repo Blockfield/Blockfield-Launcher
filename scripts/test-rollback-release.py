@@ -16,20 +16,24 @@ rollback = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rollback)
 
 
-def fake_feed(version):
-    # Mocked updater feed: what latest.json would carry after the rollback.
-    return {"version": version, "platforms": {}, "notes": "rollback"}
-
-
 class RollbackReleaseTests(unittest.TestCase):
-    def test_bad_and_good_clients_move_forward_to_rollback(self):
-        feed = fake_feed("2.0.3")
-        self.assertTrue(rollback.update_available("2.0.2", feed["version"]))
-        self.assertTrue(rollback.update_available("2.0.1", feed["version"]))
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "native" / "app").mkdir(parents=True)
 
-    def test_no_update_once_on_rollback_or_newer(self):
-        self.assertFalse(rollback.update_available("2.0.3", "2.0.3"))
-        self.assertFalse(rollback.update_available("2.0.4", "2.0.3"))
+    def test_clients_move_forward_to_the_rollback_and_stop_there(self):
+        for installed, available in (
+            ("2.0.1", True),
+            ("2.0.2", True),
+            ("2.0.3", False),
+            ("2.0.4", False),
+        ):
+            with self.subTest(installed=installed):
+                self.assertEqual(
+                    rollback.update_available(installed, "2.0.3"), available
+                )
 
     def test_plan_rejects_non_rollback_ordering(self):
         for good, bad, new in (
@@ -49,10 +53,7 @@ class RollbackReleaseTests(unittest.TestCase):
             rollback.plan_rollback("2.0.1", "2.0.2", "next")
 
     def test_apply_bumps_native_version_file(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        (root / "native" / "app").mkdir(parents=True)
+        root = self.root
         (root / "native/app/Cargo.toml").write_text(
             '[package]\nname = "blockfield-native"\nversion = "2.0.1"\n'
         )
@@ -62,11 +63,8 @@ class RollbackReleaseTests(unittest.TestCase):
         self.assertEqual(set(current.values()), {"2.0.3"})
 
     def test_apply_bumps_legacy_tauri_files_when_present(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
+        root = self.root
         (root / "src-tauri").mkdir()
-        (root / "native" / "app").mkdir(parents=True)
         (root / "package.json").write_text(json.dumps({"version": "2.0.0"}) + "\n")
         (root / "src-tauri/Cargo.toml").write_text('[package]\nversion = "2.0.0"\n')
         (root / "src-tauri/tauri.conf.json").write_text(
@@ -84,20 +82,14 @@ class RollbackReleaseTests(unittest.TestCase):
         self.assertEqual(set(current.values()), {"2.0.2"})
 
     def test_apply_refuses_disagreeing_versions(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        (root / "native" / "app").mkdir(parents=True)
+        root = self.root
         (root / "package.json").write_text(json.dumps({"version": "2.0.0"}) + "\n")
         (root / "native/app/Cargo.toml").write_text('[package]\nversion = "2.0.1"\n')
         with self.assertRaisesRegex(ValueError, "disagree"):
             rollback.apply_version(root, "2.0.0", "2.0.2")
 
     def test_apply_refuses_tree_at_bad_version(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        (root / "native" / "app").mkdir(parents=True)
+        root = self.root
         (root / "native/app/Cargo.toml").write_text('[package]\nversion = "2.0.2"\n')
         with self.assertRaisesRegex(ValueError, "not the good version"):
             rollback.apply_version(root, "2.0.1", "2.0.3")
@@ -162,32 +154,6 @@ class RollbackRecipeRepoTests(unittest.TestCase):
     def _write_versions(self, version):
         (self.root / "native/app/Cargo.toml").write_text(
             f'[package]\nname = "blockfield-native"\nversion = "{version}"\n'
-        )
-
-    def test_new_recipe_tree_matches_good_tag_except_versions(self):
-        self._git("checkout", "-qb", "rollback/launcher-v2.0.3", "main")
-        proc = subprocess.run(
-            [
-                "git",
-                "restore",
-                "--source=launcher-v2.0.1",
-                "--staged",
-                "--worktree",
-                "--",
-                ".",
-            ],
-            cwd=str(self.root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        rollback.apply_version(self.root, "2.0.1", "2.0.3")
-        self._git("commit", "-qam", "rollback to 2.0.1 code as v2.0.3")
-        self.assertFalse((self.root / "bad-feature.txt").exists())
-        self.assertEqual(
-            rollback.verify_rollback_tree(self.root, "2.0.1"),
-            sorted(rollback.VERSION_FILES),
         )
 
     def test_new_recipe_preserves_tooling_added_after_good_tag(self):

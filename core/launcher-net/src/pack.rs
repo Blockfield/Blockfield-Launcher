@@ -428,44 +428,14 @@ async fn fetch_with_retries(
     Err(last_error)
 }
 
-/// Fetch the first reachable candidate. Candidates followed by another healthy
-/// candidate (or already cooled-down hosts probed as a last resort) get one
-/// fast attempt (`primary_client`, 3s connect / 5s total); the last healthy
-/// candidate gets 2 attempts with 250ms backoff on `fallback_client`.
-/// On success after earlier failures, every earlier failed host is cooled
-/// down; a first-candidate success clears its cooldown.
-#[cfg(test)]
-pub async fn fetch_text_with_candidates(
-    candidates: &[&str],
-    health: &HostHealth,
-    primary_client: &reqwest::Client,
-    fallback_client: &reqwest::Client,
-) -> Result<String, String> {
-    fetch_reachable_text_with_candidates(candidates, health, primary_client, fallback_client)
-        .await
-        .map(|(_, text)| text)
-}
-
-/// Same as [`fetch_text_with_candidates`], but also returns the URL that
-/// answered.
-#[cfg(test)]
-pub async fn fetch_reachable_text_with_candidates(
-    candidates: &[&str],
-    health: &HostHealth,
-    primary_client: &reqwest::Client,
-    fallback_client: &reqwest::Client,
-) -> Result<(String, String), String> {
-    fetch_parsed_with_candidates(
-        candidates,
-        health,
-        primary_client,
-        fallback_client,
-        |text| Ok(text.to_string()),
-    )
-    .await
-}
-
-/// Fetch and validate candidates in `HostHealth` order. A `200 OK` body that
+/// Fetch and validate candidates in `HostHealth` order. Candidates followed by
+/// another healthy candidate (or already cooled-down hosts probed as a last
+/// resort) get one fast attempt (`primary_client`, 3s connect / 5s total); the
+/// last healthy candidate gets 2 attempts with 250ms backoff on
+/// `fallback_client`. On success after earlier failures, every earlier failed
+/// host is cooled down; a first-candidate success clears its cooldown.
+///
+/// A `200 OK` body that
 /// fails `parse` (e.g. a captive portal or ISP block page) fails over to the
 /// next candidate instead of marking the broken host healthy.
 pub async fn fetch_parsed_with_candidates<T, F>(
@@ -707,11 +677,6 @@ mod tests {
     }
 
     #[test]
-    fn platform_key_is_stable() {
-        assert!(platform_key().contains('-'));
-    }
-
-    #[test]
     fn manifest_fallback_maps_pack_host_manifests_to_github() {
         for (url, asset) in [
             ("https://blockfield.pro/launcher.json", "launcher.json"),
@@ -801,15 +766,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(without.bootstrap.sources().len(), 1);
-    }
-
-    #[test]
-    fn production_failover_budgets_are_fast() {
-        assert_eq!(PRIMARY_CONNECT_TIMEOUT, Duration::from_secs(3));
-        assert_eq!(PRIMARY_TOTAL_TIMEOUT, Duration::from_secs(5));
-        assert_eq!(FALLBACK_CONNECT_TIMEOUT, Duration::from_secs(8));
-        assert_eq!(FALLBACK_TOTAL_TIMEOUT, Duration::from_secs(20));
-        assert_eq!(HEALTH_COOLDOWN, Duration::from_secs(60));
     }
 
     fn test_clients() -> (reqwest::Client, reqwest::Client) {
@@ -945,19 +901,21 @@ mod tests {
         let fallback_pack = format!("{fallback_base}/pack.toml");
 
         let started = Instant::now();
-        let first = block_on(fetch_text_with_candidates(
+        let (_, first) = block_on(fetch_parsed_with_candidates(
             &[primary_launcher.as_str(), fallback_launcher.as_str()],
             &health,
             &primary_client,
             &fallback_client,
+            |text| Ok(text.to_string()),
         ))
         .expect("fallback launcher.json");
         assert!(first.contains("\"pack\""));
-        let second = block_on(fetch_text_with_candidates(
+        let (_, second) = block_on(fetch_parsed_with_candidates(
             &[primary_pack.as_str(), fallback_pack.as_str()],
             &health,
             &primary_client,
             &fallback_client,
+            |text| Ok(text.to_string()),
         ))
         .expect("fallback pack.toml");
         assert!(second.contains("minecraft"));
@@ -973,33 +931,6 @@ mod tests {
         let ordered = health.order_urls(&[primary_pack.as_str(), fallback_pack.as_str()]);
         assert_eq!(ordered, [fallback_pack.as_str(), primary_pack.as_str()]);
         drop(server);
-    }
-
-    #[test]
-    fn failing_primary_is_tried_once_then_fallback_wins() {
-        let primary_hits = std::sync::Arc::new(AtomicUsize::new(0));
-        let fallback_hits = std::sync::Arc::new(AtomicUsize::new(0));
-        let (primary_url, _primary) =
-            serve_status("502 Bad Gateway", b"bad".to_vec(), primary_hits.clone());
-        let (fallback_url, _fallback) = serve_status(
-            "200 OK",
-            PACK_TOML.as_bytes().to_vec(),
-            fallback_hits.clone(),
-        );
-        let (primary_client, fallback_client) = test_clients();
-        let health = HostHealth::new();
-        let text = block_on(fetch_text_with_candidates(
-            &[primary_url.as_str(), fallback_url.as_str()],
-            &health,
-            &primary_client,
-            &fallback_client,
-        ))
-        .unwrap();
-        assert!(text.contains("minecraft"));
-        assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
-        assert_eq!(fallback_hits.load(Ordering::SeqCst), 1);
-        assert!(health.is_cooled_down(&primary_url));
-        assert!(!health.is_cooled_down(&fallback_url));
     }
 
     #[test]

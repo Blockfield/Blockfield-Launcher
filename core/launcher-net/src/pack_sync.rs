@@ -2100,62 +2100,18 @@ mod tests {
                 true,
             ),
         );
-        routes.insert("/v2/pack-chunks.bin".to_string(), chunks_bin.clone());
-        routes.insert(format!("/r2/{bundle_sha}"), bundle_bytes.clone());
-        routes.insert(format!("/r2/{v1_sha512}"), jar_v1.clone());
-        routes.insert(format!("/r2/{v2_sha512}"), jar_v2.clone());
-
-        let (base_url, hits, server_handle) = start_test_http_server(routes);
-        let mirrors_json = serde_json::to_vec(&serde_json::json!({
-            "schema": 1,
-            "mirrors": [{"name": "Local R2", "url": format!("{base_url}/r2/{{hash}}")}]
-        }))
-        .unwrap();
-        // Actually mirror URL needs base_url after bind; test fallback path works too, OR re-bind?
-        // Even better: test server without mirrors.json serves fallbackPath, so add fallback routes!
-        let _ = mirrors_json;
-        let _ = reqwest::get(format!("{base_url}/__shutdown")).await;
-        server_handle.join().unwrap();
-
-        // Now build server with mirrors.json knowing its own bound URL (use fallback routes).
-        let mut routes2 = StdHashMap::new();
-        routes2.insert(
-            "/v1/pack-manifest.json".to_string(),
-            build_manifest(
-                "2.85.1",
-                "idx-v1",
-                "mods/blockfield-client-2.85.1.jar",
-                &jar_v1,
-                &v1_sha256,
-                &v1_sha512,
-                false,
-            ),
-        );
-        routes2.insert(
-            "/v2/pack-manifest.json".to_string(),
-            build_manifest(
-                "2.85.2",
-                "idx-v2",
-                "mods/blockfield-client-2.85.2.jar",
-                &jar_v2,
-                &v2_sha256,
-                &v2_sha512,
-                true,
-            ),
-        );
-        routes2.insert("/v2/pack-chunks.bin".to_string(), chunks_bin);
-        routes2.insert("/v1/small-files.tar.gz".to_string(), bundle_bytes.clone());
-        routes2.insert("/v2/small-files.tar.gz".to_string(), bundle_bytes);
-        routes2.insert(
+        routes.insert("/v2/pack-chunks.bin".to_string(), chunks_bin);
+        routes.insert("/v1/small-files.tar.gz".to_string(), bundle_bytes.clone());
+        routes.insert("/v2/small-files.tar.gz".to_string(), bundle_bytes);
+        routes.insert(
             "/v1/files/mods/blockfield-client-2.85.1.jar".to_string(),
             jar_v1,
         );
-        routes2.insert(
+        routes.insert(
             "/v2/files/mods/blockfield-client-2.85.2.jar".to_string(),
             jar_v2.clone(),
         );
-        let (base_url, _hits, server_handle) = start_test_http_server(routes2);
-        let _ = hits;
+        let (base_url, _hits, server_handle) = start_test_http_server(routes);
 
         let downloader = Downloader::new(Arc::new(|_| {}), Arc::new(|_, _| {}), noop_guard_sink());
 
