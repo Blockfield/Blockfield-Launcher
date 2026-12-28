@@ -1,4 +1,5 @@
 use crate::download::Downloader;
+use launcher_core::atomic_file;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -50,7 +51,7 @@ pub fn begin(app_data: &Path, root: &Path) -> Result<Option<Session>, String> {
         return Err("Cannot track a filesystem root".into());
     }
     let path = app_data.join(RECORD);
-    let mut record = load(&path)?;
+    let mut record = load_or_reset(&path)?;
     record.directories.entry(root.clone()).or_default();
     let mut active = ACTIVE.lock().map_err(|e| e.to_string())?;
     if active.is_some() {
@@ -971,15 +972,27 @@ fn load(path: &Path) -> Result<Record, String> {
     }
 }
 
+/// A damaged record must not block every later install and launch. Files from
+/// the lost record count as the player's own, so uninstalling keeps them.
+fn load_or_reset(path: &Path) -> Result<Record, String> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Record::default());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    serde_json::from_slice(&data).or_else(|error| {
+        log::warn!("Damaged downloaded-file ownership record, starting a new one: {error}");
+        atomic_file::quarantine(path).map_err(|e| e.to_string())?;
+        Ok(Record::default())
+    })
+}
+
 fn save(path: &Path, record: &Record) -> Result<(), String> {
-    let partial = crate::download::partial_path(path);
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    fs::write(
-        &partial,
-        serde_json::to_vec(record).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    crate::download::activate_partial(&partial, path).map_err(|e| e.to_string())
+    let data = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+    atomic_file::write_private(path, &data).map_err(|e| e.to_string())
 }
 
 fn clean_downloads(record: &Record) -> Result<(), String> {
@@ -1052,8 +1065,10 @@ pub fn uninstall_from(data_dir: &Path) -> Result<(), String> {
         clean_downloads(&load(&record_path)?)?;
     }
     for path in [launcher_core::config::config_path(&app_data), record_path] {
-        if path.is_file() {
-            fs::remove_file(path).map_err(|e| e.to_string())?;
+        for path in [atomic_file::corrupt_path(&path), path] {
+            if path.is_file() {
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+            }
         }
     }
     let _ = fs::remove_dir(app_data);
@@ -1471,6 +1486,37 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         fs::write(temp.path().join(RECORD), b"invalid json").unwrap();
         assert!(load(&temp.path().join(RECORD)).is_err());
+    }
+
+    #[test]
+    fn damaged_record_does_not_block_tracking() {
+        if launcher_core::dev::is_dev_build() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Blockfield");
+        let data = temp.path().join("app-data");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let earlier = root.join("earlier.jar");
+        fs::write(&earlier, b"downloaded before the damage").unwrap();
+        let path = data.join(RECORD);
+        fs::write(&path, b"{\"directories\":{").unwrap();
+
+        let session = begin(&data, &root).unwrap();
+        write(&root.join("new.jar"), b"downloaded").unwrap();
+        drop(session);
+
+        assert_eq!(
+            fs::read(atomic_file::corrupt_path(&path)).unwrap(),
+            b"{\"directories\":{"
+        );
+        let record = load(&path).unwrap();
+        let files = &record.directories[&root.canonicalize().unwrap()];
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["new.jar"]);
+        clean_downloads(&record).unwrap();
+        assert!(earlier.is_file());
+        assert!(!root.join("new.jar").exists());
     }
 
     #[cfg(unix)]

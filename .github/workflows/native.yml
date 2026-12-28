@@ -10,6 +10,7 @@ on:
   pull_request:
     branches: [native/**, feat/native-slint, next, main]
     paths-ignore: ['**.md', 'docs/**', 'release-notes/**']
+  workflow_call:
   workflow_dispatch:
     inputs:
       update_goldens:
