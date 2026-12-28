@@ -241,6 +241,8 @@ release download URLs.
 
 Actions caches are scoped per ref, so a tag run cannot read caches saved by earlier tags. The same workflow runs on `main` every Monday (and on demand via `workflow_dispatch`): it runs the checks and builds, publishes nothing and saves the Rust caches that tag runs restore read-only. Run it by hand after a dependency or Rust toolchain update.
 
+`.cargo/audit.toml` ignores `RUSTSEC-2026-0724` because Slint and `rfd` still pull in an affected `zbus` 5. Remove the exception once they accept `zbus` 6.9.0 or newer.
+
 Updater archives are signed with the existing minisign key (`tools/sign`). The hosted pack provides Java 21 downloads for Windows and Linux. The launcher selects, downloads, verifies and configures its runtime automatically; no manual Java installation or path selection is required.
 
 Versions follow the game: the minor (`2.1.0`) moves only for a major launcher update such as a new section or a redesign; fixes, dependency updates and small features are patches (`2.0.<n>`).
