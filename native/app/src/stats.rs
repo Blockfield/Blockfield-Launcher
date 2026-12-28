@@ -836,12 +836,7 @@ fn request_reload(
             }
         );
         let page = filters.page;
-        let skins = state
-            .pack
-            .read()
-            .await
-            .as_ref()
-            .and_then(|pack| pack.info.skins.clone());
+        let skins = state.skins_base().await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             if !requests.is_latest(generation) {
                 return;

@@ -21,15 +21,6 @@ use launcher_core::tr;
 const RAM_MIN_GB: i32 = 2;
 const RAM_PRESETS_GB: [i32; 6] = [4, 6, 8, 12, 16, 24];
 
-async fn skins_base(state: &LauncherAppState) -> Option<String> {
-    state
-        .pack
-        .read()
-        .await
-        .as_ref()
-        .and_then(|pack| pack.info.skins.clone())
-}
-
 fn status_field(status: &account::AccountStatus, field: &str) -> String {
     // AccountStatus keeps its fields private; read the redacted op response
     // the same way backend.rs reads SettingsResponse.
@@ -206,7 +197,7 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
         let username = app.get_login_username().to_string();
         let password = app.get_login_password().to_string();
         spawn.spawn(async move {
-            let skins = skins_base(&state).await;
+            let skins = state.skins_base().await;
             let result = if set_password {
                 account::change_password(&state.config, &state.app_data_dir, skins, password).await
             } else if register {
@@ -249,7 +240,7 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
         let handle = logout_handle.clone();
         let spawn = handle.clone();
         spawn.spawn(async move {
-            let skins = skins_base(&state).await;
+            let skins = state.skins_base().await;
             let result = account::logout(&state.config, &state.app_data_dir, skins).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_login_busy(false);

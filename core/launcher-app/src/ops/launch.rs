@@ -15,13 +15,15 @@
 //! running.started -> pending clear-if-unchanged -> hide -> status -> exit
 //! monitor thread (finishing, restore, post-exit hook, statuses).
 
-use super::install::pack_phase_complete;
+use super::install::{
+    emit_status, minecraft_status_sink, pack_files_valid_blocking, pack_phase_done,
+};
 use super::java::{java_missing, java_runtime_ready, resolved_java_path, system_java_available};
 use super::pack_check::{
     fetch_pack, installed_pack, pack_base_url_for, recent_pack_for_launch, record_recent_pack,
 };
 use crate::rooms::PendingRoom;
-use crate::{EventSink, GameIdentity, LauncherAppState, LauncherEvent, PackState};
+use crate::{GameIdentity, LauncherAppState, LauncherEvent, PackState};
 use launcher_core::config::{ClientProfile, LauncherConfig};
 use launcher_core::game::GameSession;
 use launcher_core::tr;
@@ -30,26 +32,6 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-fn emit_status(
-    events: &EventSink,
-    phase: &'static str,
-    message: impl Into<String>,
-    cancelable: bool,
-) {
-    events(LauncherAppState::status_event(phase, message, cancelable));
-}
-
-/// Status sink for the core minecraft runtime: produces today's
-/// `launcher://status` payload (`{"phase", "message", "cancelable"}`).
-fn minecraft_status_sink(events: &EventSink) -> launcher_net::minecraft::StatusSink {
-    let events = events.clone();
-    std::sync::Arc::new(
-        move |phase: &'static str, message: &str, cancelable: bool| {
-            events(LauncherAppState::status_event(phase, message, cancelable));
-        },
-    )
-}
 
 /// The smallest window seam: `hide` runs once the game window appears (only
 /// when `hide_while_playing`), `restore` runs in the exit thread exactly where
@@ -184,22 +166,6 @@ fn tcp_fallback_allowed(
     !from_dev_override
         && profile == ClientProfile::Game
         && launcher_net::tcp_fallback::is_proxy_target(target, game_server)
-}
-
-/// Blocking pack hash check, designed for `spawn_blocking`: a corrupt pack
-/// must not survive a launch, so the check runs off the async worker.
-async fn pack_phase_done(app_data: PathBuf, game_dir: PathBuf, index_hash: String) -> bool {
-    tokio::task::spawn_blocking(move || pack_phase_complete(&app_data, &game_dir, &index_hash))
-        .await
-        .unwrap_or(false)
-}
-
-async fn pack_files_valid_blocking(app_data: PathBuf, game_dir: PathBuf) -> bool {
-    tokio::task::spawn_blocking(move || {
-        launcher_net::installed_files::pack_files_valid(&game_dir, &app_data)
-    })
-    .await
-    .unwrap_or(false)
 }
 
 /// A same-size-corrupted pack must not survive a launch: refuse with a stable
