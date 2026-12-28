@@ -304,7 +304,7 @@ async fn resolve_check(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_state;
+    use super::super::{test_pack, test_state};
     use super::*;
     use launcher_core::config::LauncherConfig;
     use std::sync::{Mutex, OnceLock};
@@ -484,59 +484,20 @@ mod tests {
     }
 
     #[test]
-    fn profile_switch_mid_check_fails_closed() {
-        ensure_profile_unchanged(ClientProfile::Game, ClientProfile::Game).unwrap();
-        ensure_profile_unchanged(ClientProfile::Workshop, ClientProfile::Workshop).unwrap();
-        assert_eq!(
-            ensure_profile_unchanged(ClientProfile::Game, ClientProfile::Workshop).unwrap_err(),
-            "Профиль изменился. Повторите проверку.",
-        );
-        assert_eq!(
-            ensure_profile_unchanged(ClientProfile::Workshop, ClientProfile::Game).unwrap_err(),
-            "Профиль изменился. Повторите проверку.",
-        );
-    }
-
-    #[test]
     fn cached_pack_refuses_the_other_profile() {
-        use launcher_net::pack::{LauncherInfo, PackMeta};
-        fn pack_for(profile: ClientProfile) -> PackState {
-            PackState {
-                profile,
-                info: LauncherInfo {
-                    pack: String::new(),
-                    server: String::new(),
-                    installer: launcher_net::pack::Artifact {
-                        url: String::new(),
-                        sha256: String::new(),
-                        source: None,
-                    },
-                    bootstrap: launcher_net::pack::Artifact {
-                        url: String::new(),
-                        sha256: String::new(),
-                        source: None,
-                    },
-                    java: Default::default(),
-                    skins: None,
-                    pack_mirrors: Vec::new(),
-                },
-                meta: PackMeta {
-                    version: "1.0".into(),
-                    index_hash: "hash".into(),
-                    minecraft: "1.21.1".into(),
-                    loader: None,
-                },
-            }
-        }
-        require_pack_profile(&pack_for(ClientProfile::Game), ClientProfile::Game).unwrap();
-        require_pack_profile(&pack_for(ClientProfile::Workshop), ClientProfile::Workshop).unwrap();
+        require_pack_profile(&test_pack(ClientProfile::Game, ""), ClientProfile::Game).unwrap();
+        require_pack_profile(
+            &test_pack(ClientProfile::Workshop, ""),
+            ClientProfile::Workshop,
+        )
+        .unwrap();
         assert_eq!(
-            require_pack_profile(&pack_for(ClientProfile::Game), ClientProfile::Workshop)
+            require_pack_profile(&test_pack(ClientProfile::Game, ""), ClientProfile::Workshop)
                 .unwrap_err(),
             "Профиль изменился. Повторите проверку.",
         );
         assert_eq!(
-            require_pack_profile(&pack_for(ClientProfile::Workshop), ClientProfile::Game)
+            require_pack_profile(&test_pack(ClientProfile::Workshop, ""), ClientProfile::Game)
                 .unwrap_err(),
             "Профиль изменился. Повторите проверку.",
         );

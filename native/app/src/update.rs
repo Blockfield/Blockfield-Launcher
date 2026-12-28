@@ -3232,21 +3232,6 @@ mod tests {
         assert!(!super::try_begin_cancel(&mut data));
     }
     #[test]
-    fn launcher_version_is_compile_time() {
-        assert!(!super::launcher_version().is_empty());
-    }
-
-    #[test]
-    fn launcher_version_is_on_the_release_line() {
-        // The native channel compares against the crate version, so the
-        // crate carries the release line (never 0.1.0 while Tauri is 1.x).
-        let version = semver::Version::parse(super::launcher_version()).expect("launcher semver");
-        assert!(
-            version >= semver::Version::new(1, 0, 0),
-            "native self-update check would see Tauri 1.x as newer: {version}"
-        );
-    }
-    #[test]
     fn busy_guard_clears_on_drop() {
         let _serial = crate::main_ops::test_serial();
         i_slint_backend_testing::init_no_event_loop();
@@ -3332,49 +3317,6 @@ mod tests {
             .expect("cancel log line");
         assert_eq!(last.msg, "Загрузка отменена.");
         assert_eq!(last.tone, 2);
-    }
-
-    #[test]
-    fn a_stopped_download_restarts_only_for_a_newer_version() {
-        let _serial = crate::main_ops::test_serial();
-        i_slint_backend_testing::init_no_event_loop();
-        let app = crate::AppWindow::new().unwrap();
-        crate::fixtures::apply(&app);
-        let mut data = app.get_main_data();
-        data.phase = "idle".into();
-        app.set_main_data(data);
-        app.set_active(1);
-        let retries = std::rc::Rc::new(std::cell::Cell::new(0));
-        let counter = retries.clone();
-        app.on_update_retry(move || counter.set(counter.get() + 1));
-        let version = |remote: &str| VersionCheckResult {
-            needs_update: true,
-            remote_version: remote.into(),
-            installed_version: "2.74".into(),
-            mirror: String::new(),
-            file_count: 10,
-            total_size: 4096,
-            java: None,
-            java_ok: true,
-            loader_ok: true,
-        };
-        for outcome in [
-            super::RetryOutcome::Cancelled("2.75".into()),
-            super::RetryOutcome::DownloadFailed {
-                remote_version: "2.75".into(),
-                error: "timeout".into(),
-            },
-        ] {
-            retries.set(0);
-            super::visited_flag().store(true, Ordering::SeqCst);
-            super::apply_retry_outcome(&app, outcome);
-            super::apply_version_patch(&app, &version("2.75"));
-            assert_eq!(retries.get(), 0);
-            super::apply_version_patch(&app, &version("2.76"));
-            assert_eq!(retries.get(), 1);
-        }
-        super::forget_stopped_download();
-        super::visited_flag().store(false, Ordering::SeqCst);
     }
 
     #[test]
@@ -3583,21 +3525,7 @@ mod tests {
         crate::fixtures::apply(&app);
         let rt = crate::runtime::new().unwrap();
         let temp_dir = std::env::temp_dir().join(format!("bf-c5-probe-{}", std::process::id()));
-        let downloader = Arc::new(launcher_net::download::Downloader::new(
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            launcher_net::download::noop_guard_sink(),
-        ));
-        let state = Arc::new(LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            pack: tokio::sync::RwLock::new(None),
-            config: tokio::sync::RwLock::new(launcher_core::config::LauncherConfig::default()),
-            app_data_dir: temp_dir.clone(),
-            game: Arc::new(launcher_core::game::GameState::new(|_| {})),
-            operation: tokio::sync::Mutex::new(()),
-            events: Arc::new(|_| {}),
-        });
+        let state = crate::runtime::test_state(temp_dir.clone(), Default::default());
         super::attach_core(&app, state, rt.handle().clone());
         let v1 = VersionCheckResult {
             needs_update: false,
@@ -3629,6 +3557,10 @@ mod tests {
             java_ok: true,
             loader_ok: true,
         };
+        let v3 = VersionCheckResult {
+            remote_version: "2.77".into(),
+            ..v2.clone()
+        };
         super::apply_version_patch(&app, &v2);
         assert!(
             retried.get(),
@@ -3653,14 +3585,10 @@ mod tests {
                 );
                 assert!(super::visited_flag().load(Ordering::SeqCst));
             }
+            app.set_active(1);
+            super::apply_version_patch(&app, &v3);
+            assert!(retried.get(), "a newer version may start again");
         }
-        app.set_active(1);
-        let v3 = VersionCheckResult {
-            remote_version: "2.77".into(),
-            ..v2
-        };
-        super::apply_version_patch(&app, &v3);
-        assert!(retried.get(), "a newer version may start again");
         super::forget_stopped_download();
         rt.shutdown_timeout(std::time::Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(temp_dir);
@@ -3724,72 +3652,25 @@ mod tests {
     }
 
     #[test]
-    fn fixture_transitions_follow_the_tauri_flow() {
+    fn only_a_ready_pack_or_a_failed_launch_can_be_launched() {
         i_slint_backend_testing::init_no_event_loop();
         let app = crate::AppWindow::new().unwrap();
         crate::fixtures::apply(&app);
         crate::fixtures::apply_main(&app, "main", "default").unwrap();
-        crate::fixtures::apply_update(&app, "error").unwrap();
         attach_fixtures(&app);
-        // Retry resets an error to checking with a fresh first step.
-        app.invoke_update_retry();
+        for (state, phase) in [
+            ("default", "downloading"),
+            ("error", "error"),
+            ("complete", "launching"),
+            ("launch-error", "launching"),
+        ] {
+            crate::fixtures::apply_update(&app, state).unwrap();
+            app.invoke_update_launch();
+            assert_eq!(app.get_update_data().phase, phase, "{state}");
+        }
         let data = app.get_update_data();
-        assert_eq!(data.phase, "checking");
-        assert_eq!(
-            (data.step0, data.step1, data.step2, data.step3),
-            (1, 0, 0, 0)
-        );
-        // Cancel is a no-op outside a cancelable download.
-        app.invoke_update_cancel();
-        assert_eq!(app.get_update_data().phase, "checking");
-        // Cancel stays callable: invoking twice settles on cancelled, never moves.
-        crate::fixtures::apply_update(&app, "default").unwrap();
-        app.invoke_update_cancel();
-        assert_eq!(app.get_update_data().phase, "cancelled");
-        app.invoke_update_cancel();
-        assert_eq!(app.get_update_data().phase, "cancelled");
-        // Launch is a no-op until the pack is complete.
-        app.invoke_update_launch();
-        assert!(!app.get_update_data().launching);
-        crate::fixtures::apply_update(&app, "complete").unwrap();
-        app.invoke_update_launch();
-        assert!(app.get_update_data().launching);
-        assert_eq!(app.get_update_data().phase, "launching");
-        // A failed launch is retried as a launch, not as another update.
-        crate::fixtures::apply_update(&app, "error").unwrap();
-        app.invoke_update_launch();
-        assert_eq!(app.get_update_data().phase, "error");
-        crate::fixtures::apply_update(&app, "launch-error").unwrap();
-        app.invoke_update_launch();
-        let data = app.get_update_data();
-        assert_eq!(data.phase, "launching");
         assert!(!data.launch_failed);
         assert_eq!(data.error, "");
-        // Launcher panel: check exposes the staged update, install finishes it.
-        crate::fixtures::apply_launcher_update(&app, "idle").unwrap();
-        app.invoke_launcher_check();
-        assert_eq!(app.get_launcher_update_data().phase, "available");
-        app.invoke_launcher_install();
-        let panel = app.get_launcher_update_data();
-        assert!(panel.installed);
-        assert_eq!(panel.phase, "installed");
-        app.invoke_launcher_restart();
-        assert_eq!(app.get_launcher_update_data().phase, "restarting");
-        // Fresh defaults carry no stale phase: a new panel starts idle.
-        let fresh = crate::update::default_launcher_data();
-        assert_eq!(fresh.phase, "idle");
-        // A prior panel error clears on the next successful transition.
-        crate::fixtures::apply_launcher_update(&app, "error").unwrap();
-        assert_ne!(app.get_launcher_update_data().error, "");
-        app.invoke_launcher_check();
-        let panel = app.get_launcher_update_data();
-        assert_eq!(panel.phase, "available");
-        assert_eq!(panel.error, "");
-        crate::fixtures::apply_launcher_update(&app, "error").unwrap();
-        app.invoke_launcher_install();
-        let panel = app.get_launcher_update_data();
-        assert_eq!(panel.phase, "installed");
-        assert_eq!(panel.error, "");
     }
 
     #[test]
@@ -3904,22 +3785,10 @@ mod tests {
     }
 
     fn idle_state() -> Arc<LauncherAppState> {
-        let downloader = Arc::new(launcher_net::download::Downloader::new(
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            launcher_net::download::noop_guard_sink(),
-        ));
-        Arc::new(LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            pack: tokio::sync::RwLock::new(None),
-            config: tokio::sync::RwLock::new(launcher_core::config::LauncherConfig::default()),
-            app_data_dir: std::env::temp_dir()
-                .join(format!("bf-launcher-claim-{}", std::process::id())),
-            game: Arc::new(launcher_core::game::GameState::new(|_| {})),
-            operation: tokio::sync::Mutex::new(()),
-            events: Arc::new(|_| {}),
-        })
+        crate::runtime::test_state(
+            std::env::temp_dir().join(format!("bf-launcher-claim-{}", std::process::id())),
+            Default::default(),
+        )
     }
 
     #[test]

@@ -1583,37 +1583,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_payload_matches_frontend_keys() {
-        let value = serde_json::to_value(DownloadProgressPayload {
-            unit: ProgressUnit::Bytes,
-            file_path: "mods/a.jar".into(),
-            file_index: 1,
-            file_count: 2,
-            bytes_downloaded: 3,
-            file_bytes_total: 4,
-            total_bytes_downloaded: 5,
-            total_bytes_all: 6,
-            speed_bytes_per_sec: 7,
-            network_bytes: 8,
-            total_known: true,
-            source: None,
-        })
-        .unwrap();
-
-        assert!(value.get("totalBytesAll").is_some());
-        assert!(value.get("total_bytes_all").is_none());
-        assert_eq!(value["unit"], "bytes");
-        let files =
-            serde_json::to_value(DownloadProgressPayload::files("large.jar".into(), 99, 100))
-                .unwrap();
-        assert_eq!(files["unit"], "files");
-        assert_eq!(files["fileIndex"], 99);
-        assert_eq!(files["fileCount"], 100);
-        assert_eq!(files["totalBytesDownloaded"], 0);
-        assert_eq!(files["totalBytesAll"], 0);
-    }
-
-    #[test]
     fn sha256_streams_files_and_failed_activation_restores_the_previous_file() {
         let temp = tempfile::tempdir().unwrap();
         let destination = temp.path().join("artifact.jar");

@@ -179,7 +179,9 @@ fn first_login_runs_firstrun_with_bundled_java_friendly_errors_and_clean_logout(
                             let cfg = state.config.blocking_read();
                             launcher_net::account::AccountStatus::from(&*cfg)
                         };
+                        app.set_login_password("s3cret".into());
                         auth::on_auth_done(&app, &state, &handle, Ok(re_signed));
+                        assert!(app.get_login_password().is_empty());
                         assert!(
                             app.get_show_main() && !app.get_show_firstrun(),
                             "re-login after FirstRun completes goes straight to MainScreen"

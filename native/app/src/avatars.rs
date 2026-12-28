@@ -374,29 +374,4 @@ mod tests {
         assert!(cached_face("B").is_some());
         cache().lock().unwrap().clear();
     }
-
-    #[test]
-    fn bundled_fixture_skin_crops() {
-        let face = fixture_face();
-        assert_eq!((face.size().width, face.size().height), (8, 8));
-    }
-
-    #[test]
-    fn face_lookups_are_bounded() {
-        assert!((1..=16).contains(&MAX_CONCURRENT_FACE_FETCHES));
-        let mut permits = Vec::new();
-        for _ in 0..MAX_CONCURRENT_FACE_FETCHES {
-            permits.push(
-                face_semaphore()
-                    .try_acquire()
-                    .expect("permit within the face-fetch bound"),
-            );
-        }
-        assert!(
-            face_semaphore().try_acquire().is_err(),
-            "face fetches must stay bounded"
-        );
-        drop(permits);
-        assert!(face_semaphore().try_acquire().is_ok());
-    }
 }

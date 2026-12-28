@@ -141,7 +141,7 @@ fn settings_response(mut config: LauncherConfig) -> SettingsResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_state;
+    use super::super::{test_pack, test_state};
     use super::*;
     use launcher_core::config::load_config;
     use std::path::PathBuf;
@@ -200,32 +200,10 @@ mod tests {
     async fn select_profile_clears_cached_pack_from_previous_profile() {
         let dir = temp_dir("profile-pack-clear");
         let state = test_state(dir.clone(), LauncherConfig::default());
-        *state.pack.write().await = Some(crate::PackState {
-            profile: ClientProfile::Workshop,
-            info: launcher_net::pack::LauncherInfo {
-                pack: String::new(),
-                server: "workshop.blockfield.pro:25565".into(),
-                installer: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                bootstrap: launcher_net::pack::Artifact {
-                    url: String::new(),
-                    sha256: String::new(),
-                    source: None,
-                },
-                java: Default::default(),
-                skins: None,
-                pack_mirrors: Vec::new(),
-            },
-            meta: launcher_net::pack::PackMeta {
-                version: "1.0".into(),
-                index_hash: "hash".into(),
-                minecraft: "1.21.1".into(),
-                loader: None,
-            },
-        });
+        *state.pack.write().await = Some(test_pack(
+            ClientProfile::Workshop,
+            "workshop.blockfield.pro:25565",
+        ));
         select_profile(&state, ClientProfile::Game).await.unwrap();
         assert!(
             state.pack.read().await.is_none(),

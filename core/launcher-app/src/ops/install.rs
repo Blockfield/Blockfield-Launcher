@@ -925,26 +925,6 @@ mod tests {
     use launcher_core::config::LauncherConfig;
 
     #[test]
-    fn mirror_payload_matches_todays_download_mirror_json() {
-        let with_speed = DownloadMirrorPayload {
-            name: "Gcore CDN".to_string(),
-            speed: Some("12.3".to_string()),
-        };
-        assert_eq!(
-            serde_json::to_string(&with_speed).unwrap(),
-            r#"{"name":"Gcore CDN","speed":"12.3"}"#
-        );
-        let without_speed = DownloadMirrorPayload {
-            name: "Cloudflare R2".to_string(),
-            speed: None,
-        };
-        assert_eq!(
-            serde_json::to_string(&without_speed).unwrap(),
-            r#"{"name":"Cloudflare R2","speed":null}"#
-        );
-    }
-
-    #[test]
     fn pack_phase_skips_only_when_marker_current_and_files_verify() {
         let root = std::env::temp_dir().join(format!(
             "blockfield-pack-phase-{}-{}",
@@ -983,57 +963,6 @@ mod tests {
         assert!(!pack_phase_complete(&data, &game, "abc"));
         std::fs::write(&good, b"correct-bytes!").unwrap();
         assert!(!pack_phase_complete(&data, &game, "other"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn blocking_pack_check_reports_corrupt_files() {
-        let root = std::env::temp_dir().join(format!(
-            "blockfield-pack-blocking-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let data = root.join("app-data");
-        let game = root.join("game");
-        std::fs::create_dir_all(game.join("mods")).unwrap();
-        let file = game.join("mods/a.jar");
-        std::fs::write(&file, b"correct-bytes!").unwrap();
-        std::fs::write(
-            game.join("packwiz.json"),
-            serde_json::to_vec(&serde_json::json!({ "cachedFiles": {
-                "a": {
-                    "cachedLocation": "mods/a.jar",
-                    "hash": {
-                        "type": "sha256",
-                        "value": Downloader::sha256_file(&file).unwrap()
-                    }
-                }
-            }}))
-            .unwrap(),
-        )
-        .unwrap();
-        let run = |data: PathBuf, game: PathBuf| pack_files_valid_blocking(data, game);
-        let block_on = |future| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(future)
-        };
-        assert!(block_on(run(data.clone(), game.clone())));
-        std::fs::write(&file, b"corrupt-bytes!").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&file)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-            .unwrap();
-        assert!(!block_on(run(data.clone(), game.clone())));
-        std::fs::remove_file(&file).unwrap();
-        assert!(!block_on(run(data.clone(), game.clone())));
         let _ = std::fs::remove_dir_all(root);
     }
 

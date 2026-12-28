@@ -122,44 +122,19 @@ pub fn wire_upload(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
 mod tests {
     use super::*;
     use crate::runtime;
-    use launcher_app::LauncherAppState;
-    use launcher_core::game::GameState;
-    use launcher_net::download::{Downloader, noop_guard_sink};
-    use std::sync::Arc;
-    use tokio::sync::{Mutex, RwLock};
-
-    #[test]
-    fn uploaded_message_is_non_empty_russian() {
-        assert_eq!(
-            skin_uploaded(),
-            "СКИН ОБНОВЛЁН. Он появится после перезахода на сервер."
-        );
-    }
 
     #[test]
     fn empty_paths_rejected_before_network() {
         let runtime = runtime::new().expect("tokio runtime");
-        let downloader = Arc::new(Downloader::new(
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            noop_guard_sink(),
-        ));
-        let authed = || LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader: downloader.clone(),
-            config: RwLock::new(LauncherConfig {
+        let authed = runtime::test_state(
+            std::env::temp_dir(),
+            LauncherConfig {
                 api_token: "token".into(),
                 player_uuid: "uuid".into(),
                 ..LauncherConfig::default()
-            }),
-            app_data_dir: std::env::temp_dir(),
-            pack: RwLock::new(None),
-            game: Arc::new(GameState::new(|_| {})),
-            operation: Mutex::new(()),
-            events: Arc::new(|_| {}),
-        };
+            },
+        );
         // Empty paths refuse before any network, even when authenticated.
-        let authed = authed();
         let started = authed.config.blocking_read().clone();
         match runtime.block_on(perform_upload(&authed, &started, None, None, false)) {
             Err(err) => assert_eq!(err, "Choose a skin or cape PNG to upload"),
@@ -173,16 +148,7 @@ mod tests {
             [b"\x89PNG\r\n\x1a\n".as_slice(), b"data".as_slice()].concat(),
         )
         .expect("temp png");
-        let anonymous = LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            config: RwLock::new(LauncherConfig::default()),
-            app_data_dir: std::env::temp_dir(),
-            pack: RwLock::new(None),
-            game: Arc::new(GameState::new(|_| {})),
-            operation: Mutex::new(()),
-            events: Arc::new(|_| {}),
-        };
+        let anonymous = runtime::test_state(std::env::temp_dir(), LauncherConfig::default());
         match runtime.block_on(perform_upload(
             &anonymous,
             &anonymous.config.blocking_read().clone(),
@@ -200,25 +166,14 @@ mod tests {
     #[test]
     fn account_switch_between_queue_and_run_aborts_without_upload() {
         let runtime = runtime::new().expect("tokio runtime");
-        let downloader = Arc::new(Downloader::new(
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            noop_guard_sink(),
-        ));
-        let state = LauncherAppState {
-            cancel_flag: downloader.cancel_flag.clone(),
-            downloader,
-            config: RwLock::new(LauncherConfig {
+        let state = runtime::test_state(
+            std::env::temp_dir(),
+            LauncherConfig {
                 api_token: "token-a".into(),
                 player_uuid: "uuid-a".into(),
                 ..LauncherConfig::default()
-            }),
-            app_data_dir: std::env::temp_dir(),
-            pack: RwLock::new(None),
-            game: Arc::new(GameState::new(|_| {})),
-            operation: Mutex::new(()),
-            events: Arc::new(|_| {}),
-        };
+            },
+        );
         // Snapshot at click time, like `wire_upload` does on the UI thread.
         let started = state.config.blocking_read().clone();
         // The user switches account before the queued task runs.

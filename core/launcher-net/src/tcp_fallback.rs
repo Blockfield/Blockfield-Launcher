@@ -414,6 +414,20 @@ mod tests {
         assert!(!is_valid_pong(&[], id));
     }
 
+    fn answer_one_ping(responder: UdpSocket) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1500];
+            let (n, from) = responder.recv_from(&mut buf).unwrap();
+            let id = i64::from_be_bytes(buf[1..9].try_into().unwrap());
+            let mut pong = vec![0x1cu8];
+            pong.extend_from_slice(&id.to_be_bytes());
+            pong.extend_from_slice(&7i64.to_be_bytes());
+            pong.extend_from_slice(&RAKNET_MAGIC);
+            pong.extend_from_slice(&buf[..n.min(8)]);
+            responder.send_to(&pong, from).unwrap();
+        })
+    }
+
     #[test]
     fn ipv6_loopback_responder_is_reachable() {
         let responder = match UdpSocket::bind("[::1]:0") {
@@ -422,17 +436,7 @@ mod tests {
             Err(_) => return,
         };
         let port = responder.local_addr().unwrap().port();
-        let handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 1500];
-            let (n, from) = responder.recv_from(&mut buf).unwrap();
-            let id = i64::from_be_bytes(buf[1..9].try_into().unwrap());
-            let mut pong = vec![0x1cu8];
-            pong.extend_from_slice(&id.to_be_bytes());
-            pong.extend_from_slice(&7i64.to_be_bytes());
-            pong.extend_from_slice(&RAKNET_MAGIC);
-            pong.extend_from_slice(&buf[..n.min(8)]);
-            responder.send_to(&pong, from).unwrap();
-        });
+        let handle = answer_one_ping(responder);
         assert!(raknet_reachable("::1", port));
         handle.join().unwrap();
     }
@@ -441,17 +445,7 @@ mod tests {
     fn ipv6_first_address_list_falls_through_to_ipv4() {
         let responder = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = responder.local_addr().unwrap().port();
-        let handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 1500];
-            let (n, from) = responder.recv_from(&mut buf).unwrap();
-            let id = i64::from_be_bytes(buf[1..9].try_into().unwrap());
-            let mut pong = vec![0x1cu8];
-            pong.extend_from_slice(&id.to_be_bytes());
-            pong.extend_from_slice(&7i64.to_be_bytes());
-            pong.extend_from_slice(&RAKNET_MAGIC);
-            pong.extend_from_slice(&buf[..n.min(8)]);
-            responder.send_to(&pong, from).unwrap();
-        });
+        let handle = answer_one_ping(responder);
         // Dead IPv6 entry first (a socket nobody listens on): probing only it
         // would report the healthy IPv4 listener unreachable.
         let closed_v6 = match UdpSocket::bind("[::1]:0") {
@@ -471,17 +465,7 @@ mod tests {
     fn loopback_responder_is_reachable_closed_port_is_not() {
         let responder = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = responder.local_addr().unwrap().port();
-        let handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 1500];
-            let (n, from) = responder.recv_from(&mut buf).unwrap();
-            let id = i64::from_be_bytes(buf[1..9].try_into().unwrap());
-            let mut pong = vec![0x1cu8];
-            pong.extend_from_slice(&id.to_be_bytes());
-            pong.extend_from_slice(&7i64.to_be_bytes());
-            pong.extend_from_slice(&RAKNET_MAGIC);
-            pong.extend_from_slice(&buf[..n.min(8)]);
-            responder.send_to(&pong, from).unwrap();
-        });
+        let handle = answer_one_ping(responder);
         assert!(raknet_reachable("127.0.0.1", port));
         handle.join().unwrap();
         // A port nothing listens on answers no pong.

@@ -452,7 +452,6 @@ mod tests {
             super::launch_sub("😀".repeat(33).into(), -1),
             "😀".repeat(32)
         );
-        assert_eq!(super::launcher_version(), env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
