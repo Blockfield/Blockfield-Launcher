@@ -179,12 +179,11 @@ fn f03_skin_tab_fetches_real_drasl_skin_and_sets_source_caption() {
     // Valid 64x64 PNG fixture bytes (bundled vanilla steve) for mock Drasl texture.
     let skin_png = include_bytes!("../../../assets/skins/steve.png").to_vec();
     let (base, hits, profiles, server) = spawn_mock_drasl(skin_png);
-    let skins_opt = cfg!(debug_assertions).then(|| base.clone());
-    let state = Arc::new(state_with_skins(skins_opt, "DraslHero"));
+    let state = Arc::new(state_with_skins(Some(base.clone()), "DraslHero"));
     skin_upload::wire_upload(&app, state, runtime.handle().clone());
 
     // Step 1: invalid username ("—") must yield source == "none" -> "СТАНДАРТНЫЙ СКИН"
-    // without hitting the network (works in both debug and release/ci-test builds).
+    // without hitting the network.
     app.set_username("—".into());
     app.set_skin_path("".into());
     app.set_cape_path("".into());
@@ -215,20 +214,15 @@ fn f03_skin_tab_fetches_real_drasl_skin_and_sets_source_caption() {
             let app = weak.upgrade().unwrap();
             match phase_poll.get() {
                 0 if app.get_skin_caption() == "СТАНДАРТНЫЙ СКИН" => {
-                    if cfg!(debug_assertions) {
-                        // Steps 2+3 (debug builds where local HTTP Drasl is
-                        // permitted): five rapid keystrokes must coalesce
-                        // into one profile lookup (review item 4, 300 ms
-                        // debounce like Tauri SettingsScreen); only the last
-                        // name ("DraslHero") may fetch and set "ТВОЙ СКИН".
-                        profiles_base.store(profiles.load(Ordering::SeqCst), Ordering::SeqCst);
-                        for name in ["Typist02", "Typist03", "Typist04", "Typist05", "DraslHero"] {
-                            app.set_username(name.into());
-                        }
-                        phase_poll.set(1);
-                    } else {
-                        slint::quit_event_loop().unwrap();
+                    // Steps 2+3: five rapid keystrokes must coalesce
+                    // into one profile lookup (review item 4, 300 ms
+                    // debounce like Tauri SettingsScreen); only the last
+                    // name ("DraslHero") may fetch and set "ТВОЙ СКИН".
+                    profiles_base.store(profiles.load(Ordering::SeqCst), Ordering::SeqCst);
+                    for name in ["Typist02", "Typist03", "Typist04", "Typist05", "DraslHero"] {
+                        app.set_username(name.into());
                     }
+                    phase_poll.set(1);
                 }
                 1 if hits_check.load(Ordering::SeqCst) >= 1
                     && app.get_skin_caption() == "ТВОЙ СКИН" =>
