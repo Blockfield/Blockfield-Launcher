@@ -35,8 +35,6 @@ Values follow the incumbent CSS/utility declarations. Component arbitrary values
 | `base-size`            | `16px`                                                            | `src/styles/theme.css:4`                                                             |
 | `radius-sm`            | `4px`                                                             | `src/styles/theme.css:110`                                                           |
 | `radius-md`            | `6px`                                                             | `src/styles/theme.css:111`                                                           |
-| `radius-lg`            | `8px`                                                             | `src/styles/theme.css:33`                                                            |
-| `radius-xl`            | `12px`                                                            | `src/styles/theme.css:113`                                                           |
 | `spacing`              | `4px`                                                             | `src/app/components/Shell.tsx:86 (gap-1, Tailwind 4 spacing base)`                   |
 | `chrome-height`        | `36px`                                                            | `src/app/components/WindowChrome.tsx:52 (h-9)`                                       |
 | `header-height`        | `56px`                                                            | `src/app/components/Shell.tsx:76 (h-14)`                                             |
@@ -56,8 +54,6 @@ Values follow the incumbent CSS/utility declarations. Component arbitrary values
 | `tracking-code`        | `2.8px`                                                           | Decorative codes                                                                     |
 | `transition`           | `150ms`                                                           | `src/app/components/Shell.tsx:169 (transition-colors, Tailwind 4 default)`           |
 | `transition-easing`    | `cubic-bezier(0.4, 0, 0.2, 1)`                                    | `src/app/components/Shell.tsx:169 (Tailwind 4 --default-transition-timing-function)` |
-| `pulse-half`           | `1000ms`                                                          | `src/app/components/ui-bits.tsx:23 (Tailwind pulse 2s, 50% opacity 0.5)`             |
-| `pulse-easing`         | `cubic-bezier(0.4, 0, 0.6, 1)`                                    | `src/app/components/ui-bits.tsx:23 (Tailwind --animate-pulse)`                       |
 | `sans`                 | `"Inter"`                                                         | `src/styles/theme.css:131`                                                           |
 | `mono`                 | `"IBM Plex Mono"`                                                 | `src/styles/fonts.css:1`                                                             |
 

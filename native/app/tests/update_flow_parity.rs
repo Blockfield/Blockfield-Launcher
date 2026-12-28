@@ -266,12 +266,6 @@ fn test_r11_core_main_ops_routing_and_profile_block_guard() {
         "Review #11: invite-driven Deploy routes with auto_launch = true"
     );
 
-    app.invoke_download_modpack();
-    assert_eq!(
-        *routed.borrow(),
-        vec![false, true, false],
-        "Review #11: explicit Download never arms auto_launch even with pending invite"
-    );
     *pending.0.lock().unwrap() = None;
 
     // Attach Core update handlers and verify profile_blocked guards open_updates.

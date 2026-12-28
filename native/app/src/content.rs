@@ -422,7 +422,6 @@ pub fn apply_resolved(app: &AppWindow, resolved: &ResolvedContent) {
     app.set_main_data(main);
     app.set_main_features(ModelRc::new(VecModel::from(resolved.features.clone())));
     let mut update = app.get_update_data();
-    update.operation = resolved.operation_name.as_str().into();
     update.description = resolved.update_description.as_str().into();
     app.set_update_data(update);
     crate::backend::sync_footer_server_label(app);

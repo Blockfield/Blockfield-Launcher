@@ -19,7 +19,7 @@ import { SettingsScreen } from "settings.slint";
 import { StatsScreen, StatsRow, StatsRating, StatsMatch, StatsFilter } from "stats.slint";
 import { LoginScreen } from "login.slint";
 import { FirstRunScreen } from "firstrun.slint";
-import { UpdateScreen, LauncherUpdatePanel, UpdateData, LauncherUpdateData } from "update.slint";
+import { UpdateScreen, UpdateData, LauncherUpdateData } from "update.slint";
 import { Tokens } from "tokens.slint";
 import { WindowChrome, Shell } from "shell.slint";
 import { GridBackdrop, TopoBackdrop, CornerTicks, GlowPanel } from "backdrop.slint";
@@ -152,8 +152,6 @@ export component AppWindow inherits Window {
     callback launcher-check();
     callback launcher-install();
     callback launcher-restart();
-    callback download-modpack();
-    callback cancel-download();
     callback deploy();
     callback verify();
     callback join(string);

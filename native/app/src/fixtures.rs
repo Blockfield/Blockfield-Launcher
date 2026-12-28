@@ -7,7 +7,6 @@ use crate::{AppWindow, unsaved};
 pub fn wire(app: &AppWindow) {
     wire_stubs(app);
     apply(app);
-    crate::main_ops::attach_fixtures(app);
     crate::auth::attach_fixtures(app);
     crate::update::attach_fixtures(app);
     crate::stats::wire_fixtures(app);
@@ -267,7 +266,6 @@ pub fn apply_main(app: &AppWindow, state: &str, scenario: &str) -> Result<(), St
         // screen shows the friendly update prompt instead of a raw error.
         "stale" => {
             data.launch_error = "PACK_STALE: installed pack is outdated (remote 2.80.0). Open Updates to install it, then launch again.".into();
-            data.launch_stale = true;
         }
         _ => {}
     }
@@ -695,7 +693,6 @@ pub fn apply_update(app: &AppWindow, scenario: &str) -> Result<(), String> {
     }
     apply_main(app, "main", "default")?;
     let mut data = crate::UpdateData {
-        operation: "BLOCKFIELD".into(),
         patch: "ПАТЧ 2.75".into(),
         description:
             "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском."
