@@ -534,10 +534,9 @@ async fn launch_with_identity_prefetched(
     let game_dir = config.game_dir.clone();
     let game_dir_path = PathBuf::from(&game_dir);
 
-    // When auto_update is enabled and using the bundled runtime, route a
-    // missing or outdated bundled Java to Updates instead of failing with a
+    // Route a missing or outdated bundled Java to Updates instead of failing with a
     // dead-end error.
-    if config.auto_update && !frozen && config.java_path.trim().is_empty() {
+    if !frozen && config.java_path.trim().is_empty() {
         if let Some(java_info) = pack.as_ref().and_then(|p| p.info.java_for_this_platform()) {
             if !java_runtime_ready(&game_dir_path, &java_info.version) {
                 return Err(
@@ -678,7 +677,7 @@ async fn launch_with_identity_prefetched(
         )
     });
     let prefetched_raknet = prefetched.raknet_probe;
-    let route_missing_runtime = config.auto_update && !frozen;
+    let route_missing_runtime = !frozen;
 
     let runtime_plan = {
         state.downloader.reset_cancel();
@@ -1893,10 +1892,10 @@ mod tests {
     }
 
     #[test]
-    fn auto_update_routes_missing_java_and_runtime_to_pack_repair() {
+    fn launch_routes_missing_java_and_runtime_to_pack_repair() {
         let _tracking_guard = serial();
         let unique = format!(
-            "blockfield-auto-update-repair-{}-{}",
+            "blockfield-launch-repair-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1954,7 +1953,7 @@ mod tests {
             access_token: "test-token".to_string(),
         };
 
-        // 1. Missing bundled Java routes to PACK_REPAIR when auto_update is true.
+        // 1. Missing bundled Java routes to PACK_REPAIR.
         let mut pack = pack_for(ClientProfile::Game);
         pack.meta.minecraft = "9.9.9-test".into();
         pack.info.java.insert(
@@ -1970,7 +1969,6 @@ mod tests {
         let config_bundled = LauncherConfig {
             game_dir: game_dir.to_string_lossy().to_string(),
             java_path: String::new(),
-            auto_update: true,
             ..LauncherConfig::default()
         };
         let state = test_state(app_data.clone(), config_bundled.clone());
@@ -2009,7 +2007,6 @@ mod tests {
         let config_custom_java = LauncherConfig {
             game_dir: game_dir.to_string_lossy().to_string(),
             java_path: java.to_string_lossy().to_string(),
-            auto_update: true,
             ..LauncherConfig::default()
         };
         let state2 = test_state(app_data, config_custom_java.clone());
