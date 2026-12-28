@@ -224,7 +224,7 @@ The [archived API/CMS reports](legacy/README.md) are historical only.
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) publishes stable releases from `main`:
 
-1. Run frontend and Rust checks, dependency audits, and the Git history secret scan.
+1. Run Rust checks, the native end-to-end tests, dependency audits, and the Git history secret scan.
 2. Build and sign Linux and Windows bundles under the versioned `launcher-v<version>` tag.
 3. Validate all signed updater assets, then publish the completed draft in [this repository](https://github.com/Blockfield/Blockfield-Launcher/releases).
 
