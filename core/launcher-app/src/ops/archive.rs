@@ -7,6 +7,31 @@
 use super::java::find_bin_java;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone)]
+struct ArchiveLimits {
+    max_compressed_bytes: u64,
+    max_uncompressed_bytes: u64,
+    max_entry_bytes: u64,
+    max_entries: usize,
+    max_compression_ratio: u64,
+    max_path_depth: usize,
+    min_free_space_bytes: u64,
+}
+
+impl Default for ArchiveLimits {
+    fn default() -> Self {
+        Self {
+            max_compressed_bytes: 2 * 1024 * 1024 * 1024,
+            max_uncompressed_bytes: 16 * 1024 * 1024 * 1024,
+            max_entry_bytes: 4 * 1024 * 1024 * 1024,
+            max_entries: 200_000,
+            max_compression_ratio: 1_000,
+            max_path_depth: 32,
+            min_free_space_bytes: 2 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
 pub(crate) fn safe_relative_path(value: &str) -> Result<PathBuf, String> {
     if value.is_empty() || value.starts_with(['/', '\\']) || value.contains('\\') {
         return Err("path must be a non-empty relative path using '/' separators".to_string());
@@ -145,7 +170,7 @@ fn is_skippable_legal_symlink(entry_name: &str, link_target: Option<&Path>) -> b
 fn extract_tar_gz_with_limits(
     archive_path: &Path,
     dest_dir: &Path,
-    limits: &blockfield_shared::ArchiveLimits,
+    limits: &ArchiveLimits,
 ) -> Result<(), String> {
     use flate2::read::GzDecoder;
     use std::collections::HashSet;
@@ -314,7 +339,7 @@ fn extract_tar_gz_with_limits(
 fn extract_archive_with_limits(
     archive_path: &Path,
     dest_dir: &Path,
-    limits: &blockfield_shared::ArchiveLimits,
+    limits: &ArchiveLimits,
 ) -> Result<(), String> {
     use std::collections::HashSet;
     use std::io::{BufReader, BufWriter, Write};
@@ -446,7 +471,7 @@ fn extract_archive_with_limits(
     Ok(())
 }
 
-fn archive_limits() -> blockfield_shared::ArchiveLimits {
+fn archive_limits() -> ArchiveLimits {
     fn limit(name: &str, compiled: Option<&str>, default: u64) -> u64 {
         std::env::var(name)
             .ok()
@@ -455,7 +480,7 @@ fn archive_limits() -> blockfield_shared::ArchiveLimits {
             .unwrap_or(default)
     }
 
-    let mut limits = blockfield_shared::ArchiveLimits::default();
+    let mut limits = ArchiveLimits::default();
     limits.max_compressed_bytes = limit(
         "BLOCKFIELD_MAX_ARCHIVE_BYTES",
         option_env!("BLOCKFIELD_MAX_ARCHIVE_BYTES"),
@@ -617,7 +642,7 @@ mod tests {
         write_zip(&archive, &[("jdk/a", b"aa"), ("jdk/b", b"b")]);
 
         let archive_size = std::fs::metadata(&archive).unwrap().len();
-        let mut limits = blockfield_shared::ArchiveLimits {
+        let mut limits = ArchiveLimits {
             min_free_space_bytes: 0,
             max_compressed_bytes: archive_size - 1,
             ..Default::default()
@@ -632,7 +657,7 @@ mod tests {
             .contains("too deep"));
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
 
-        let mut limits = blockfield_shared::ArchiveLimits {
+        let mut limits = ArchiveLimits {
             min_free_space_bytes: 0,
             max_entries: 1,
             ..Default::default()
@@ -650,7 +675,7 @@ mod tests {
 
         let bomb = root.join("bomb.zip");
         write_deflated_zip(&bomb, "jdk/bin/java.exe", &[0; 16_384]);
-        limits = blockfield_shared::ArchiveLimits::default();
+        limits = ArchiveLimits::default();
         limits.min_free_space_bytes = 0;
         limits.max_compression_ratio = 2;
         assert!(extract_archive_with_limits(&bomb, &dest, &limits).is_err());
@@ -783,7 +808,7 @@ mod tests {
         );
 
         let archive_size = std::fs::metadata(&archive).unwrap().len();
-        let mut limits = blockfield_shared::ArchiveLimits {
+        let mut limits = ArchiveLimits {
             min_free_space_bytes: 0,
             max_compressed_bytes: archive_size - 1,
             ..Default::default()
@@ -798,7 +823,7 @@ mod tests {
             .contains("too deep"));
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
 
-        let mut limits = blockfield_shared::ArchiveLimits {
+        let mut limits = ArchiveLimits {
             min_free_space_bytes: 0,
             max_entries: 1,
             ..Default::default()
@@ -818,7 +843,7 @@ mod tests {
         let zeros = vec![0u8; 16_384];
         let e = tar_file("jdk/bin/java", &zeros);
         write_tar_gz(&bomb, &[(&e.0, e.1, e.2, &e.3, &e.4)]);
-        limits = blockfield_shared::ArchiveLimits::default();
+        limits = ArchiveLimits::default();
         limits.min_free_space_bytes = 0;
         limits.max_compression_ratio = 2;
         assert!(extract_tar_gz_with_limits(&bomb, &dest, &limits).is_err());
@@ -960,7 +985,7 @@ mod tests {
                 ("jdk-21/bin/escape", b'2', 0o777, b"", "/etc/passwd"),
             ],
         );
-        let limits = blockfield_shared::ArchiveLimits {
+        let limits = ArchiveLimits {
             min_free_space_bytes: 0,
             ..Default::default()
         };

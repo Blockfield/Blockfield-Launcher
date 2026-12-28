@@ -38,33 +38,23 @@ for retired in ("server", "src-tauri"):
         errors.append(f"Retired {retired} source/workspace member has returned.")
 
 if not {
-    "shared",
     "core/launcher-core",
     "core/launcher-net",
     "core/launcher-app",
 }.issubset(members):
-    errors.append("The active core/shared workspace members are missing.")
+    errors.append("The active core workspace members are missing.")
 
 lock = tomllib.loads((root / "Cargo.lock").read_text())
 if any(package["name"] == "blockfield-server" for package in lock["package"]):
     errors.append("Cargo.lock still contains the retired workspace package.")
 
 native_toml = root / "native/app/Cargo.toml"
-app_toml = root / "core/launcher-app/Cargo.toml"
 if not native_toml.is_file():
     errors.append("Missing native/app/Cargo.toml.")
 else:
     native_deps = tomllib.loads(native_toml.read_text())["dependencies"]
-    via_core_app = (
-        native_deps.get("launcher-app", {}).get("path") == "../../core/launcher-app"
-        and app_toml.is_file()
-        and tomllib.loads(app_toml.read_text())["dependencies"]
-        .get("blockfield-shared", {})
-        .get("path")
-        == "../../shared"
-    )
-    if not via_core_app:
-        errors.append("The active shared contract dependency must be retained.")
+    if native_deps.get("launcher-app", {}).get("path") != "../../core/launcher-app":
+        errors.append("The native app must depend on core/launcher-app.")
 
 readme = (root / "README.md").read_text()
 for stale in (
@@ -89,4 +79,4 @@ for relative in (
 if errors:
     print("\n".join(errors), file=sys.stderr)
     raise SystemExit(1)
-print("Static native launcher boundary verified; active shared contracts preserved.")
+print("Static native launcher boundary verified.")

@@ -150,7 +150,6 @@ Unit tests are not evidence of live RakNet handshakes, DNS or production deploym
 | ------------------------ | ---------------------------------- | ---------------------------------------------------------------------------- |
 | Native Slint UI          | `native/app/`                      | Slint desktop UI, self-updater, deep links, single-instance, 3D skin preview |
 | Core launcher engine     | `core/`                            | Pack/runtime installation, launching, status, accounts, rooms, Discord RPC   |
-| Shared Rust contracts    | `shared/`                          | Shared types imported by `core/launcher-app`                                 |
 | Release signer           | `tools/sign/`                      | Minisign artifact signer for release builds                                  |
 | Static pack/content host | `Blockfield/blockfield-client`     | `pack.toml`, `index.toml`, `launcher.json`, `content.json`                   |
 | Accounts                 | Drasl at `skins.blockfield.pro`    | Yggdrasil sessions, account API, skins and capes                             |
