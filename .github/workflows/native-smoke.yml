@@ -10,12 +10,18 @@ on:
     branches: [native/parity-fix, main]
     paths:
       - 'native/**'
+      - 'core/**'
+      - 'shared/**'
+      - 'assets/**'
       - 'scripts/install-linux-deps.sh'
       - '.github/workflows/native-smoke.yml'
   push:
     branches: [main, native/parity-fix]
     paths:
       - 'native/**'
+      - 'core/**'
+      - 'shared/**'
+      - 'assets/**'
       - 'scripts/install-linux-deps.sh'
       - '.github/workflows/native-smoke.yml'
   workflow_dispatch:
