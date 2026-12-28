@@ -80,15 +80,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blockfield-shared"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "url",
-]
-
-[[package]]
 name = "blockfield-sign"
 version = "0.1.0"
 dependencies = [
@@ -885,7 +876,6 @@ dependencies = [
 name = "launcher-app"
 version = "0.0.0"
 dependencies = [
- "blockfield-shared",
  "flate2",
  "fs2",
  "launcher-core",
