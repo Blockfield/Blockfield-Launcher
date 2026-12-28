@@ -685,6 +685,7 @@ pub(crate) fn apply_version_patch(app: &AppWindow, version: &VersionCheckResult)
 
 /// Fixture state machine: each callback moves to the next deterministic
 /// state, mirroring the Tauri UpdateScreen/LauncherUpdatePanel transitions.
+#[cfg(feature = "harness")]
 pub fn attach_fixtures(app: &AppWindow) {
     let weak = app.as_weak();
     app.on_update_retry(move || {

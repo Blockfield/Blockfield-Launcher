@@ -53,7 +53,8 @@ clippy *args:
     clippy_args = ['--all-targets', *sys.argv[1:], '--', '-D', 'warnings']
     workspace = subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/quality.py", "run", "cargo", "clippy", "--workspace", *clippy_args]).returncode
     native = subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/quality.py", "run", "cargo", "clippy", "--manifest-path", "native/app/Cargo.toml", *clippy_args]).returncode
-    raise SystemExit(workspace or native)
+    release = subprocess.run([sys.executable, "-I", "-X", "utf8", "scripts/quality.py", "run", "cargo", "clippy", "--manifest-path", "native/app/Cargo.toml", *clippy_args[1:]]).returncode
+    raise SystemExit(workspace or native or release)
 
 native-test *args:
     import os, runpy, sys

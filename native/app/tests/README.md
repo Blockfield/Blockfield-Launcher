@@ -10,8 +10,8 @@ Two layers gate every merge into `feat/native-slint` (workflow
   Needs `SLINT_EMIT_DEBUG_INFO=1` at build time (set job-wide in CI);
   without it the label tree is empty and the suite fails with a guard
   message telling you to rebuild with the variable set.
-- **Layer 2** — `src/e2e.rs` (`--e2e <out> --e2e-golden <dir>`): the release
-  binary in a real window walks every ported screen, screenshots each state
+- **Layer 2** — `src/e2e.rs` (`--e2e <out> --e2e-golden <dir>`): a binary
+  built with `--features harness` in a real window walks every ported screen, screenshots each state
   and compares pixels against `tests/golden/<os>/`. Any mismatch, missing
   element/golden, crash or hang exits non-zero. Tolerance: mean abs channel
   diff <= 2.0 and at most 0.2% of pixels with any-channel diff > 8
@@ -30,6 +30,11 @@ just native-test --test suite
 
 `just native-test` uses the CI `ci-test` profile. Do not run tests or Clippy with
 `--release`: thin LTO relinks every test binary and checks nothing extra.
+
+The `harness` feature adds fixture states, captures, the e2e walk and
+self-checks. Tests enable it by themselves; the released launcher does not have it
+and refuses `--state`, `--e2e` and similar arguments. Build a binary for Layer 2 or
+`scripts/bench` with `just build --features harness`.
 
 Layer 2 needs a display; use the isolated container (never the owner screen):
 

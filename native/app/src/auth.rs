@@ -479,6 +479,7 @@ pub fn enter_startup(
 }
 
 /// Fixture transitions for Layer-1/Layer-2: synchronous, no network.
+#[cfg(feature = "harness")]
 pub fn attach_fixtures(app: &AppWindow) {
     let weak = app.as_weak();
     app.on_login_username_edited(move |_| {
