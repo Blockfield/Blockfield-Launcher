@@ -16,7 +16,7 @@
 //! monitor thread (finishing, restore, post-exit hook, statuses).
 
 use super::install::pack_phase_complete;
-use super::java::{java_runtime_ready, resolved_java_path, system_java_available};
+use super::java::{java_missing, java_runtime_ready, resolved_java_path, system_java_available};
 use super::pack_check::{
     fetch_pack, installed_pack, pack_base_url_for, recent_pack_for_launch, record_recent_pack,
 };
@@ -549,7 +549,7 @@ async fn launch_with_identity_prefetched(
     }
 
     let java = resolved_java_path(&config);
-    if java == "java" && !system_java_available() {
+    if java_missing(&java, system_java_available) {
         return Err(
             "Java runtime is not installed. Open Updates to install it or select a Java executable in Settings."
                 .to_string(),

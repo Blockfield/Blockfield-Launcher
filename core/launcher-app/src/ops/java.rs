@@ -60,6 +60,35 @@ pub fn java_runtime_ready(game_dir: &Path, version: &str) -> bool {
         && bundled_java_path(game_dir).is_some()
 }
 
+/// True for a runtime this launcher installed into any game folder, not one the
+/// player picked: only the launcher writes `java/.version`.
+fn is_bundled_java(path: &Path) -> bool {
+    path.ancestors().skip(1).any(|directory| {
+        directory.file_name().is_some_and(|name| name == "java")
+            && directory.join(".version").is_file()
+    })
+}
+
+/// Points the active profile at a freshly installed runtime unless the player
+/// chose their own Java. Returns whether the config changed.
+pub fn adopt_bundled_java(
+    config: &mut launcher_core::config::LauncherConfig,
+    installed: &Path,
+) -> bool {
+    let current = config.active().java_path;
+    let current = current.trim();
+    if !current.is_empty() && !is_bundled_java(Path::new(current)) {
+        return false;
+    }
+    config.set_active_java(installed.to_string_lossy().to_string());
+    true
+}
+
+/// Whether [`resolved_java_path`] found no executable and the system has none.
+pub fn java_missing(resolved: &str, system_java_available: impl FnOnce() -> bool) -> bool {
+    resolved == java_exe_name() && !system_java_available()
+}
+
 pub fn resolved_java_path(config: &launcher_core::config::LauncherConfig) -> String {
     let configured = config.java_path.trim();
     if !configured.is_empty() {
@@ -109,6 +138,64 @@ pub fn system_java_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use launcher_core::config::{ClientProfile, LauncherConfig};
+
+    fn install_bundled(game: &Path, build: &str) -> PathBuf {
+        let java = game.join("java");
+        let exe = java.join(build).join("bin").join(java_exe_name());
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(java.join(".version"), build).unwrap();
+        exe
+    }
+
+    #[test]
+    fn installing_java_keeps_the_players_own_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let own = temp.path().join("java/jdk-25/bin").join(java_exe_name());
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"").unwrap();
+        let installed = install_bundled(&temp.path().join("game"), "21.0.12");
+        for active_profile in [ClientProfile::Game, ClientProfile::Workshop] {
+            let mut config = LauncherConfig {
+                active_profile,
+                ..LauncherConfig::default()
+            };
+            config.set_active_java(own.to_string_lossy().to_string());
+            assert!(!adopt_bundled_java(&mut config, &installed));
+            assert_eq!(config.active().java_path, own.to_string_lossy());
+            assert_eq!(resolved_java_path(&config.active()), own.to_string_lossy());
+        }
+    }
+
+    #[test]
+    fn installing_java_replaces_an_empty_or_bundled_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let other_folder = install_bundled(&temp.path().join("old-game"), "21.0.11");
+        let game = temp.path().join("game");
+        let removed = game.join("java/21.0.10/bin").join(java_exe_name());
+        let installed = install_bundled(&game, "21.0.12");
+        for previous in ["".into(), other_folder, removed] {
+            let mut config = LauncherConfig::default();
+            config.set_active_java(previous.to_string_lossy().to_string());
+            assert!(adopt_bundled_java(&mut config, &installed));
+            assert_eq!(config.active().java_path, installed.to_string_lossy());
+        }
+    }
+
+    #[test]
+    fn missing_java_is_reported_on_every_platform() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = LauncherConfig {
+            game_dir: temp.path().to_string_lossy().to_string(),
+            java_path: String::new(),
+            ..LauncherConfig::default()
+        };
+        let resolved = resolved_java_path(&config);
+        assert!(java_missing(&resolved, || false));
+        assert!(!java_missing(&resolved, || true));
+        assert!(!java_missing("/opt/jdk/bin/java", || false));
+    }
 
     #[test]
     fn bundled_java_path_finds_nested_bin_java() {

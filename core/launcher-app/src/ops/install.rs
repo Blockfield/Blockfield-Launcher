@@ -4,7 +4,9 @@
 //! `packwiz-installer.jar`), and Minecraft runtime downloads concurrently from `t=0`,
 //! feeding one unified byte-level progress stream into the UI.
 
-use super::java::{java_runtime_ready, resolved_java_path, system_java_available};
+use super::java::{
+    adopt_bundled_java, java_missing, java_runtime_ready, resolved_java_path, system_java_available,
+};
 use super::pack_check::{
     installed_pack, recent_resolved_pack_url, require_pack_profile, INSTALLED_VERSION_FILE,
 };
@@ -577,14 +579,16 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
         },
     );
 
-    // Persist newly installed Java path even if pack or runtime failed, so retries use it.
+    // Persist the installed Java path even if pack or runtime failed, so retries use it.
     if let Ok(Some(java_exe)) = &java_res {
-        let java_path = java_exe.to_string_lossy().to_string();
         let mut cfg = state.config.write().await;
-        cfg.set_active_java(java_path.clone());
-        config.java_path = java_path.clone();
-        let _ = launcher_core::config::save_config(&state.app_data_dir, &cfg);
-        log::info!("Java installed, path saved: {java_path}");
+        if adopt_bundled_java(&mut cfg, java_exe) {
+            config.java_path = cfg.active().java_path;
+            if let Err(error) = launcher_core::config::save_config(&state.app_data_dir, &cfg) {
+                log::warn!("Cannot save the installed Java path: {error}");
+            }
+        }
+        log::info!("Java installed: {}", java_exe.display());
         emit_status(
             &state.events,
             "java",
@@ -598,7 +602,7 @@ pub async fn download_modpack(state: &LauncherAppState) -> Result<(), String> {
     runtime_res?;
 
     let java_resolved = resolved_java_path(&config);
-    if java_resolved == "java" && !system_java_available() {
+    if java_missing(&java_resolved, system_java_available) {
         return Err("No Java runtime available for this platform".to_string());
     }
 
