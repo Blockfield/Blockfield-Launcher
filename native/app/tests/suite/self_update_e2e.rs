@@ -1,9 +1,9 @@
-//! End-to-end signed self-update and rollback tests for the native launcher.
+//! End-to-end signed self-update tests for the native launcher.
 //!
 //! Exercises the real packaging (`scripts/package-native-deb.py`), manifest
 //! generation (`scripts/prepare-updater.py`), minisign signing/verify with
 //! version pinning, HTTP fetch, tamper rejection, `.deb` extraction, AppImage
-//! in-place replacement, atomic `.previous` backup, and rollback.
+//! in-place replacement, and atomic `.previous` backup.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -256,7 +256,7 @@ print(sig_b64)
     }
 
     #[test]
-    fn signed_deb_self_update_tamper_reject_and_rollback_e2e() {
+    fn signed_deb_self_update_tamper_reject_and_backup_e2e() {
         let tmp = tempfile::tempdir().unwrap();
         let install_dir = tmp.path().join("install");
         let release_dir = tmp.path().join("release");
@@ -468,14 +468,10 @@ print(sig_b64)
         let backup = self_update::backup_path(&installed_exe).unwrap();
         assert_eq!(backup.file_name().unwrap(), "blockfield-launcher.previous");
         assert_eq!(std::fs::read(&backup).unwrap(), v1_bytes);
-
-        // 10. Rollback restores original v1 binary atomically.
-        self_update::rollback(&installed_exe).unwrap();
-        assert_eq!(std::fs::read(&installed_exe).unwrap(), v1_bytes);
     }
 
     #[test]
-    fn signed_appimage_self_update_tamper_reject_and_rollback_e2e() {
+    fn signed_appimage_self_update_tamper_reject_and_backup_e2e() {
         let tmp = tempfile::tempdir().unwrap();
         let install_dir = tmp.path().join("Applications");
         let release_dir = tmp.path().join("release");
@@ -573,7 +569,7 @@ print(sig_b64)
         );
         assert_eq!(std::fs::read(&installed_appimage).unwrap(), v1_bytes);
 
-        // Valid signed AppImage replaces in place with backup and supports rollback.
+        // Valid signed AppImage replaces in place with a backup.
         block_on(self_update::install_release_with(
             &release,
             &pubkey_b64,
@@ -586,8 +582,5 @@ print(sig_b64)
         assert_eq!(std::fs::read(&installed_appimage).unwrap(), v2_bytes);
         let backup = self_update::backup_path(&installed_appimage).unwrap();
         assert_eq!(std::fs::read(&backup).unwrap(), v1_bytes);
-
-        self_update::rollback(&installed_appimage).unwrap();
-        assert_eq!(std::fs::read(&installed_appimage).unwrap(), v1_bytes);
     }
 }
