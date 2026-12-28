@@ -217,6 +217,14 @@ pub fn load_local_state(game_dir: &Path) -> Option<PackLocalState> {
     (state.schema == 1).then_some(state)
 }
 
+/// Number and total size of the installed pack files; zeros when the pack is not installed.
+pub fn installed_pack_size(game_dir: &Path) -> (usize, u64) {
+    load_local_state(game_dir).map_or((0, 0), |state| {
+        let total = state.files.values().map(|file| file.size).sum();
+        (state.files.len(), total)
+    })
+}
+
 fn save_local_state(game_dir: &Path, state: &PackLocalState) -> Result<(), String> {
     let path = game_dir.join(PACK_STATE_FILE);
     let partial = crate::download::partial_path(&path);
