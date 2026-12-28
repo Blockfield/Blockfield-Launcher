@@ -400,12 +400,6 @@ pub fn apply_board(app: &AppWindow, outcome: &StatsOutcome, uuid: &str, page: i6
     } else {
         SharedString::default()
     });
-    if outcome.data.is_none() {
-        app.set_stats_board_state(1);
-        app.set_stats_board_error(outcome.error.clone().unwrap_or_default().into());
-        app.set_stats_rows(ModelRc::default());
-        return;
-    }
     let Some(board) = outcome.data.as_ref() else {
         app.set_stats_board_state(1);
         app.set_stats_board_error(outcome.error.clone().unwrap_or_default().into());

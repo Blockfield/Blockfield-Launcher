@@ -1043,11 +1043,10 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
     }
     {
         let weak = app.as_weak();
-        let state = state.clone();
         let handle = launcher_handle.clone();
         let pending = launcher.clone();
         app.on_launcher_check(move || {
-            on_launcher_check(&weak, &state, &handle, &pending);
+            on_launcher_check(&weak, &handle, &pending);
         });
     }
     {
@@ -1070,7 +1069,7 @@ pub fn attach_core(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
     // Tauri App.tsx parity: check for launcher updates automatically on startup
     // in release builds (debug builds intentionally refuse self-update checks).
     if !cfg!(debug_assertions) {
-        on_launcher_check(&app.as_weak(), &state, &launcher_handle, &launcher);
+        on_launcher_check(&app.as_weak(), &launcher_handle, &launcher);
     }
 }
 
@@ -1178,13 +1177,7 @@ fn apply_launcher_check_outcome(
 /// Tauri `checkLauncherUpdate`: checking → available/current/error. DEV builds
 /// report the current version with no check; debug builds refuse like the
 /// Tauri `check_launcher_update` command.
-fn on_launcher_check(
-    weak: &slint::Weak<AppWindow>,
-    state: &Arc<LauncherAppState>,
-    handle: &Handle,
-    pending: &LauncherPending,
-) {
-    let _ = state;
+fn on_launcher_check(weak: &slint::Weak<AppWindow>, handle: &Handle, pending: &LauncherPending) {
     let Some(app) = weak.upgrade() else { return };
     if launcher_core::dev::is_dev_build() {
         let mut data = app.get_launcher_update_data();
@@ -1919,7 +1912,6 @@ fn apply_retry_outcome(app: &AppWindow, outcome: RetryOutcome) {
         main.checking = false;
         main.check_error = "".into();
         main.launch_error = "".into();
-        main.launch_stale = false;
         crate::main_ops::apply_version(&mut main, version);
         app.set_main_data(main);
     }
@@ -3103,7 +3095,6 @@ pub fn default_data() -> crate::UpdateData {
     crate::UpdateData {
         phase: "checking".into(),
         progress_unit: "bytes".into(),
-        operation: "BLOCKFIELD".into(),
         patch: tr!("ПАТЧ …", "ПАТЧ …", "PATCH …").into(),
         description: tr!(
             "Лаунчер скачает обновления и проверит файлы игры. Дождись завершения перед запуском.",

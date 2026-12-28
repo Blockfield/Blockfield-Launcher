@@ -59,42 +59,11 @@ pub fn launch_sub(status: slint::SharedString, progress: i32) -> slint::SharedSt
 enum Action {
     Deploy,
     Verify,
-    Download,
-    Cancel,
-}
-
-#[cfg(feature = "harness")]
-pub fn attach_fixtures(app: &AppWindow) {
-    let weak = app.as_weak();
-    app.on_download_modpack(move || {
-        if let Some(app) = weak.upgrade() {
-            let mut data = app.get_main_data();
-            data.launching = true;
-            data.launch_status = "Downloading fixture pack".into();
-            data.progress = 42;
-            app.set_main_data(data);
-        }
-    });
-    let weak = app.as_weak();
-    app.on_cancel_download(move || {
-        if let Some(app) = weak.upgrade() {
-            let mut data = app.get_main_data();
-            data.launching = false;
-            data.progress = -1;
-            data.launch_status = "".into();
-            app.set_main_data(data);
-        }
-    });
 }
 
 pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
     let pending = shared_pending();
-    for action in [
-        Action::Deploy,
-        Action::Verify,
-        Action::Download,
-        Action::Cancel,
-    ] {
+    for action in [Action::Deploy, Action::Verify] {
         let weak = app.as_weak();
         let state = state.clone();
         let pending = pending.clone();
@@ -102,53 +71,42 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
         let callback = move || {
             let Some(app) = weak.upgrade() else { return };
             let mut data = app.get_main_data();
-            if !matches!(action, Action::Cancel) {
-                if data.checking
-                    || data.launching
-                    || data.phase != "idle"
-                    || (!matches!(action, Action::Verify)
-                        && (!data.checked || data.profile_changing || data.profile_blocked))
-                {
-                    return;
-                }
-                // Tauri MainScreen parity: ОБНОВИТЬ / ПОДГОТОВИТЬ (and explicit
-                // download) route to UpdateScreen so the user gets full progress,
-                // mirror status and cancel. Play intent (saved room invite) arms
-                // auto-launch after sync; plain ОБНОВИТЬ syncs only (launcher#156).
-                if matches!(action, Action::Download)
-                    || (matches!(action, Action::Deploy) && data.needs_setup)
-                {
-                    let auto_launch = join_continues(action, &pending);
-                    app.invoke_open_updates(auto_launch);
-                    return;
-                }
-                if matches!(action, Action::Deploy) && crate::unsaved::defer_deploy(&app) {
-                    return;
-                }
-                data.check_error = "".into();
-                data.launch_error = "".into();
-                data.verify_note = "".into();
-                crate::backend::bump_pack_check_gen();
-                data.launch_stale = false;
-                if matches!(action, Action::Verify) {
-                    data.checking = true;
-                } else {
-                    data.launching = true;
-                    data.launch_status = tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING").into();
-                    data.progress = -1;
-                }
-                app.set_main_data(data.clone());
+            if data.checking
+                || data.launching
+                || data.phase != "idle"
+                || (!matches!(action, Action::Verify)
+                    && (!data.checked || data.profile_changing || data.profile_blocked))
+            {
+                return;
             }
+            // Tauri MainScreen parity: ОБНОВИТЬ / ПОДГОТОВИТЬ route to
+            // UpdateScreen so the user gets full progress, mirror status and
+            // cancel. Play intent (saved room invite) arms auto-launch after
+            // sync; plain ОБНОВИТЬ syncs only (launcher#156).
+            if matches!(action, Action::Deploy) && data.needs_setup {
+                let auto_launch = join_continues(action, &pending);
+                app.invoke_open_updates(auto_launch);
+                return;
+            }
+            if matches!(action, Action::Deploy) && crate::unsaved::defer_deploy(&app) {
+                return;
+            }
+            data.check_error = "".into();
+            data.launch_error = "".into();
+            data.verify_note = "".into();
+            crate::backend::bump_pack_check_gen();
+            if matches!(action, Action::Verify) {
+                data.checking = true;
+            } else {
+                data.launching = true;
+                data.launch_status = tr!("ЗАПУСК", "ЗАПУСК", "LAUNCHING").into();
+                data.progress = -1;
+            }
+            app.set_main_data(data);
             let weak = weak.clone();
             let state = state.clone();
             let pending = pending.clone();
             handle.spawn(async move {
-                if matches!(action, Action::Cancel) {
-                    if let Err(error) = install::cancel_download(&state).await {
-                        eprintln!("cancel_download: {error}");
-                    }
-                    return;
-                }
                 let result = run(action, &state, &pending, &weak).await;
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     let mut data = app.get_main_data();
@@ -180,7 +138,6 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
                             data.check_error = error.into()
                         }
                         Err(error) => {
-                            data.launch_stale = error.contains("PACK_STALE");
                             data.launch_error = error.into();
                             crate::bridge::clear_room_message(&app);
                         }
@@ -203,8 +160,6 @@ pub fn attach(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle) {
         match action {
             Action::Deploy => app.on_deploy(callback),
             Action::Verify => app.on_verify(callback),
-            Action::Download => app.on_download_modpack(callback),
-            Action::Cancel => app.on_cancel_download(callback),
         }
     }
     let weak = app.as_weak();
@@ -303,8 +258,8 @@ async fn run(
         let (version, repaired) = check(state).await?;
         return Ok(RunOutcome::Verified { version, repaired });
     }
-    // `Action::Download` and `Action::Deploy` with `needs_setup == true`
-    // (ОБНОВИТЬ / ПОДГОТОВИТЬ) pre-route above via `join_continues`. Only a
+    // `Action::Deploy` with `needs_setup == true`
+    // (ОБНОВИТЬ / ПОДГОТОВИТЬ) pre-routes above via `join_continues`. Only a
     // Play-intent `Deploy` (`!needs_setup`, i.e. button showed ИГРАТЬ) reaches
     // here, matching Tauri `MainScreen.tsx:160,174` (`onPlay()` -> `goUpdate(true)`).
     // `launch()` performs the manifest freshness, pack integrity, Java, and
@@ -323,8 +278,7 @@ async fn run(
 }
 
 /// Invite auto-join continuation: only a deploy with a saved invite proceeds
-/// into launch after the pack sync; a manual download stays on the done
-/// version, like Tauri's Play-triggered-only auto-launch.
+/// into launch after the pack sync, like Tauri's Play-triggered-only auto-launch.
 fn join_continues(action: Action, pending: &PendingRoom) -> bool {
     matches!(action, Action::Deploy) && pending_room(pending).is_some()
 }
@@ -462,17 +416,15 @@ mod tests {
         // After a join-triggered deploy finishes the pack sync, the saved
         // room continues into launch (Tauri auto-launch-after-sync,
         // src/lib/auto-launch.ts + UpdateScreen effect, ported as
-        // ops::launch::should_auto_launch_after_sync); a manual download or
-        // a deploy with no invite stays on the done version.
+        // ops::launch::should_auto_launch_after_sync); a deploy with no
+        // invite stays on the done version.
         let _serial = super::test_serial();
         let pending = super::shared_pending();
         *pending.0.lock().unwrap() = None;
         assert!(!super::join_continues(super::Action::Deploy, &pending));
         *pending.0.lock().unwrap() = Some("room-1".to_owned());
         assert!(super::join_continues(super::Action::Deploy, &pending));
-        assert!(!super::join_continues(super::Action::Download, &pending));
         assert!(!super::join_continues(super::Action::Verify, &pending));
-        assert!(!super::join_continues(super::Action::Cancel, &pending));
         *pending.0.lock().unwrap() = None;
     }
 

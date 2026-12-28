@@ -655,7 +655,6 @@ pub fn select_profile(
                 data.verify_note = "".into();
                 data.server_pending = true;
                 data.launch_error = "".into();
-                data.launch_stale = false;
                 data.online = false;
                 data.updating = false;
                 data.maintenance = "".into();
