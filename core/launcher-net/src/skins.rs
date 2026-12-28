@@ -51,6 +51,8 @@ pub struct SkinPreview {
     pub slim: bool,
     /// `custom` when the player has a launcher-uploaded skin, `mojang` for a licensed name, `none` for the bundled vanilla Steve otherwise.
     pub source: &'static str,
+    /// A skin service did not answer, so the textures may be wrong and are worth another try.
+    pub incomplete: bool,
 }
 
 /// Uploads the chosen PNGs; `None` leaves that texture untouched on the server.
@@ -123,28 +125,14 @@ pub async fn preview_skin(
         cape: None,
         slim: false,
         source: "none",
+        incomplete: false,
     };
     if valid_username(&username) {
         let sources = [
             (base.as_str(), base.as_str(), "custom"),
             (MOJANG_PROFILES, MOJANG_SESSIONS, "mojang"),
         ];
-        for (profiles, sessions, source) in sources {
-            if let Some(textures) = yggdrasil_textures(&client, profiles, sessions, &username).await
-            {
-                let data_url = |png: String| format!("data:image/png;base64,{png}");
-                let Some(skin) = fetch_png(&client, textures["SKIN"]["url"].as_str()).await else {
-                    continue;
-                };
-                preview.skin = Some(data_url(skin));
-                preview.cape = fetch_png(&client, textures["CAPE"]["url"].as_str())
-                    .await
-                    .map(data_url);
-                preview.slim = skin_model(&textures) == "slim";
-                preview.source = source;
-                break;
-            }
-        }
+        apply_remote_textures(&mut preview, &client, &sources, &username).await;
     }
     if let Some(path) = skin_path.as_deref().filter(|p| !p.is_empty()) {
         preview.skin = Some(format!("data:image/png;base64,{}", read_texture(path)?));
@@ -154,6 +142,46 @@ pub async fn preview_skin(
         preview.cape = Some(format!("data:image/png;base64,{}", read_texture(path)?));
     }
     Ok(preview)
+}
+
+async fn apply_remote_textures(
+    preview: &mut SkinPreview,
+    client: &reqwest::Client,
+    sources: &[(&str, &str, &'static str)],
+    username: &str,
+) {
+    let data_url = |png: String| format!("data:image/png;base64,{png}");
+    for (profiles, sessions, source) in sources {
+        let found = async {
+            let Some(textures) = yggdrasil_textures(client, profiles, sessions, username).await?
+            else {
+                return Ok(None);
+            };
+            let skin = fetch_png(client, textures["SKIN"]["url"].as_str()).await?;
+            Ok::<_, String>(skin.map(|skin| (skin, textures)))
+        };
+        match found.await {
+            Ok(Some((skin, textures))) => {
+                preview.skin = Some(data_url(skin));
+                preview.cape = match fetch_png(client, textures["CAPE"]["url"].as_str()).await {
+                    Ok(cape) => cape.map(data_url),
+                    Err(error) => {
+                        log::warn!("Cape from {source} failed: {error}");
+                        preview.incomplete = true;
+                        None
+                    }
+                };
+                preview.slim = skin_model(&textures) == "slim";
+                preview.source = source;
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!("Skin from {source} failed: {error}");
+                preview.incomplete = true;
+            }
+        }
+    }
 }
 
 /// Drasl's Mojang skin forwarding can't reach Mojang from the homeserver, so the launcher copies
@@ -193,7 +221,7 @@ async fn copy_mojang_textures(base: &str, config: &LauncherConfig) -> Result<(),
         return Ok(());
     }
     let Some(textures) =
-        yggdrasil_textures(&client, MOJANG_PROFILES, MOJANG_SESSIONS, &config.username).await
+        yggdrasil_textures(&client, MOJANG_PROFILES, MOJANG_SESSIONS, &config.username).await?
     else {
         return Ok(());
     };
@@ -201,10 +229,10 @@ async fn copy_mojang_textures(base: &str, config: &LauncherConfig) -> Result<(),
         return Ok(());
     };
     let skin = fetch_png(&client, Some(skin_url))
-        .await
+        .await?
         .ok_or("Mojang skin download failed")?;
     let mut body = json!({ "skinBase64": skin, "skinModel": skin_model(&textures) });
-    if let Some(cape) = fetch_png(&client, textures["CAPE"]["url"].as_str()).await {
+    if let Ok(Some(cape)) = fetch_png(&client, textures["CAPE"]["url"].as_str()).await {
         body["capeBase64"] = Value::String(cape);
     }
     api(client
@@ -234,42 +262,53 @@ fn skin_model(textures: &Value) -> &'static str {
     }
 }
 
+/// `Ok(None)` when the service says there is nothing; `Err` when it could not answer.
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<Option<reqwest::Response>, reqwest::Error> {
+    use reqwest::StatusCode;
+    let response = client.get(url).send().await?;
+    match response.status() {
+        StatusCode::NO_CONTENT => Ok(None),
+        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => {
+            response.error_for_status().map(Some)
+        }
+        status if status.is_client_error() => Ok(None),
+        _ => response.error_for_status().map(Some),
+    }
+}
+
+async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<Option<Value>, String> {
+    let response = fetch(client, url).await.map_err(|e| e.to_string())?;
+    match response {
+        Some(response) => response.json().await.map(Some).map_err(|e| e.to_string()),
+        None => Ok(None),
+    }
+}
+
 /// `textures` object from a Yggdrasil-compatible session server (Drasl and Mojang share the shape).
 async fn yggdrasil_textures(
     client: &reqwest::Client,
     profiles_base: &str,
     sessions_base: &str,
     username: &str,
-) -> Option<Value> {
-    let profile: Value = client
-        .get(format!(
-            "{profiles_base}/users/profiles/minecraft/{username}"
-        ))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let uuid = profile["id"].as_str()?;
-    let session: Value = client
-        .get(format!("{sessions_base}/session/minecraft/profile/{uuid}"))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let encoded = session["properties"]
-        .as_array()?
-        .iter()
-        .find(|p| p["name"] == "textures")?["value"]
-        .as_str()?;
-    textures_with_skin(encoded)
+) -> Result<Option<Value>, String> {
+    let profile_url = format!("{profiles_base}/users/profiles/minecraft/{username}");
+    let Some(profile) = fetch_json(client, &profile_url).await? else {
+        return Ok(None);
+    };
+    let Some(uuid) = profile["id"].as_str() else {
+        return Ok(None);
+    };
+    let session_url = format!("{sessions_base}/session/minecraft/profile/{uuid}");
+    let session = fetch_json(client, &session_url).await?;
+    Ok(session
+        .as_ref()
+        .and_then(|session| session["properties"].as_array())
+        .and_then(|properties| properties.iter().find(|p| p["name"] == "textures"))
+        .and_then(|property| property["value"].as_str())
+        .and_then(textures_with_skin))
 }
 
 fn textures_with_skin(encoded: &str) -> Option<Value> {
@@ -282,21 +321,20 @@ fn textures_with_skin(encoded: &str) -> Option<Value> {
     Some(textures.clone())
 }
 
-async fn fetch_png(client: &reqwest::Client, url: Option<&str>) -> Option<String> {
-    let bytes = client
-        .get(url?)
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .bytes()
-        .await
-        .ok()?;
+async fn fetch_png(client: &reqwest::Client, url: Option<&str>) -> Result<Option<String>, String> {
+    let Some(url) = url else {
+        return Ok(None);
+    };
+    let Some(response) = fetch(client, url).await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_TEXTURE_BYTES || !bytes.starts_with(PNG_MAGIC) {
-        return None;
+        return Ok(None);
     }
-    Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
+    Ok(Some(
+        base64::engine::general_purpose::STANDARD.encode(&bytes),
+    ))
 }
 
 /// The account snapshot the UI saw at click time must still be the active one; a missing
@@ -380,5 +418,49 @@ mod tests {
         assert!(check_upload_account(Some(""), "uuid-a").is_err());
         let err = check_upload_account(Some("uuid-a"), "uuid-b").unwrap_err();
         assert_eq!(err, ACCOUNT_SWITCHED);
+    }
+
+    fn answer_with(statuses: Vec<u16>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for status in statuses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn only_an_unanswered_lookup_leaves_the_preview_incomplete() {
+        for (statuses, incomplete) in [
+            (vec![404, 404], false),
+            (vec![204, 404], false),
+            (vec![503, 404], true),
+            (vec![404, 429], true),
+            (vec![404], true),
+        ] {
+            let base = answer_with(statuses.clone());
+            let mut preview = SkinPreview {
+                skin: None,
+                cape: None,
+                slim: false,
+                source: "none",
+                incomplete: false,
+            };
+            let sources = [
+                (base.as_str(), base.as_str(), "custom"),
+                (base.as_str(), base.as_str(), "mojang"),
+            ];
+            apply_remote_textures(&mut preview, &client(), &sources, "Steve").await;
+            assert_eq!(preview.incomplete, incomplete, "{statuses:?}");
+            assert_eq!(preview.source, "none");
+        }
     }
 }

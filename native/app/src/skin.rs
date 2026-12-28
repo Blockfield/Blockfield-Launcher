@@ -20,6 +20,7 @@ use crate::{AppWindow, MainMotion, window_activity::Activity};
 use launcher_core::tr;
 
 const MAX_TEXTURE_BYTES: u64 = 1024 * 1024;
+const INCOMPLETE_RETRY: Duration = Duration::from_secs(30);
 const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 fn local_caption() -> &'static str {
     tr!("ПРЕДПРОСМОТР ФАЙЛА", "ПЕРЕГЛЯД ФАЙЛУ", "FILE PREVIEW")
@@ -93,6 +94,7 @@ enum PendingPreview {
         cape: Option<Vec<u8>>,
         slim: bool,
         caption: &'static str,
+        incomplete: bool,
     },
 }
 
@@ -153,7 +155,11 @@ impl SkinController {
                 cape,
                 slim,
                 caption,
+                incomplete,
             }) => {
+                if incomplete {
+                    self.fetch_again_later(app);
+                }
                 app.set_skin_caption(caption.into());
                 match skin {
                     Some(bytes) => {
@@ -220,15 +226,24 @@ impl SkinController {
         // keystroke restarts the timer, the fetch spawns only on fire.
         // `last_key` updates at fire time, so leaving the tab mid-debounce
         // simply drops the fetch and re-arms on return.
+        self.fetch_after(app, Duration::from_millis(300));
+    }
+
+    fn fetch_after(&self, app: &AppWindow, delay: Duration) {
         let weak = app.as_weak();
-        self.debounce.start(
-            slint::TimerMode::SingleShot,
-            Duration::from_millis(300),
-            move || {
+        self.debounce
+            .start(slint::TimerMode::SingleShot, delay, move || {
                 let Some(app) = weak.upgrade() else { return };
                 dispatch_pending(&app, PendingPreview::FetchNow);
-            },
-        );
+            });
+    }
+
+    /// Forgets the request, so returning to the tab repeats it at once.
+    fn fetch_again_later(&self, app: &AppWindow) {
+        if let Some(live) = self.live.borrow().as_ref() {
+            live.last_key.replace(None);
+        }
+        self.fetch_after(app, INCOMPLETE_RETRY);
     }
 
     /// Spawn the off-UI-thread `preview_skin` fetch for the current inputs.
@@ -281,6 +296,7 @@ impl SkinController {
                                 cape,
                                 slim: preview.slim,
                                 caption,
+                                incomplete: preview.incomplete,
                             },
                         );
                     }
@@ -709,6 +725,7 @@ mod tests {
             cape: None,
             slim: false,
             source,
+            incomplete: false,
         };
         assert_eq!(caption_for_preview("", &mk(None, "none")), "СКИН НЕ НАЙДЕН");
         assert_eq!(

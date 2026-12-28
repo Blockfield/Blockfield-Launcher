@@ -1,7 +1,7 @@
 //! Minecraft Server List Ping over plain TCP (std only), run on a blocking thread.
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PROTOCOL_1_20_1: i32 = 763;
@@ -299,13 +299,21 @@ pub fn ping(host: &str, port: u16) -> ServerStatus {
     }
 }
 
+/// Connects to the first address that answers, so one dead address does not hide the server.
+fn connect_first(addresses: impl Iterator<Item = SocketAddr>) -> Result<TcpStream, String> {
+    let mut failure = "no address".to_string();
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => failure = format!("{address}: {error}"),
+        }
+    }
+    Err(failure)
+}
+
 fn query(host: &str, port: u16) -> Result<(serde_json::Value, u64), String> {
-    let addr = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| e.to_string())?
-        .next()
-        .ok_or("no address")?;
-    let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| e.to_string())?;
+    let addresses = (host, port).to_socket_addrs().map_err(|e| e.to_string())?;
+    let mut stream = connect_first(addresses)?;
     stream.set_read_timeout(Some(TIMEOUT)).ok();
     stream.set_write_timeout(Some(TIMEOUT)).ok();
     // Avoid Nagle + Delayed ACK stalls (40–200 ms) between handshake, status and ping packets.
@@ -923,5 +931,19 @@ mod tests {
         server.join().unwrap();
         assert!(status.online);
         assert!(status.server_latency_ms.is_some());
+    }
+
+    #[test]
+    fn a_dead_first_address_does_not_hide_the_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let alive = listener.local_addr().unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = closed.local_addr().unwrap();
+        drop(closed);
+
+        let stream = connect_first([dead, alive].into_iter()).unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), alive);
+        assert!(connect_first([dead].into_iter()).is_err());
+        assert!(connect_first(std::iter::empty()).is_err());
     }
 }
