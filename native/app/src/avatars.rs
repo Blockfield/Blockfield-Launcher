@@ -76,12 +76,6 @@ fn blend_over(base: [u8; 4], over: [u8; 4]) -> Rgba8Pixel {
     }
 }
 
-/// Whole pipeline for one resolved `preview_skin` data URL.
-pub fn face_from_data_url(url: &str) -> Option<Image> {
-    let png = face_png_from_data_url(url)?;
-    face_image_from_skin(&png)
-}
-
 fn face_png_from_data_url(url: &str) -> Option<Vec<u8>> {
     let encoded = url.strip_prefix(DATA_URL_PREFIX)?;
     use base64::Engine;
@@ -143,11 +137,6 @@ pub fn forget_face(username: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(username);
-}
-
-/// Clear the whole cache (logout / tests only).
-pub fn clear_cache() {
-    cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Deterministic fixture face from the bundled 64x64 test skin, so goldens
@@ -361,15 +350,15 @@ mod tests {
         use base64::Engine;
         let encoded = base64::engine::general_purpose::STANDARD.encode(test_skin());
         let url = format!("{DATA_URL_PREFIX}{encoded}");
-        let face = face_from_data_url(&url).expect("face");
+        let face = face_image_from_skin(&face_png_from_data_url(&url).unwrap()).expect("face");
         assert_eq!((face.size().width, face.size().height), (8, 8));
-        assert!(face_from_data_url("https://example/skin.png").is_none());
-        assert!(face_from_data_url(&format!("{DATA_URL_PREFIX}!!!")).is_none());
+        assert!(face_png_from_data_url("https://example/skin.png").is_none());
+        assert!(face_png_from_data_url(&format!("{DATA_URL_PREFIX}!!!")).is_none());
     }
 
     #[test]
     fn cache_stores_and_forgets_per_username() {
-        clear_cache();
+        cache().lock().unwrap().clear();
         assert!(cached_face("Notch").is_none());
         store_face("Notch", SharedPixelBuffer::new(8, 8));
         assert!(cached_face("Notch").is_some());
@@ -380,7 +369,7 @@ mod tests {
         forget_face("A");
         assert!(cached_face("A").is_none());
         assert!(cached_face("B").is_some());
-        clear_cache();
+        cache().lock().unwrap().clear();
     }
 
     #[test]

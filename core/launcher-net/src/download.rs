@@ -452,43 +452,6 @@ impl Downloader {
         self.cancel_flag.load(Ordering::SeqCst)
     }
 
-    /// Download a single file with streaming, emitting progress events.
-    /// Progress uses the Downloader's atomic `cumulative_downloaded` and `grand_total`
-    /// so the frontend sees one continuous progress bar across all download phases.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn download_one(
-        &self,
-        url: &str,
-        dest: &Path,
-        file_path: &str,
-        file_size: u64,
-        file_index: usize,
-        file_count: usize,
-        _total_downloaded: &mut u64,
-        _total_bytes_all: u64,
-    ) -> Result<(), DownloadError> {
-        self.download_one_inner(
-            &self.client,
-            3,
-            url,
-            dest,
-            file_path,
-            file_size,
-            file_index,
-            file_count,
-            _total_downloaded,
-            _total_bytes_all,
-            false,
-            false,
-            false,
-            false,
-            false,
-            None,
-        )
-        .await
-        .map(|_| ())
-    }
-
     /// Streaming download into a `.part` file that computes requested digests
     /// inline while writing, avoiding post-download disk re-reads for hash
     /// verification and ownership tracking. Caller must activate or remove
@@ -601,22 +564,9 @@ impl Downloader {
         .await
     }
 
-    /// Fetch a single inclusive byte range (`Range: bytes=start-end`) into memory.
+    /// Fetch a single inclusive byte range (`Range: bytes=start-end`) into memory,
+    /// attaching an explicit CDN/mirror label to progress.
     /// Never uses multi-range (Cloudflare R2 rejects multi-range with HTTP 400).
-    pub async fn fetch_single_range(
-        &self,
-        url: &str,
-        start: u64,
-        end_inclusive: u64,
-        file_path: &str,
-        fast: bool,
-    ) -> Result<Vec<u8>, DownloadError> {
-        self.fetch_single_range_from_source(url, start, end_inclusive, file_path, fast, None)
-            .await
-    }
-
-    /// Like [`Self::fetch_single_range`], attaching an explicit CDN/mirror
-    /// label to progress.
     pub async fn fetch_single_range_from_source(
         &self,
         url: &str,
@@ -744,40 +694,10 @@ impl Downloader {
         )))
     }
 
-    /// Download a large file (`>= 16 MiB`) using `streams` parallel single-range `.seg{i}`
+    /// Download a large file using `streams` parallel single-range `.seg{i}`
     /// files, resuming completed/partial segments across disconnects, then stitching
     /// sequentially into `dest` while computing SHA-256 and/or SHA-512 inline.
     /// Falls back cleanly to single-stream download if the server rejects HTTP 206 ranges.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn download_ranged_parallel(
-        &self,
-        url: &str,
-        dest: &Path,
-        file_path: &str,
-        file_size: u64,
-        streams: usize,
-        file_index: usize,
-        file_count: usize,
-        want_sha256: bool,
-        want_sha512: bool,
-    ) -> Result<DownloadDigests, DownloadError> {
-        self.download_ranged_parallel_from_source(
-            url,
-            dest,
-            file_path,
-            file_size,
-            streams,
-            file_index,
-            file_count,
-            want_sha256,
-            want_sha512,
-            None,
-        )
-        .await
-    }
-
-    /// Like [`Self::download_ranged_parallel`], attaching an explicit
-    /// CDN/mirror label to progress.
     #[allow(clippy::too_many_arguments)]
     pub async fn download_ranged_parallel_from_source(
         &self,
@@ -1097,79 +1017,6 @@ impl Downloader {
         Err(DownloadError::Other(format!(
             "Segment failed for {file_path}: {last_error}"
         )))
-    }
-
-    /// Fast-failover variant of [`Self::download_partial_with_hashes`].
-    #[allow(clippy::too_many_arguments)]
-    pub async fn download_partial_fast_with_hashes(
-        &self,
-        url: &str,
-        dest: &Path,
-        file_path: &str,
-        file_size: u64,
-        file_index: usize,
-        file_count: usize,
-        _total_downloaded: &mut u64,
-        _total_bytes_all: u64,
-        want_sha1: bool,
-        want_sha256: bool,
-    ) -> Result<DownloadDigests, DownloadError> {
-        self.download_one_inner(
-            Self::fast_client(),
-            1,
-            url,
-            dest,
-            file_path,
-            file_size,
-            file_index,
-            file_count,
-            _total_downloaded,
-            _total_bytes_all,
-            want_sha1,
-            want_sha256,
-            false,
-            true,
-            false,
-            None,
-        )
-        .await
-    }
-
-    /// Fast-failover variant for a source with a fallback behind it: one
-    /// attempt on the 3s-connect / 5s-read client so a blackholed pack host
-    /// hands off to GitHub in ~5s instead of stalling the install.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn download_one_fast(
-        &self,
-        url: &str,
-        dest: &Path,
-        file_path: &str,
-        file_size: u64,
-        file_index: usize,
-        file_count: usize,
-        _total_downloaded: &mut u64,
-        _total_bytes_all: u64,
-    ) -> Result<(), DownloadError> {
-        self.download_one_inner(
-            Self::fast_client(),
-            1,
-            url,
-            dest,
-            file_path,
-            file_size,
-            file_index,
-            file_count,
-            _total_downloaded,
-            _total_bytes_all,
-            false,
-            false,
-            false,
-            false,
-            false,
-            None,
-        )
-        .await
-        .map(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1670,11 +1517,6 @@ pub fn partial_path(path: &Path) -> PathBuf {
     PathBuf::from(value)
 }
 
-/// Remove stale `.part` files (delegates to the installed-files ownership tracker).
-pub fn cleanup_partials(game_dir: &Path) {
-    crate::installed_files::cleanup_partials(game_dir);
-}
-
 pub fn activate_partial(partial: &Path, destination: &Path) -> Result<(), std::io::Error> {
     activate_partial_with_sha256(partial, destination, None)
 }
@@ -1796,21 +1638,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_preserves_packwiz_resume_files() {
-        let game = tempfile::tempdir().unwrap();
-        let cache = game.path().join(".packwiz-downloads");
-        std::fs::create_dir(&cache).unwrap();
-        let resumable = cache.join("mod.partial");
-        std::fs::write(&resumable, b"downloaded prefix").unwrap();
-        let obsolete = game.path().join("runtime.part");
-        std::fs::write(&obsolete, b"old runtime download").unwrap();
-        cleanup_partials(game.path());
-        assert_eq!(std::fs::read(resumable).unwrap(), b"downloaded prefix");
-        assert_eq!(std::fs::read(obsolete).unwrap(), b"old runtime download");
-    }
-
-    #[test]
-    fn download_one_fast_attempts_once_without_retries() {
+    fn fast_range_attempts_once_without_retries() {
         use std::io::{Read as _, Write as _};
         use std::sync::atomic::AtomicUsize;
 
@@ -1839,22 +1667,17 @@ mod tests {
             }),
             noop_guard_sink(),
         );
-        let temp = tempfile::tempdir().unwrap();
-        let dest = temp.path().join("a.jar.part");
-        let mut total = 0;
         let err = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(downloader.download_one_fast(
+            .block_on(downloader.fetch_single_range_from_source(
                 &format!("http://{addr}/a.jar"),
-                &dest,
+                0,
+                99,
                 "a.jar",
-                0,
-                1,
-                1,
-                &mut total,
-                0,
+                true,
+                None,
             ))
             .unwrap_err();
         assert!(err.to_string().contains("502"), "{err}");
@@ -2114,12 +1937,13 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(downloader.fetch_single_range(
+            .block_on(downloader.fetch_single_range_from_source(
                 &format!("http://{addr}/mod.jar"),
                 0,
                 99,
                 "mods/mod.jar",
                 false,
+                None,
             ))
             .unwrap();
         assert_eq!(data.len(), 100);

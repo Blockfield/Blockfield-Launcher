@@ -10,7 +10,6 @@
 //! is a silent no-op on both screens, exactly like Tauri's `if (selected)`
 //! guard; only FirstRun dialog *errors* surface in the UI, and `rfd` folds
 //! failures into `None`, so there is no error path to mirror here.
-use launcher_core::tr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{AppWindow, SettingsForm};
@@ -43,15 +42,6 @@ where
             apply(&app, picked);
         });
     });
-}
-
-/// Tauri FirstRun/Settings error text for a failed browse.
-pub fn browse_error() -> &'static str {
-    tr!(
-        "Не удалось открыть выбор файла. Укажи путь вручную или повтори.",
-        "Не вдалося відкрити вибір файлу. Вкажи шлях вручну або повтори.",
-        "Couldn't open the file picker. Enter the path manually or try again."
-    )
 }
 
 const PACK_VERSION_MARKER: &str = ".blockfield-pack-version";
@@ -159,13 +149,6 @@ pub fn pick_png() -> Option<String> {
         .add_filter("PNG", &["png"])
         .pick_file()
         .map(|path| path.to_string_lossy().into_owned())
-}
-
-/// Settings dir/java browse: folder gains the `Blockfield` suffix, java is
-/// stored verbatim; either marks the form edited like a manual edit.
-pub fn apply_settings_browse(app: &AppWindow, field: &str, picked: Option<String>) {
-    let expected_workshop = app.global::<SettingsForm>().get_data().workshop;
-    apply_settings_browse_for_profile(app, expected_workshop, field, picked);
 }
 
 /// Apply a settings browse result only when the profile active at dialog open
@@ -303,21 +286,21 @@ mod tests {
         init();
         let app = AppWindow::new().expect("test window");
         crate::settings_tabs::wire(&app, None);
-        apply_settings_browse(&app, "dir", Some("/home/player/Games".into()));
+        apply_settings_browse_for_profile(&app, false, "dir", Some("/home/player/Games".into()));
         assert_eq!(
             app.global::<SettingsForm>().get_data().game_dir,
             "/home/player/Games/Blockfield"
         );
         assert!(app.global::<SettingsForm>().get_dirty());
-        apply_settings_browse(&app, "java", Some("/usr/bin/java".into()));
+        apply_settings_browse_for_profile(&app, false, "java", Some("/usr/bin/java".into()));
         assert_eq!(
             app.global::<SettingsForm>().get_data().java_path,
             "/usr/bin/java"
         );
         // Cancel and unknown fields leave the form untouched.
         let before = app.global::<SettingsForm>().get_data();
-        apply_settings_browse(&app, "dir", None);
-        apply_settings_browse(&app, "other", Some("x".into()));
+        apply_settings_browse_for_profile(&app, false, "dir", None);
+        apply_settings_browse_for_profile(&app, false, "other", Some("x".into()));
         // A stale result from a different profile is dropped without dirtying.
         let mut switched = app.global::<SettingsForm>().get_data();
         switched.workshop = !switched.workshop;

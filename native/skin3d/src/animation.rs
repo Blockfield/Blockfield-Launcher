@@ -90,10 +90,6 @@ impl OrbitControls {
         Ok(())
     }
 
-    pub fn is_dragging(&self) -> bool {
-        self.drag_started.is_some()
-    }
-
     pub(crate) fn rotation_time(&self, t_seconds: f64) -> Result<f64> {
         if !t_seconds.is_finite() || t_seconds < self.last_event {
             return Err(invalid(

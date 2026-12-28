@@ -17,11 +17,6 @@ pub const SESSION_EXPIRED: &str = "SESSION_EXPIRED";
 /// `account://expired` event from it.
 pub type SessionExpiredSink = Arc<dyn Fn() + Send + Sync>;
 
-/// No-op [`SessionExpiredSink`] for contexts without a shell event bus.
-pub fn noop_session_expired_sink() -> SessionExpiredSink {
-    Arc::new(|| {})
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountStatus {
