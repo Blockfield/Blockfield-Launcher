@@ -97,7 +97,6 @@ pub fn save_settings(
     let mut config = LauncherConfig {
         workshop_server: config.workshop_server,
         ram_mb: config.ram_mb,
-        auto_update: config.auto_update,
         lang: config.lang,
         ui_lang: config.ui_lang,
         pre_launch_command: config.pre_launch_command,

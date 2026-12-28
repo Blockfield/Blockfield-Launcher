@@ -528,9 +528,6 @@ msgstr "VERIFY FILES"
 msgid "ПРОВЕРКА ОБНОВЛЕНИЙ…"
 msgstr "CHECKING FOR UPDATES…"
 
-msgid "ПРОВЕРКА ПЕРЕД ЗАПУСКОМ"
-msgstr "CHECK BEFORE LAUNCH"
-
 msgid "ПРОВЕРКА ФАЙЛОВ"
 msgstr "VERIFYING FILES"
 
@@ -599,9 +596,6 @@ msgstr "Not checked yet"
 
 msgid "Проверь параметры игры. Их можно изменить позже в настройках."
 msgstr "Check the game settings. You can change them later in Settings."
-
-msgid "Проверять и восстанавливать файлы"
-msgstr "Verify and repair the installed"
 
 msgid "Профиль"
 msgstr "Profile"
@@ -822,9 +816,6 @@ msgstr "Open it earlier from the launcher"
 msgid "если высокий пинг или обрывы."
 msgstr "when ping spikes or drops."
 
-msgid "игры."
-msgstr "starts."
-
 msgid "карту и матч."
 msgstr "in Discord."
 
@@ -861,5 +852,3 @@ msgstr "ends, including after a crash."
 msgid "сбое. Лаунчер должен оставаться"
 msgstr "The launcher has to stay"
 
-msgid "установленной сборки перед запуском"
-msgstr "build's files before the game"

@@ -41,8 +41,8 @@ profiles) are read anonymously from the public control-plane instance at `https:
 (`/public/*`); an unknown player is a 404 with `{"error":"player_not_found"}`, and any other
 non-2xx answer is shown as an error.
 
-The launcher checks the installed pack on startup; **Settings → Check at startup** also enables
-packwiz verification and repair of an up-to-date installation. **Verify files** runs this manually.
+The launcher checks the installed pack on startup and before every launch; damaged or missing pack,
+Java and Minecraft files open **Updates**, which repairs them. **Verify files** runs this manually.
 A new pack version uses **Update**; missing Java/runtime files use **Prepare**. Navigation reuses
 the current check and keeps an ongoing installation alive. Default maximum heap is 4 GiB; saved
 memory choices remain unchanged. Java chooses its GC tuning; initial heap is 512 MiB.

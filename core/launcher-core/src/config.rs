@@ -32,6 +32,10 @@ impl ClientProfile {
     }
 }
 
+fn legacy_auto_update() -> bool {
+    true
+}
+
 /// Launcher configuration persisted in Tauri's app data directory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,8 +62,14 @@ pub struct LauncherConfig {
     pub java_path: String,
     /// Allocated RAM in megabytes
     pub ram_mb: u32,
-    /// Whether to auto-check for modpack updates on launch
-    pub auto_update: bool,
+    /// Always written as `true`: launchers up to 2.3.3 cannot read settings
+    /// without this key and would fall back to defaults, losing the sign-in.
+    #[serde(
+        rename = "autoUpdate",
+        skip_deserializing,
+        default = "legacy_auto_update"
+    )]
+    pub legacy_auto_update: bool,
     /// UI language code ("en", "ru", "uk")
     pub lang: String,
     /// Drasl player name, exact case as returned by the auth server. Kept after logout to prefill login.
@@ -121,11 +131,7 @@ impl Default for LauncherConfig {
                 // Overrides keep their value (validated on save); the shipped
                 // default must fit this host or a fresh install cannot save.
                 .unwrap_or_else(default_ram_mb),
-            auto_update: std::env::var("BLOCKFIELD_AUTO_UPDATE")
-                .ok()
-                .map(|v| v == "true" || v == "1")
-                .or_else(|| option_env!("BLOCKFIELD_AUTO_UPDATE").map(|v| v == "true" || v == "1"))
-                .unwrap_or(true),
+            legacy_auto_update: legacy_auto_update(),
             lang: std::env::var("BLOCKFIELD_DEFAULT_LANG")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
@@ -687,6 +693,17 @@ mod tests {
             default_workshop_server_from(None, None),
             "raknet;workshop.blockfield.pro:25567"
         );
+    }
+
+    #[test]
+    fn settings_stay_readable_for_launchers_with_the_check_toggle() {
+        let mut value = serde_json::to_value(LauncherConfig::default()).unwrap();
+        assert_eq!(value["autoUpdate"], true);
+        value["autoUpdate"] = serde_json::json!(false);
+        let config: LauncherConfig = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(config).unwrap()["autoUpdate"], true);
+        value.as_object_mut().unwrap().remove("autoUpdate");
+        assert!(serde_json::from_value::<LauncherConfig>(value).is_ok());
     }
 
     #[test]
