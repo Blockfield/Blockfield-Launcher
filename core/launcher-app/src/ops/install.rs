@@ -157,7 +157,7 @@ impl Drop for BranchCancelGuard {
     }
 }
 
-fn emit_status(
+pub(super) fn emit_status(
     events: &EventSink,
     phase: &'static str,
     message: impl Into<String>,
@@ -167,7 +167,7 @@ fn emit_status(
 }
 
 /// Status sink for the core minecraft runtime (`launcher://status` payload).
-fn minecraft_status_sink(events: &EventSink) -> launcher_net::minecraft::StatusSink {
+pub(super) fn minecraft_status_sink(events: &EventSink) -> launcher_net::minecraft::StatusSink {
     let events = events.clone();
     Arc::new(
         move |phase: &'static str, message: &str, cancelable: bool| {
@@ -229,7 +229,7 @@ pub(crate) async fn pack_phase_done(
         .unwrap_or(false)
 }
 
-async fn pack_files_valid_blocking(app_data: PathBuf, game_dir: PathBuf) -> bool {
+pub(super) async fn pack_files_valid_blocking(app_data: PathBuf, game_dir: PathBuf) -> bool {
     tokio::task::spawn_blocking(move || {
         launcher_net::installed_files::pack_files_valid(&game_dir, &app_data)
     })

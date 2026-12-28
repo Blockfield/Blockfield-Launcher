@@ -6,19 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-
-fn parallel_workers(items: usize) -> usize {
-    if items <= 1 {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(items)
-        .min(16)
-}
 
 /// Status notices `(phase, message, cancelable)`; the shell emits each as
 /// today's exact `launcher://status` payload.
@@ -183,7 +171,7 @@ fn has_launch_dependencies_inner(
             .chain(all_natives.iter().cloned())
             .collect(),
     );
-    if !all_artifacts_ready_batch(&libs_root, &combined_libs) {
+    if !all_files_ready(&libs_root, combined_libs.iter().map(Artifact::expected)) {
         return false;
     }
 
@@ -330,11 +318,7 @@ pub async fn plan_launch_dependencies(
             sha1: client["sha1"].as_str().map(String::from),
         };
         let version_root = game_dir_owned.join("versions").join(&mc_owned);
-        let missing_client: Vec<Artifact> =
-            filter_missing_artifacts_batch(&version_root, &[client_artifact])
-                .into_iter()
-                .map(|(_, a)| a)
-                .collect();
+        let missing_client = missing_artifacts(&version_root, &[client_artifact]);
 
         let (mut libraries, mut native_libraries) = collect_library_artifacts(&vanilla_json);
         if let Some(ref loader_json) = loader_json {
@@ -347,35 +331,26 @@ pub async fn plan_launch_dependencies(
         let total_libraries_count = libraries.len();
 
         let libs_root = game_dir_owned.join("libraries");
-        let missing_libraries: Vec<Artifact> =
-            filter_missing_artifacts_batch(&libs_root, &libraries)
-                .into_iter()
-                .map(|(_, a)| a)
-                .collect();
-        let missing_natives: Vec<Artifact> =
-            filter_missing_artifacts_batch(&libs_root, &native_libraries)
-                .into_iter()
-                .map(|(_, a)| a)
-                .collect();
+        let missing_libraries = missing_artifacts(&libs_root, &libraries);
+        let missing_natives = missing_artifacts(&libs_root, &native_libraries);
 
         let index_json = read_json_file(&index_path)?;
         let asset_root = game_dir_owned.join("assets").join("objects");
         let asset_entries = collect_asset_entries(&index_json);
-        let missing_entries = filter_missing_asset_entries_batch(&asset_root, &asset_entries);
-        let missing_assets: Vec<Artifact> = if missing_entries.is_empty() {
-            Vec::new()
-        } else {
-            let base_url = asset_base_url();
-            missing_entries
+        let base_url = asset_base_url();
+        let missing_assets: Vec<Artifact> =
+            missing_files(&asset_root, asset_entries.iter().map(expected_asset))
                 .into_iter()
-                .map(|(path, size, hash)| Artifact {
-                    url: format!("{base_url}/{path}"),
-                    path,
-                    size,
-                    sha1: Some(hash),
+                .map(|index| {
+                    let (path, size, sha1) = &asset_entries[index];
+                    Artifact {
+                        url: format!("{base_url}/{path}"),
+                        path: path.clone(),
+                        size: *size,
+                        sha1: Some(sha1.clone()),
+                    }
                 })
-                .collect()
-        };
+                .collect();
 
         flush_runtime_caches();
 
@@ -1093,379 +1068,150 @@ fn store_runtime_entries(root: &Path, entries: Vec<(String, RuntimeVerifiedEntry
     dir.dirty = true;
 }
 
-fn filter_missing_asset_entries_batch(
-    root: &Path,
-    entries: &[(String, u64, String)],
-) -> Vec<(String, u64, String)> {
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    let cached = snapshot_runtime_dir(root);
-    let mut missing_indices: Vec<usize> = Vec::new();
-    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
-
-    for (idx, (rel, expected_size, expected_sha1)) in entries.iter().enumerate() {
-        let path = root.join(rel);
-        let Ok(metadata) = path.metadata() else {
-            missing_indices.push(idx);
-            continue;
-        };
-        if !metadata.is_file() || (*expected_size > 0 && metadata.len() != *expected_size) {
-            missing_indices.push(idx);
-            continue;
-        }
-        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
-            missing_indices.push(idx);
-            continue;
-        };
-        if let Some(entry) = cached.get(rel.as_str()) {
-            if entry.mtime_ns == mtime_ns
-                && entry.size == size
-                && entry.sha1.eq_ignore_ascii_case(expected_sha1)
-            {
-                if !entry.ok {
-                    missing_indices.push(idx);
-                }
-                continue;
-            }
-        }
-        to_hash.push((idx, path, mtime_ns, size));
-    }
-
-    if !to_hash.is_empty() {
-        let workers = parallel_workers(to_hash.len());
-        let cursor = AtomicUsize::new(0);
-        let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let entries_ref = entries;
-                let to_hash_ref = &to_hash;
-                let cursor_ref = &cursor;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
-                            break;
-                        };
-                        let ok = file_matches_sha1(path, &entries_ref[*idx].2);
-                        local.push((*idx, ok, *mtime_ns, *size));
-                    }
-                    local
-                }));
-            }
-            let mut all = Vec::with_capacity(to_hash.len());
-            for h in handles {
-                if let Ok(mut chunk) = h.join() {
-                    all.append(&mut chunk);
-                }
-            }
-            all
-        });
-
-        let mut new_entries = Vec::with_capacity(hashed.len());
-        for (idx, ok, mtime_ns, size) in hashed {
-            let (rel, _, expected_sha1) = &entries[idx];
-            new_entries.push((
-                rel.clone(),
-                RuntimeVerifiedEntry {
-                    mtime_ns,
-                    size,
-                    sha1: expected_sha1.clone(),
-                    ok,
-                },
-            ));
-            if !ok {
-                missing_indices.push(idx);
-            }
-        }
-        store_runtime_entries(root, new_entries);
-    }
-
-    missing_indices.sort_unstable();
-    missing_indices
-        .into_iter()
-        .map(|i| entries[i].clone())
-        .collect()
+/// A runtime file as the version metadata describes it.
+struct ExpectedFile<'a> {
+    rel: &'a str,
+    size: u64,
+    sha1: Option<&'a str>,
 }
 
-fn all_asset_entries_ready_batch(root: &Path, entries: &[(String, u64, String)]) -> bool {
-    if entries.is_empty() {
-        return true;
-    }
-    let cached = snapshot_runtime_dir(root);
-    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
-
-    for (idx, (rel, expected_size, expected_sha1)) in entries.iter().enumerate() {
-        let path = root.join(rel);
-        let Ok(metadata) = path.metadata() else {
-            return false;
-        };
-        if !metadata.is_file() || (*expected_size > 0 && metadata.len() != *expected_size) {
-            return false;
+impl Artifact {
+    fn expected(&self) -> ExpectedFile<'_> {
+        ExpectedFile {
+            rel: &self.path,
+            size: self.size,
+            sha1: self.sha1.as_deref(),
         }
-        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
-            return false;
-        };
-        if let Some(entry) = cached.get(rel.as_str()) {
+    }
+}
+
+fn expected_asset((rel, size, sha1): &(String, u64, String)) -> ExpectedFile<'_> {
+    ExpectedFile {
+        rel,
+        size: *size,
+        sha1: Some(sha1),
+    }
+}
+
+/// A file whose contents must be hashed before it can be trusted.
+struct Unverified<'a> {
+    index: usize,
+    rel: &'a str,
+    sha1: &'a str,
+    path: PathBuf,
+    mtime_ns: u128,
+    size: u64,
+}
+
+enum FileState<'a> {
+    Ready,
+    Missing,
+    Unverified(Unverified<'a>),
+}
+
+fn file_state<'a>(
+    root: &Path,
+    verified: &HashMap<String, RuntimeVerifiedEntry>,
+    index: usize,
+    file: &ExpectedFile<'a>,
+) -> FileState<'a> {
+    let path = root.join(file.rel);
+    let Ok(metadata) = path.metadata() else {
+        return FileState::Missing;
+    };
+    if !metadata.is_file() || (file.size > 0 && metadata.len() != file.size) {
+        return FileState::Missing;
+    }
+    let Some(sha1) = file.sha1 else {
+        return FileState::Ready;
+    };
+    let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
+        return FileState::Missing;
+    };
+    match verified.get(file.rel) {
+        Some(entry)
             if entry.mtime_ns == mtime_ns
                 && entry.size == size
-                && entry.sha1.eq_ignore_ascii_case(expected_sha1)
-            {
-                if !entry.ok {
-                    return false;
-                }
-                continue;
+                && entry.sha1.eq_ignore_ascii_case(sha1) =>
+        {
+            if entry.ok {
+                FileState::Ready
+            } else {
+                FileState::Missing
             }
         }
-        to_hash.push((idx, path, mtime_ns, size));
+        _ => FileState::Unverified(Unverified {
+            index,
+            rel: file.rel,
+            sha1,
+            path,
+            mtime_ns,
+            size,
+        }),
     }
+}
 
-    if to_hash.is_empty() {
-        return true;
-    }
-
-    let workers = parallel_workers(to_hash.len());
-    let cursor = AtomicUsize::new(0);
-    let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let entries_ref = entries;
-            let to_hash_ref = &to_hash;
-            let cursor_ref = &cursor;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::new();
-                loop {
-                    let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                    let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
-                        break;
-                    };
-                    let ok = file_matches_sha1(path, &entries_ref[*idx].2);
-                    local.push((*idx, ok, *mtime_ns, *size));
-                }
-                local
-            }));
-        }
-        let mut all = Vec::with_capacity(to_hash.len());
-        for h in handles {
-            if let Ok(mut chunk) = h.join() {
-                all.append(&mut chunk);
-            }
-        }
-        all
-    });
-
-    let mut all_ok = true;
-    let mut new_entries = Vec::with_capacity(hashed.len());
-    for (idx, ok, mtime_ns, size) in hashed {
-        let (rel, _, expected_sha1) = &entries[idx];
-        new_entries.push((
-            rel.clone(),
+/// Hashes `files`, remembers every outcome and returns the indices that do not
+/// match their checksum.
+fn hash_and_remember(root: &Path, files: &[Unverified]) -> Vec<usize> {
+    let matches = crate::parallel::map(files, |file| file_matches_sha1(&file.path, file.sha1));
+    let mut mismatched = Vec::new();
+    let mut entries = Vec::with_capacity(files.len());
+    for (file, ok) in files.iter().zip(matches) {
+        entries.push((
+            file.rel.to_string(),
             RuntimeVerifiedEntry {
-                mtime_ns,
-                size,
-                sha1: expected_sha1.clone(),
+                mtime_ns: file.mtime_ns,
+                size: file.size,
+                sha1: file.sha1.to_string(),
                 ok,
             },
         ));
         if !ok {
-            all_ok = false;
+            mismatched.push(file.index);
         }
     }
-    store_runtime_entries(root, new_entries);
-    all_ok
+    store_runtime_entries(root, entries);
+    mismatched
 }
 
-fn filter_missing_artifacts_batch(root: &Path, artifacts: &[Artifact]) -> Vec<(usize, Artifact)> {
-    if artifacts.is_empty() {
-        return Vec::new();
-    }
-    let cached = snapshot_runtime_dir(root);
-    let mut missing_indices: Vec<usize> = Vec::new();
-    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
-
-    for (idx, artifact) in artifacts.iter().enumerate() {
-        let path = root.join(&artifact.path);
-        let Ok(metadata) = path.metadata() else {
-            missing_indices.push(idx);
-            continue;
-        };
-        if !metadata.is_file() || (artifact.size > 0 && metadata.len() != artifact.size) {
-            missing_indices.push(idx);
-            continue;
+/// Indices of the files that are absent or damaged, in ascending order.
+fn missing_files<'a>(root: &Path, files: impl IntoIterator<Item = ExpectedFile<'a>>) -> Vec<usize> {
+    let verified = snapshot_runtime_dir(root);
+    let mut missing = Vec::new();
+    let mut unverified = Vec::new();
+    for (index, file) in files.into_iter().enumerate() {
+        match file_state(root, &verified, index, &file) {
+            FileState::Ready => {}
+            FileState::Missing => missing.push(index),
+            FileState::Unverified(file) => unverified.push(file),
         }
-        let Some(expected) = artifact.sha1.as_deref() else {
-            continue;
-        };
-        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
-            missing_indices.push(idx);
-            continue;
-        };
-        if let Some(entry) = cached.get(&artifact.path) {
-            if entry.mtime_ns == mtime_ns
-                && entry.size == size
-                && entry.sha1.eq_ignore_ascii_case(expected)
-            {
-                if !entry.ok {
-                    missing_indices.push(idx);
-                }
-                continue;
-            }
-        }
-        to_hash.push((idx, path, mtime_ns, size));
     }
+    missing.extend(hash_and_remember(root, &unverified));
+    missing.sort_unstable();
+    missing
+}
 
-    if !to_hash.is_empty() {
-        let workers = parallel_workers(to_hash.len());
-        let cursor = AtomicUsize::new(0);
-        let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let artifacts_ref = artifacts;
-                let to_hash_ref = &to_hash;
-                let cursor_ref = &cursor;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
-                            break;
-                        };
-                        let expected = artifacts_ref[*idx].sha1.as_deref().unwrap_or_default();
-                        let ok = file_matches_sha1(path, expected);
-                        local.push((*idx, ok, *mtime_ns, *size));
-                    }
-                    local
-                }));
-            }
-            let mut all = Vec::with_capacity(to_hash.len());
-            for h in handles {
-                if let Ok(mut chunk) = h.join() {
-                    all.append(&mut chunk);
-                }
-            }
-            all
-        });
-
-        let mut new_entries = Vec::with_capacity(hashed.len());
-        for (idx, ok, mtime_ns, size) in hashed {
-            let artifact = &artifacts[idx];
-            if let Some(expected) = artifact.sha1.as_deref() {
-                new_entries.push((
-                    artifact.path.clone(),
-                    RuntimeVerifiedEntry {
-                        mtime_ns,
-                        size,
-                        sha1: expected.to_string(),
-                        ok,
-                    },
-                ));
-            }
-            if !ok {
-                missing_indices.push(idx);
-            }
+/// Like [`missing_files`], but gives up on the first absent file before hashing
+/// anything.
+fn all_files_ready<'a>(root: &Path, files: impl IntoIterator<Item = ExpectedFile<'a>>) -> bool {
+    let verified = snapshot_runtime_dir(root);
+    let mut unverified = Vec::new();
+    for (index, file) in files.into_iter().enumerate() {
+        match file_state(root, &verified, index, &file) {
+            FileState::Ready => {}
+            FileState::Missing => return false,
+            FileState::Unverified(file) => unverified.push(file),
         }
-        store_runtime_entries(root, new_entries);
     }
+    hash_and_remember(root, &unverified).is_empty()
+}
 
-    missing_indices.sort_unstable();
-    missing_indices
+fn missing_artifacts(root: &Path, artifacts: &[Artifact]) -> Vec<Artifact> {
+    missing_files(root, artifacts.iter().map(Artifact::expected))
         .into_iter()
-        .map(|i| (i, artifacts[i].clone()))
+        .map(|index| artifacts[index].clone())
         .collect()
-}
-
-fn all_artifacts_ready_batch(root: &Path, artifacts: &[Artifact]) -> bool {
-    if artifacts.is_empty() {
-        return true;
-    }
-    let cached = snapshot_runtime_dir(root);
-    let mut to_hash: Vec<(usize, PathBuf, u128, u64)> = Vec::new();
-
-    for (idx, artifact) in artifacts.iter().enumerate() {
-        let path = root.join(&artifact.path);
-        let Ok(metadata) = path.metadata() else {
-            return false;
-        };
-        if !metadata.is_file() || (artifact.size > 0 && metadata.len() != artifact.size) {
-            return false;
-        }
-        let Some(expected) = artifact.sha1.as_deref() else {
-            continue;
-        };
-        let Some((mtime_ns, size)) = metadata_identity(&metadata) else {
-            return false;
-        };
-        if let Some(entry) = cached.get(&artifact.path) {
-            if entry.mtime_ns == mtime_ns
-                && entry.size == size
-                && entry.sha1.eq_ignore_ascii_case(expected)
-            {
-                if !entry.ok {
-                    return false;
-                }
-                continue;
-            }
-        }
-        to_hash.push((idx, path, mtime_ns, size));
-    }
-
-    if to_hash.is_empty() {
-        return true;
-    }
-
-    let workers = parallel_workers(to_hash.len());
-    let cursor = AtomicUsize::new(0);
-    let hashed: Vec<(usize, bool, u128, u64)> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let artifacts_ref = artifacts;
-            let to_hash_ref = &to_hash;
-            let cursor_ref = &cursor;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::new();
-                loop {
-                    let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                    let Some((idx, path, mtime_ns, size)) = to_hash_ref.get(pos) else {
-                        break;
-                    };
-                    let expected = artifacts_ref[*idx].sha1.as_deref().unwrap_or_default();
-                    let ok = file_matches_sha1(path, expected);
-                    local.push((*idx, ok, *mtime_ns, *size));
-                }
-                local
-            }));
-        }
-        let mut all = Vec::with_capacity(to_hash.len());
-        for h in handles {
-            if let Ok(mut chunk) = h.join() {
-                all.append(&mut chunk);
-            }
-        }
-        all
-    });
-
-    let mut all_ok = true;
-    let mut new_entries = Vec::with_capacity(hashed.len());
-    for (idx, ok, mtime_ns, size) in hashed {
-        let artifact = &artifacts[idx];
-        if let Some(expected) = artifact.sha1.as_deref() {
-            new_entries.push((
-                artifact.path.clone(),
-                RuntimeVerifiedEntry {
-                    mtime_ns,
-                    size,
-                    sha1: expected.to_string(),
-                    ok,
-                },
-            ));
-        }
-        if !ok {
-            all_ok = false;
-        }
-    }
-    store_runtime_entries(root, new_entries);
-    all_ok
 }
 
 /// Verified-marker cache for runtime artifacts (#67).
@@ -1902,40 +1648,14 @@ fn find_corrupt_runtime_files_with_hashes(
     }
 
     if !tasks.is_empty() {
-        let workers = parallel_workers(tasks.len());
-        let cursor = AtomicUsize::new(0);
-        let outcomes: Vec<(usize, bool)> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let tasks_ref = &tasks;
-                let cursor_ref = &cursor;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some(task) = tasks_ref.get(idx) else {
-                            break;
-                        };
-                        let ok = file_matches_sha1(&task.path, &task.expected_sha1);
-                        local.push((idx, ok));
-                    }
-                    local
-                }));
-            }
-            let mut all = Vec::with_capacity(tasks.len());
-            for h in handles {
-                if let Ok(mut chunk) = h.join() {
-                    all.append(&mut chunk);
-                }
-            }
-            all
+        let matches = crate::parallel::map(&tasks, |task| {
+            file_matches_sha1(&task.path, &task.expected_sha1)
         });
 
         let mut verified_version = Vec::new();
         let mut verified_libs = Vec::new();
         let mut verified_assets = Vec::new();
-        for (idx, ok) in outcomes {
-            let task = &tasks[idx];
+        for (task, ok) in tasks.iter().zip(matches) {
             if ok {
                 let entry = (
                     task.rel.clone(),
@@ -2139,7 +1859,7 @@ fn asset_objects_exist(game_dir: &Path, version_json: &Value) -> bool {
 
     let entries = collect_asset_entries(&index_json);
     let objects_root = game_dir.join("assets").join("objects");
-    all_asset_entries_ready_batch(&objects_root, &entries)
+    all_files_ready(&objects_root, entries.iter().map(expected_asset))
 }
 
 const NATIVES_FINGERPRINT_FILE: &str = ".blockfield-natives.json";

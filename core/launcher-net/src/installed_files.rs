@@ -5,22 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const RECORD: &str = "installed-files.json";
 const HASH_BUF_LEN: usize = 64 * 1024;
-
-fn parallel_workers(items: usize) -> usize {
-    if items <= 1 {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .min(items)
-        .min(16)
-}
 
 pub fn is_active() -> bool {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -200,50 +188,17 @@ impl ExternalInstall {
         inventory_fast(&root.join(scope), scope, skip_runtime_dirs, &mut existing)?;
 
         // Check eligibility of every tracked file in parallel without holding `ACTIVE`.
-        struct PreVerifyOutcome {
-            relative: String,
-            eligible: bool,
-        }
-        let workers = parallel_workers(tracked.len());
-        let cursor = AtomicUsize::new(0);
-        let results: Vec<PreVerifyOutcome> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let root_ref = &root;
-                let tracked_ref = &tracked;
-                let cursor_ref = &cursor;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some((relative, expected_hash)) = tracked_ref.get(idx) else {
-                            break;
-                        };
-                        let path = root_ref.join(relative);
-                        let eligible = match fs::symlink_metadata(&path) {
-                            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-                            Ok(metadata) => {
-                                metadata.is_file()
-                                    && !is_link(&metadata)
-                                    && Downloader::sha256_file(&path)
-                                        .is_ok_and(|actual| actual == *expected_hash)
-                            }
-                        };
-                        local.push(PreVerifyOutcome {
-                            relative: relative.clone(),
-                            eligible,
-                        });
-                    }
-                    local
-                }));
-            }
-            let mut all = Vec::with_capacity(tracked.len());
-            for h in handles {
-                if let Ok(mut chunk) = h.join() {
-                    all.append(&mut chunk);
+        let eligible = crate::parallel::map(&tracked, |(relative, expected_hash)| {
+            let path = root.join(relative);
+            match fs::symlink_metadata(&path) {
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                Ok(metadata) => {
+                    metadata.is_file()
+                        && !is_link(&metadata)
+                        && Downloader::sha256_file(&path)
+                            .is_ok_and(|actual| actual == *expected_hash)
                 }
             }
-            all
         });
 
         let mut updates = BTreeMap::new();
@@ -253,17 +208,14 @@ impl ExternalInstall {
                 .as_mut()
                 .filter(|t| t.root == root)
                 .and_then(|t| t.record.directories.get_mut(&root));
-            for outcome in results {
-                if outcome.eligible {
-                    updates.insert(
-                        outcome.relative.clone(),
-                        Write(Some((root.clone(), outcome.relative))),
-                    );
+            for ((relative, _), eligible) in tracked.into_iter().zip(eligible) {
+                if eligible {
+                    updates.insert(relative.clone(), Write(Some((root.clone(), relative))));
                 } else {
                     if let Some(files) = files.as_deref_mut() {
-                        files.remove(&outcome.relative);
+                        files.remove(&relative);
                     }
-                    updates.insert(outcome.relative, Write(None));
+                    updates.insert(relative, Write(None));
                 }
             }
         }
@@ -332,40 +284,14 @@ fn record_files_parallel(root: &Path, relatives: Vec<String>) {
     if targets.is_empty() {
         return;
     }
-    let workers = parallel_workers(targets.len());
-    let cursor = AtomicUsize::new(0);
-    let hashed: Vec<(String, String)> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let targets_ref = &targets;
-            let cursor_ref = &cursor;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::new();
-                loop {
-                    let idx = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                    let Some((rel, path)) = targets_ref.get(idx) else {
-                        break;
-                    };
-                    if let Ok(hash) = Downloader::sha256_file(path) {
-                        local.push((rel.clone(), hash));
-                    }
-                }
-                local
-            }));
-        }
-        let mut all = Vec::with_capacity(targets.len());
-        for h in handles {
-            if let Ok(mut chunk) = h.join() {
-                all.append(&mut chunk);
-            }
-        }
-        all
-    });
+    let hashes = crate::parallel::map(&targets, |(_, path)| Downloader::sha256_file(path));
     if let Some(tracking) = ACTIVE.lock().unwrap().as_mut() {
         if tracking.root == root {
             let map = tracking.record.directories.get_mut(root).unwrap();
-            for (rel, hash) in hashed {
-                map.insert(rel, hash);
+            for ((rel, _), hash) in targets.into_iter().zip(hashes) {
+                if let Ok(hash) = hash {
+                    map.insert(rel, hash);
+                }
             }
         }
     }
@@ -630,38 +556,12 @@ fn pack_check(root: &Path, app_data: &Path) -> (bool, Vec<String>) {
     }
 
     if !to_hash.is_empty() {
-        let workers = parallel_workers(to_hash.len());
-        let cursor = AtomicUsize::new(0);
-        let hashed: Vec<(usize, bool, PackStat)> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let files_ref = &files;
-                let to_hash_ref = &to_hash;
-                let cursor_ref = &cursor;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let pos = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some((idx, path, stat)) = to_hash_ref.get(pos) else {
-                            break;
-                        };
-                        let (_, hash_type, hash_value) = &files_ref[*idx];
-                        let ok = pack_hash_matches_typed(path, hash_type, hash_value);
-                        local.push((*idx, ok, stat.clone()));
-                    }
-                    local
-                }));
-            }
-            let mut all = Vec::with_capacity(to_hash.len());
-            for h in handles {
-                if let Ok(mut chunk) = h.join() {
-                    all.append(&mut chunk);
-                }
-            }
-            all
+        let matches = crate::parallel::map(&to_hash, |(idx, path, _)| {
+            let (_, hash_type, hash_value) = &files[*idx];
+            pack_hash_matches_typed(path, hash_type, hash_value)
         });
 
-        for (idx, ok, mut stat) in hashed {
+        for ((idx, _, mut stat), ok) in to_hash.into_iter().zip(matches) {
             let (relative, hash_type, hash_value) = &files[idx];
             if ok {
                 stat.hash_type.clone_from(hash_type);

@@ -325,42 +325,13 @@ pub fn check_installed_pack(
     }
 
     if !to_hash.is_empty() {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(to_hash.len())
-            .min(16);
-        let cursor = AtomicUsize::new(0);
-        let failed: Vec<(String, String)> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                let items = &to_hash;
-                let cursor_ref = &cursor;
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::new();
-                    loop {
-                        let i = cursor_ref.fetch_add(1, Ordering::Relaxed);
-                        let Some((rel, path, expected)) = items.get(i) else {
-                            break;
-                        };
-                        let ok = Downloader::sha256_file(path)
-                            .is_ok_and(|actual| actual.eq_ignore_ascii_case(expected));
-                        if !ok {
-                            local.push((rel.clone(), expected.clone()));
-                        }
-                    }
-                    local
-                }));
-            }
-            let mut all = Vec::new();
-            for h in handles {
-                if let Ok(mut chunk) = h.join() {
-                    all.append(&mut chunk);
-                }
-            }
-            all
+        let intact = crate::parallel::map(&to_hash, |(_, path, expected)| {
+            Downloader::sha256_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(expected))
         });
-        for (rel, expected_sha) in failed {
+        for ((rel, _, expected_sha), intact) in to_hash.into_iter().zip(intact) {
+            if intact {
+                continue;
+            }
             if force_hash {
                 // Evict corrupt CAS entry without deleting the installed file before a replacement is ready.
                 let _ = cas::verify_or_evict(&cas_root, &expected_sha);

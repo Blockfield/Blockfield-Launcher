@@ -122,6 +122,12 @@ impl LauncherAppState {
             .map_err(|_| OPERATION_BUSY_MESSAGE.to_string())
     }
 
+    /// Skin and account server from the loaded pack, if it names one.
+    pub async fn skins_base(&self) -> Option<String> {
+        let pack = self.pack.read().await;
+        pack.as_ref().and_then(|pack| pack.info.skins.clone())
+    }
+
     /// Builds a status event with today's exact payload shape.
     pub fn status_event(
         phase: &'static str,

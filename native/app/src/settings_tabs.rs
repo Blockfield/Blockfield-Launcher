@@ -356,12 +356,7 @@ pub fn wire(app: &AppWindow, core: Core) {
                 let state = state.clone();
                 let weak = app.as_weak();
                 handle.spawn(async move {
-                    let base = state
-                        .pack
-                        .read()
-                        .await
-                        .as_ref()
-                        .and_then(|p| p.info.skins.clone());
+                    let base = state.skins_base().await;
                     let result = if password_change {
                         launcher_net::account::change_password(
                             &state.config,

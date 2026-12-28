@@ -48,12 +48,7 @@ pub async fn perform_upload(
     // compares them after its session check, so a queued upload can never run
     // on another account's session.
     let current = state.config.read().await.clone();
-    let base = state
-        .pack
-        .read()
-        .await
-        .as_ref()
-        .and_then(|pack| pack.info.skins.clone());
+    let base = state.skins_base().await;
     launcher_net::skins::upload_skin(
         &current,
         Some(started.player_uuid.as_str()),
@@ -94,12 +89,7 @@ pub fn wire_upload(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle
         let weak = weak.clone();
         spawn.spawn(async move {
             let result = perform_upload(&state, &started, skin, cape, slim).await;
-            let skins = state
-                .pack
-                .read()
-                .await
-                .as_ref()
-                .and_then(|pack| pack.info.skins.clone());
+            let skins = state.skins_base().await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 app.set_skin_busy(false);
                 match result {

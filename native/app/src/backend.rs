@@ -413,12 +413,7 @@ pub fn apply_init_error(app: &AppWindow, message: String) {
 }
 
 async fn account_status(state: &LauncherAppState) -> Result<account::AccountStatus, String> {
-    let skins = state
-        .pack
-        .read()
-        .await
-        .as_ref()
-        .and_then(|pack| pack.info.skins.clone());
+    let skins = state.skins_base().await;
     account::account_status(&state.config, &state.app_data_dir, skins).await
 }
 
@@ -839,12 +834,7 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
         let face_handle = handle.clone();
         face_spawn.spawn(async move {
             let username = state.config.read().await.username.clone();
-            let skins = state
-                .pack
-                .read()
-                .await
-                .as_ref()
-                .and_then(|pack| pack.info.skins.clone());
+            let skins = state.skins_base().await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 crate::avatars::refresh_shell(&app);
                 crate::avatars::request_faces(&app.as_weak(), &face_handle, skins, vec![username]);
