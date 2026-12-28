@@ -254,9 +254,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for link in &cli_links {
             single_instance::handle_link(&app, link);
         }
-        if let Err(error) = deep_link::register() {
-            eprintln!("Cannot register deep links: {error}");
-        }
+        std::thread::spawn(|| {
+            if let Err(error) = deep_link::register() {
+                eprintln!("Cannot register deep links: {error}");
+            }
+        });
     }
     if dev {
         app.set_dev_build(true);

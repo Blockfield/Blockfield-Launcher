@@ -173,10 +173,21 @@ pub fn open_url(url: &str) -> Result<(), String> {
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+        .stderr(std::process::Stdio::null());
+    spawn_reaped(command)
         .map(|_| ())
         .map_err(|e| format!("Cannot open link: {e}"))
+}
+
+/// Starts a helper program and collects its exit status in the background, so a finished one does
+/// not stay in the process list.
+fn spawn_reaped(
+    mut command: std::process::Command,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let mut child = command.spawn()?;
+    std::thread::Builder::new().spawn(move || {
+        let _ = child.wait();
+    })
 }
 
 /// Pure site player-profile URL builder: dashed lowercase UUID only (PR #177).
@@ -394,5 +405,32 @@ mod tests {
         assert_eq!(host, "play.blockfield.pro");
         assert_eq!(port, 25565);
         assert_eq!(profile, ClientProfile::Game);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finished_link_helpers_leave_the_process_list() {
+        let children = || {
+            std::fs::read_dir("/proc")
+                .unwrap()
+                .flatten()
+                .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+                .filter(|stat| {
+                    let parent = stat
+                        .rsplit_once(')')
+                        .and_then(|(_, fields)| fields.split_whitespace().nth(1));
+                    stat.contains("(reaped-helper)")
+                        && parent == Some(std::process::id().to_string().as_str())
+                })
+                .count()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("reaped-helper");
+        std::os::unix::fs::symlink("/bin/sleep", &helper).unwrap();
+        let mut command = std::process::Command::new(&helper);
+        command.arg("0.2");
+        let reaper = spawn_reaped(command).unwrap();
+        reaper.join().unwrap();
+        assert_eq!(children(), 0);
     }
 }

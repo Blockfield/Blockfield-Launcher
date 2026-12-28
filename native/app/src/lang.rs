@@ -88,19 +88,39 @@ pub fn wire(app: &AppWindow, core: Option<(Arc<LauncherAppState>, Handle)>) {
         let Some(lang) = Lang::parse(&code) else {
             return;
         };
-        if lang == i18n::current() {
+        let previous = i18n::current();
+        if lang == previous {
             return;
         }
         apply(&app, lang);
         if let Some((state, handle)) = &core {
             let state = state.clone();
-            handle.spawn_blocking(move || save(&state, lang));
+            let weak = app.as_weak();
+            handle.spawn_blocking(move || {
+                if save(&state, lang) {
+                    return;
+                }
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    if i18n::current() == lang {
+                        apply(&app, previous);
+                    }
+                });
+            });
         }
     });
 }
 
-fn save(state: &LauncherAppState, lang: Lang) {
-    for error in launcher_app::ops::settings::save_language(state, lang) {
-        eprintln!("Cannot save the launcher language: {error}");
+fn save(state: &LauncherAppState, lang: Lang) -> bool {
+    match launcher_app::ops::settings::save_language(state, lang) {
+        Ok(errors) => {
+            for error in errors {
+                eprintln!("Cannot save the game language: {error}");
+            }
+            true
+        }
+        Err(error) => {
+            eprintln!("Cannot save the launcher language: {error}");
+            false
+        }
     }
 }

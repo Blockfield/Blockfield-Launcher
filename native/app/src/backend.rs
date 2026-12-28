@@ -988,13 +988,24 @@ pub fn enter_main(app: &AppWindow, state: Arc<LauncherAppState>, handle: Handle)
     });
 }
 
+/// The same failure repeats every two seconds while Discord is closed; it is worth one line.
+fn is_new_failure(reported: &mut Option<String>, error: String) -> bool {
+    if reported.as_ref() == Some(&error) {
+        return false;
+    }
+    *reported = Some(error);
+    true
+}
+
 async fn presence(state: Arc<LauncherAppState>) {
     // Same store the join flow reads: a Discord invite must auto-join through
     // the exact target stored here (Tauri keeps one PendingRoom per app).
     let pending = crate::main_ops::shared_pending();
+    let mut reported = None;
     loop {
         if state.config.read().await.discord_presence
             && let Err(error) = launcher_app::presence::session(&state, &pending).await
+            && is_new_failure(&mut reported, error.to_string())
         {
             eprintln!("Discord presence disconnected: {error}");
         }
@@ -1879,5 +1890,15 @@ mod tests {
         *super::active_session().lock().unwrap() = None;
         rt.shutdown_timeout(Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn a_repeated_presence_failure_is_reported_once() {
+        let mut reported = None;
+        let mut report = |error: &str| super::is_new_failure(&mut reported, error.into());
+        assert!(report("no Discord"));
+        assert!(!report("no Discord"));
+        assert!(report("connection closed"));
+        assert!(report("no Discord"));
     }
 }

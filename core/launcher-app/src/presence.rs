@@ -56,7 +56,7 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_activity = Value::Null;
     let mut last_presence: Option<(Value, Instant)> = None;
-    let mut last_sent = Instant::now() - HEARTBEAT_INTERVAL;
+    let mut last_sent: Option<Instant> = None;
     let mut last_reply = Instant::now();
     let mut started = 0;
     let mut native_invites = false;
@@ -72,7 +72,7 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                     1 if confirms_join_subscription(&value) => {
                         consecutive_errors = 0;
                         native_invites = true;
-                        last_sent = Instant::now() - MIN_UPDATE_INTERVAL;
+                        last_sent = None;
                     }
                     1 if value["evt"] == "ERROR" && value["cmd"] == "SUBSCRIBE" => {
                         log::info!("Discord client does not support native invitations; using room links");
@@ -123,14 +123,20 @@ pub async fn session(state: &LauncherAppState, pending: &rooms::PendingRoom) -> 
                     activity["details"] = tr!("В мастерской", "У майстерні", "In the workshop").into();
                 }
                 drop(config);
-                if (activity != last_activity && last_sent.elapsed() >= MIN_UPDATE_INTERVAL) || last_sent.elapsed() >= HEARTBEAT_INTERVAL {
+                if update_due(last_sent.map(|at| at.elapsed()), activity != last_activity) {
                     connection.command("SET_ACTIVITY", json!({"pid":std::process::id(),"activity":activity}), None).await?;
                     last_activity = activity;
-                    last_sent = Instant::now();
+                    last_sent = Some(Instant::now());
                 }
             }
         }
     }
+}
+
+/// `since_last` is `None` when nothing was sent yet or the activity must be sent again.
+fn update_due(since_last: Option<Duration>, changed: bool) -> bool {
+    since_last
+        .is_none_or(|age| age >= HEARTBEAT_INTERVAL || (changed && age >= MIN_UPDATE_INTERVAL))
 }
 
 fn read_presence(path: &std::path::Path) -> PresenceRead {
@@ -608,5 +614,14 @@ mod tests {
             Some(json!({"state": "x"}))
         );
         assert_eq!(resolve_presence(PresenceRead::Absent, &mut cache, t0), None);
+    }
+
+    #[test]
+    fn activity_is_sent_at_first_then_on_a_change_or_a_heartbeat() {
+        assert!(update_due(None, false));
+        assert!(!update_due(Some(Duration::from_secs(1)), true));
+        assert!(update_due(Some(MIN_UPDATE_INTERVAL), true));
+        assert!(!update_due(Some(MIN_UPDATE_INTERVAL), false));
+        assert!(update_due(Some(HEARTBEAT_INTERVAL), false));
     }
 }
