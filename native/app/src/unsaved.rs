@@ -9,6 +9,7 @@ const LOGOUT: &str = "logout";
 const CLOSE: &str = "close";
 const DEPLOY: &str = "deploy";
 const UPDATE_LAUNCH: &str = "update-launch";
+const LAUNCHER_RESTART: &str = "launcher-restart";
 const JOIN: &str = "join:";
 const SETTINGS_SCREEN: i32 = 3;
 
@@ -40,6 +41,10 @@ pub(crate) fn defer_deploy(app: &AppWindow) -> bool {
 
 pub(crate) fn defer_update_launch(app: &AppWindow) -> bool {
     defer(app, UPDATE_LAUNCH)
+}
+
+pub(crate) fn defer_launcher_restart(app: &AppWindow) -> bool {
+    defer(app, LAUNCHER_RESTART)
 }
 
 pub(crate) fn defer_join(app: &AppWindow, id: &str) -> bool {
@@ -125,6 +130,7 @@ fn run(app: &AppWindow, action: &str) {
         CLOSE => app.invoke_request_close(),
         DEPLOY => app.invoke_deploy(),
         UPDATE_LAUNCH => app.invoke_update_launch(),
+        LAUNCHER_RESTART => app.invoke_launcher_restart(),
         _ => {
             if let Some(id) = action.strip_prefix(JOIN) {
                 app.invoke_join(id.into());
