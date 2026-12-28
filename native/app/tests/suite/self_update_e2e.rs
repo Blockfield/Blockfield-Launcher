@@ -394,6 +394,7 @@ print(sig_b64)
             &tampered_release,
             &pubkey_b64,
             installed_exe.clone(),
+            std::future::ready(Ok(())),
             |_, _| {},
             |_| {},
         ))
@@ -412,6 +413,7 @@ print(sig_b64)
             &wrong_version,
             &pubkey_b64,
             installed_exe.clone(),
+            std::future::ready(Ok(())),
             |_, _| {},
             |_| {},
         ))
@@ -422,6 +424,19 @@ print(sig_b64)
         );
         assert_eq!(std::fs::read(&installed_exe).unwrap(), v1_bytes);
 
+        let err = block_on(self_update::install_release_with(
+            &release,
+            &pubkey_b64,
+            installed_exe.clone(),
+            std::future::ready(Err::<(), _>("launcher is busy".to_string())),
+            |_, _| {},
+            |_| {},
+        ))
+        .unwrap_err();
+        assert_eq!(err, "launcher is busy");
+        assert_eq!(std::fs::read(&installed_exe).unwrap(), v1_bytes);
+        assert!(!self_update::backup_path(&installed_exe).unwrap().exists());
+
         // 9. Full signed self-update: HTTP download → verify → extract .deb → atomic replace.
         let mut max_downloaded = 0u64;
         let mut stages = Vec::new();
@@ -429,6 +444,7 @@ print(sig_b64)
             &release,
             &pubkey_b64,
             installed_exe.clone(),
+            std::future::ready(Ok(())),
             |downloaded, _total| max_downloaded = max_downloaded.max(downloaded),
             |stage| {
                 stages.push(match stage {
@@ -545,6 +561,7 @@ print(sig_b64)
                 &bad,
                 &pubkey_b64,
                 installed_appimage.clone(),
+                std::future::ready(Ok(())),
                 |_, _| {},
                 |_| {},
             ))
@@ -557,6 +574,7 @@ print(sig_b64)
             &release,
             &pubkey_b64,
             installed_appimage.clone(),
+            std::future::ready(Ok(())),
             |_, _| {},
             |_| {},
         ))
