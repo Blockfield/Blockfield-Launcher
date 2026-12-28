@@ -11,7 +11,6 @@ on:
     paths:
       - 'native/**'
       - 'core/**'
-      - 'shared/**'
       - 'assets/**'
       - 'scripts/install-linux-deps.sh'
       - '.github/workflows/native-smoke.yml'
@@ -20,7 +19,6 @@ on:
     paths:
       - 'native/**'
       - 'core/**'
-      - 'shared/**'
       - 'assets/**'
       - 'scripts/install-linux-deps.sh'
       - '.github/workflows/native-smoke.yml'
